@@ -373,6 +373,17 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	return ctx.Err()
 }
 
+// workerEnv is the environment of a test binary run by worker w: the
+// configured --worker-env variables with {worker} replaced, and GOMUTATOR_WORKER.
+func (e *engine) workerEnv(w int) []string {
+	env := append([]string(nil), e.env...)
+	n := strconv.Itoa(w)
+	for _, kv := range e.cfg.WorkerEnv {
+		env = append(env, strings.ReplaceAll(kv, "{worker}", n))
+	}
+	return append(env, "GOMUTATOR_WORKER="+n)
+}
+
 // matchPkg matches an import path against "all", "./rel/...", "path/...", or a glob.
 func matchPkg(pattern, ip, mod string) bool {
 	if pattern == "all" {
@@ -531,10 +542,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
-	env := append(append([]string(nil), e.env...),
+	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
-		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
-		"GOMUTATOR_WORKER="+strconv.Itoa(worker))
+		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
 	if lock != nil && e.needsLock(pkg, names) {
 		lock.Lock()
 		defer lock.Unlock()

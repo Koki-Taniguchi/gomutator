@@ -38,7 +38,11 @@ type Config struct {
 	// SerialOn: packages (import path patterns) whose callers share a
 	// resource. They are not mutated, only probed; a test binary never runs
 	// two mutants at once whose tests called into them.
-	SerialOn        []string
+	SerialOn []string
+	// WorkerEnv: NAME=VALUE variables for every test binary run; {worker} in
+	// VALUE is replaced by the number of the worker (0..Jobs-1), so that runs
+	// at the same time can name their resources apart.
+	WorkerEnv       []string
 	Tags            string
 	AridCallees     []string
 	ExcludeMutators []string

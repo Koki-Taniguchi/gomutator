@@ -154,7 +154,11 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 	e.logf("dry run: %d tests in %d packages", ntests, len(pkgs))
 	var mu sync.Mutex
 	var firstErr error
-	sem := make(chan struct{}, e.cfg.Jobs)
+	// Each concurrent dry run gets its own worker number.
+	workers := make(chan int, e.cfg.Jobs)
+	for w := 0; w < e.cfg.Jobs; w++ {
+		workers <- w
+	}
 	var wg sync.WaitGroup
 	for _, ip := range pkgs {
 		names := byPkg[ip]
@@ -162,11 +166,11 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 			names = nil
 		}
 		wg.Add(1)
-		sem <- struct{}{}
+		worker := <-workers
 		go func(ip string, names []string) {
 			defer wg.Done()
-			defer func() { <-sem }()
-			dr, err := e.runDry(ctx, ip, bins[ip], names)
+			defer func() { workers <- worker }()
+			dr, err := e.runDry(ctx, ip, bins[ip], names, worker)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -191,7 +195,7 @@ func sanitize(ip string) string {
 	return strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip)
 }
 
-func (e *engine) runDry(ctx context.Context, ip, bin string, names []string) (*dryResult, error) {
+func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, worker int) (*dryResult, error) {
 	d := e.pkgs[ip]
 	out := filepath.Join(e.cache, "dry", sanitize(ip)+".txt")
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -202,7 +206,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string) (*d
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
-	env := append(append([]string(nil), e.env...), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, "GOMUTATOR_WORKER=0")
+	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out)
 	start := time.Now()
 	r := runProcess(ctx, bin, args, d.list.Dir, env, 0)
 	wall := time.Since(start).Seconds()

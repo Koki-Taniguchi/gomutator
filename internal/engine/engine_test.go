@@ -253,3 +253,11 @@ func TestInterruptedRunKeepsNoFalseVerdicts(t *testing.T) {
 	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
 	sameVerdicts(t, resumed, cold)
 }
+
+func TestWorkerEnv(t *testing.T) {
+	e := &engine{env: []string{"A=1"}, cfg: Config{WorkerEnv: []string{"TEST_DB_SUFFIX=_w{worker}", "PLAIN=x"}}}
+	got := strings.Join(e.workerEnv(3), " ")
+	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
+		t.Errorf("env = %s", got)
+	}
+}

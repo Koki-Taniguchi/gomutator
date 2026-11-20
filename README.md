@@ -49,6 +49,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--cache-dir dir` | default `<module root>/.gomutator` |
 | `--serial pattern` | never run one package's tests for two mutants at once (see below) |
 | `--serial-on pattern` | the same, only for runs whose tests call into these packages (see below) |
+| `--worker-env NAME=VALUE` | set a variable for test runs; `{worker}` in the value becomes the worker number (see below) |
 | `--tags tags` | build tags |
 | `--arid-callee pattern` | treat calls as logging (see below) |
 | `--exclude-mutator name` | skip a mutator |
@@ -155,8 +156,14 @@ others still run in parallel.
 helper that creates the database) are not mutated but probed, and only the
 runs whose tests called into them in the dry run are serialized per package.
 Mutants covered only by tests that never touch the database still run in
-parallel. Each mutant run also gets `GOMUTATOR_WORKER`
-(0..j-1), which tests can use to name their resources per worker instead.
+parallel. The faster fix is to name the resource per worker, so that nothing has to
+wait. Every test run gets `GOMUTATOR_WORKER` (0..j-1), unique among the runs
+at the same time, and `--worker-env` passes it under a name of your choice:
+
+```sh
+# the test helper appends $TEST_DB_SUFFIX to its database names
+gomutator --worker-env 'TEST_DB_SUFFIX=_w{worker}' ./...
+```
 
 ## Dependencies
 
