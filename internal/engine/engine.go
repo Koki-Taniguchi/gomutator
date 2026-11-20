@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
@@ -141,7 +142,9 @@ type engine struct {
 
 	reusedSet, ranSet, decidedSet map[string]bool
 	serialAll                     map[string]bool // binaries whose mutants never overlap
-	sharedDirs                    map[string]bool // package dirs of SerialOn packages
+	mu                            sync.Mutex
+	scopeKillers                  map[string]map[string]bool // scope key -> tests that killed its mutants
+	sharedDirs                    map[string]bool            // package dirs of SerialOn packages
 	hashesChanged                 bool
 }
 

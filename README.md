@@ -129,7 +129,9 @@ comment it skips the function.
    it reaches, the mutants it *infects* (the mutated value would differ, for
    side-effect free mutations), and the functions it runs.
 5. Each mutant runs the tests that infect it (or reach it) with
-   `-test.failfast`, killer from the previous run first. The time limit comes
+   `-test.failfast`, cheapest chance of a kill first: the previous killer,
+   the tests that killed other mutants of the same function, the fast tests
+   together, then each test over a second on its own, shortest first. The time limit comes
    from the dry run's durations; a run that exceeds it is retried once with
    3x the limit. A mutant that runs 100x more often than in the dry run stops
    the binary at once (infinite loops).

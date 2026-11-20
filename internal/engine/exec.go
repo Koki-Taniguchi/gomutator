@@ -225,6 +225,15 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 	}
 	e.fingerprint()
 	cov := e.coverageIndex()
+	e.scopeKillers = map[string]map[string]bool{}
+	for _, m := range e.allMutants() {
+		if old := e.snap.Mutants[m.Key]; old != nil && old.Status == Killed && old.Killer != "" {
+			if e.scopeKillers[m.Scope] == nil {
+				e.scopeKillers[m.Scope] = map[string]bool{}
+			}
+			e.scopeKillers[m.Scope][old.Killer] = true
+		}
+	}
 	e.reusedSet = map[string]bool{}
 	e.ranSet = map[string]bool{}
 	e.decidedSet = map[string]bool{}
@@ -399,96 +408,105 @@ func matchPkg(pattern, ip, mod string) bool {
 	return ok || pattern == ip
 }
 
-type group struct {
+// slowTest is the dry-run duration from which a test runs in a process of
+// its own, after the cheaper tests had their chance to kill the mutant.
+const slowTest = 1.0
+
+type testRun struct {
 	pkg   string
 	names []string
-	all   bool
-	cost  float64
+}
+
+// plan orders the runs of a mutant so that a likely killer runs first and an
+// expensive test runs only when the cheaper ones did not kill it: the previous
+// killer, the tests that killed other mutants of the same function, the fast
+// tests of each binary together, then the slow tests one by one, shortest first.
+func (e *engine) plan(j *job) []testRun {
+	done := map[string]bool{}
+	var runs []testRun
+	add := func(ids []string) {
+		byPkg := map[string][]string{}
+		var pkgs []string
+		for _, id := range ids {
+			if done[id] {
+				continue
+			}
+			done[id] = true
+			t := e.next.Tests[id]
+			if byPkg[t.Pkg] == nil {
+				pkgs = append(pkgs, t.Pkg)
+			}
+			byPkg[t.Pkg] = append(byPkg[t.Pkg], t.Name)
+		}
+		sort.Strings(pkgs)
+		for _, p := range pkgs {
+			runs = append(runs, testRun{pkg: p, names: byPkg[p]})
+		}
+	}
+	if j.killer != "" {
+		add([]string{j.killer})
+	}
+	e.mu.Lock()
+	var siblings []string
+	for id := range e.scopeKillers[j.m.Scope] {
+		if contains(j.cands, id) {
+			siblings = append(siblings, id)
+		}
+	}
+	e.mu.Unlock()
+	sort.Strings(siblings)
+	add(siblings)
+	var fast, slow []string
+	for _, id := range j.cands {
+		if e.next.Tests[id].Duration < slowTest {
+			fast = append(fast, id)
+		} else {
+			slow = append(slow, id)
+		}
+	}
+	add(fast)
+	sort.SliceStable(slow, func(a, b int) bool { return e.next.Tests[slow[a]].Duration < e.next.Tests[slow[b]].Duration })
+	for _, id := range slow {
+		add([]string{id})
+	}
+	return runs
 }
 
 func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[string]*sync.Mutex) *MutantState {
 	st := &MutantState{ScopeHash: j.scopeHash, Covering: map[string]string{}, Hits: e.hits[j.m.Key]}
-	byPkg := map[string]*group{}
 	for _, id := range j.cands {
-		t := e.next.Tests[id]
-		st.Covering[id] = t.Fingerprint
-		g := byPkg[t.Pkg]
-		if g == nil {
-			g = &group{pkg: t.Pkg}
-			byPkg[t.Pkg] = g
-		}
-		g.names = append(g.names, t.Name)
-		g.cost += t.Duration
+		st.Covering[id] = e.next.Tests[id].Fingerprint
 	}
-	var groups []*group
-	for _, g := range byPkg {
-		g.all = len(g.names) == len(e.testsOfPkg(g.pkg))
-		groups = append(groups, g)
-	}
-	killerPkg := ""
-	if j.killer != "" {
-		killerPkg = e.next.Tests[j.killer].Pkg
-	}
-	sort.SliceStable(groups, func(a, b int) bool {
-		if (groups[a].pkg == killerPkg) != (groups[b].pkg == killerPkg) {
-			return groups[a].pkg == killerPkg
-		}
-		if groups[a].cost != groups[b].cost {
-			return groups[a].cost < groups[b].cost
-		}
-		return groups[a].pkg < groups[b].pkg
-	})
 	start := time.Now()
 	defer func() { st.Duration = time.Since(start).Seconds() }()
-	for _, g := range groups {
-		var runs [][]string
-		if g.pkg == killerPkg && len(g.names) > 1 {
-			killer := e.next.Tests[j.killer].Name
-			var rest []string
-			for _, n := range g.names {
-				if n != killer {
-					rest = append(rest, n)
+	for _, r := range e.plan(j) {
+		status, killer := e.runMutant(ctx, j, r.pkg, r.names, worker, serial[r.pkg])
+		switch status {
+		case Pending:
+			return nil // interrupted: no verdict
+		case Killed:
+			st.Status = Killed
+			if killer != "" {
+				st.Killer = testID(r.pkg, killer)
+				e.mu.Lock()
+				if e.scopeKillers[j.m.Scope] == nil {
+					e.scopeKillers[j.m.Scope] = map[string]bool{}
 				}
+				e.scopeKillers[j.m.Scope][st.Killer] = true
+				e.mu.Unlock()
 			}
-			runs = append(runs, []string{killer}, rest)
-		} else if g.all {
-			runs = append(runs, nil)
-		} else {
-			runs = append(runs, g.names)
-		}
-		for _, names := range runs {
-			status, killer := e.runMutant(ctx, j, g.pkg, names, worker, serial[g.pkg])
-			switch status {
-			case Pending:
-				return nil // interrupted: no verdict
-			case Killed:
-				st.Status = Killed
-				if killer != "" {
-					st.Killer = testID(g.pkg, killer)
-				}
-				return st
-			case Timeout:
-				st.Status = Timeout
-				return st
-			}
+			return st
+		case Timeout:
+			st.Status = Timeout
+			return st
 		}
 	}
 	st.Status = Survived
 	return st
 }
 
-func (e *engine) testsOfPkg(pkg string) []*TestState {
-	var out []*TestState
-	for _, t := range e.next.Tests {
-		if t.Pkg == pkg {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// needsLock reports whether running tests names (nil: all) of pkg must not
-// overlap another mutant's run of the same binary.
+// needsLock reports whether running tests names of pkg must not overlap
+// another mutant's run of the same binary.
 func (e *engine) needsLock(pkg string, names []string) bool {
 	if e.serialAll[pkg] {
 		return true
@@ -496,17 +514,11 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 	if len(e.sharedDirs) == 0 {
 		return false
 	}
-	var tests []*TestState
-	if names == nil {
-		tests = e.testsOfPkg(pkg)
-	} else {
-		for _, n := range names {
-			if t := e.next.Tests[testID(pkg, n)]; t != nil {
-				tests = append(tests, t)
-			}
+	for _, n := range names {
+		t := e.next.Tests[testID(pkg, n)]
+		if t == nil {
+			continue
 		}
-	}
-	for _, t := range tests {
 		for _, s := range t.Scopes {
 			if i := strings.IndexByte(s, '#'); i >= 0 && e.sharedDirs[path.Dir(s[:i])] {
 				return true
@@ -516,18 +528,12 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 	return false
 }
 
-// runMutant runs the tests names (nil: all) of pkg's binary with mutant j active.
+// runMutant runs the tests names of pkg's binary with mutant j active.
 func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, worker int, lock *sync.Mutex) (string, string) {
 	budget := 0.0
-	if names == nil {
-		for _, t := range e.testsOfPkg(pkg) {
+	for _, n := range names {
+		if t := e.next.Tests[testID(pkg, n)]; t != nil {
 			budget += t.Duration
-		}
-	} else {
-		for _, n := range names {
-			if t := e.next.Tests[testID(pkg, n)]; t != nil {
-				budget += t.Duration
-			}
 		}
 	}
 	if b := e.next.Binaries[pkg]; b != nil {
@@ -538,10 +544,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	if limit < 1_000_000 {
 		limit = 1_000_000
 	}
-	args := []string{"-test.count=1", "-test.failfast"}
-	if names != nil {
-		args = append(args, "-test.run="+runFilter(names))
-	}
+	args := []string{"-test.count=1", "-test.failfast", "-test.run=" + runFilter(names)}
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))

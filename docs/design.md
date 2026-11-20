@@ -109,8 +109,13 @@ declarations without function bodies) of the module packages it depends on.
 ## Execution
 
 Mutants run cheapest first on `-j` workers. Each run selects its tests with
-`-test.run` (all tests when the mutant is reached outside tests) and
-`-test.failfast`; the previous killer runs alone first. The time limit is
+`-test.run` (all tests of the binary when the mutant is reached outside tests)
+and `-test.failfast`. Since `-test.run` keeps the declaration order, the tests
+are split into processes by the chance of an early kill: the previous killer
+alone, then the tests that killed other mutants of the same function (known
+from the snapshot or found earlier in this run), then the tests under a second
+together, then each slower test alone, shortest first. One 40-second test in
+a package no longer runs for a mutant that a 0.1-second test kills. The time limit is
 twice the selected tests' dry-run time plus the binary's startup plus 5 s,
 retried once with three times the limit; the runtime also exits with code 97
 once the active mutant ran 100 times more often than in the whole dry run

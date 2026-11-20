@@ -6,8 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
 // shop copies the fixture module into a temporary git repository.
@@ -221,9 +224,6 @@ func TestSerialOn(t *testing.T) {
 	if e.needsLock("example.com/shop/cart", []string{"TestEmpty"}) {
 		t.Error("a run of a test not calling price locks")
 	}
-	if !e.needsLock("example.com/shop/cart", nil) {
-		t.Error("a run of all tests does not lock")
-	}
 }
 
 type cancelOn struct {
@@ -259,5 +259,28 @@ func TestWorkerEnv(t *testing.T) {
 	got := strings.Join(e.workerEnv(3), " ")
 	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
 		t.Errorf("env = %s", got)
+	}
+}
+
+func TestPlanRunsCheapTestsFirst(t *testing.T) {
+	tests := map[string]*TestState{}
+	for name, d := range map[string]float64{"TestSlow": 40, "TestMid": 2, "TestA": 0.1, "TestB": 0.2, "TestSib": 0.3, "TestKiller": 5} {
+		tests[testID("m/p", name)] = &TestState{Pkg: "m/p", Name: name, Duration: d}
+	}
+	tests[testID("m/q", "TestQ")] = &TestState{Pkg: "m/q", Name: "TestQ", Duration: 0.1}
+	e := &engine{next: &Snapshot{Tests: tests}, scopeKillers: map[string]map[string]bool{"f#F": {testID("m/p", "TestSib"): true, testID("m/p", "TestGone"): true}}}
+	var cands []string
+	for id := range tests {
+		cands = append(cands, id)
+	}
+	sort.Strings(cands)
+	j := &job{m: instrument.Mutant{Scope: "f#F"}, cands: cands, killer: testID("m/p", "TestKiller")}
+	var got []string
+	for _, r := range e.plan(j) {
+		got = append(got, r.pkg+":"+strings.Join(r.names, ","))
+	}
+	want := "m/p:TestKiller m/p:TestSib m/p:TestA,TestB m/q:TestQ m/p:TestMid m/p:TestSlow"
+	if strings.Join(got, " ") != want {
+		t.Errorf("plan = %s\nwant   %s", strings.Join(got, " "), want)
 	}
 }
