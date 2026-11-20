@@ -1,0 +1,175 @@
+# gomutator
+
+Fast, diff-driven mutation testing for Go, after the design of
+[mizchi/mutator](https://github.com/mizchi/mutator) (Vitest).
+
+- **Mutation switching** – every mutant is compiled into the source once. Each
+  test binary is built once per package with `go test -c -overlay`; running a
+  mutant only starts that binary with an environment variable. Your files are
+  never written.
+- **Per-test coverage** – a dry run records which tests reach each mutant, and
+  each mutant runs only those tests.
+- **Result reuse** – a mutant's identity does not depend on its position
+  (`file + function + AST path + mutator + replacement`), and its verdict is
+  cached with the hash of its function and the fingerprints of the tests that
+  ran it. Unchanged code is never run again.
+- **`--since <ref>`** – runs and reports only the mutants in `git diff <ref>`.
+- **Three kinds of gaps** – undetected mutants are split into *not detected*,
+  *not infected* and *not reached*, each calling for a different fix.
+
+Requires Go 1.27 or later, and the same Go version for building gomutator and
+the module under test (it reads the compiler's export data).
+
+## Install
+
+```sh
+go install github.com/Koki-Taniguchi/gomutator/cmd/gomutator@latest
+```
+
+## Usage
+
+```sh
+gomutator                       # ./... : full run, writes .gomutator/snapshot.json
+gomutator                       # second run reuses unchanged results
+gomutator --since main          # PR mode: only the mutants in git diff main
+gomutator ./pkg/parser/...      # some packages
+gomutator --only 1a2b3c4d       # re-check one mutant after adding a test
+gomutator --reporter json       # mutation.json (mutation-testing-elements schema v2)
+gomutator --reporter agent      # JSON on stdout for coding agents
+```
+
+| flag | |
+|---|---|
+| `-C dir` | run in `dir` (inside the module) |
+| `-j n` | parallel mutant runs (default `GOMAXPROCS`) |
+| `--since ref` | run and report only the mutants in `git diff ref` (untracked files included) |
+| `--only id` | run and report only this mutant (repeatable; a unique prefix is enough) |
+| `--reporter text\|json\|agent` | repeatable; `text` is the default |
+| `--report-dir dir` | where `mutation.json` goes (default `<cache-dir>/report`) |
+| `--cache-dir dir` | default `<module root>/.gomutator` |
+| `--serial pattern` | never run one package's tests for two mutants at once (see below) |
+| `--tags tags` | build tags |
+| `--arid-callee pattern` | treat calls as logging (see below) |
+| `--exclude-mutator name` | skip a mutator |
+| `--no-cache` | ignore cached results |
+| `--fail-on-survived` | exit 2 when a mutant in scope is not detected |
+| `-q` | no progress on stderr |
+
+Exit codes: `0` ok, `1` error, `2` `--fail-on-survived` gate, `4` tests fail
+without mutants.
+
+### Reports
+
+The text summary lists undetected mutants by where the tests stopped short:
+
+- **not detected** – tests run the mutant but none fails. Strengthen an
+  assertion, or accept it as an equivalent mutant.
+- **not infected** – tests run it but never with a value it changes (decided
+  in the dry run, without running it). Add an input, typically a boundary.
+- **not reached** – no test runs it. Add a test case.
+
+The score is split the same way: `score = reach × strength`, where reach is
+the share of mutants some test runs and strength the share of those detected.
+A low reach calls for more test cases, a low strength for better inputs and
+assertions.
+
+`--reporter json` writes `mutation.json` in the
+[mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements)
+schema v2, the format StrykerJS emits; mutants outside `--since`/`--only` are
+`Pending`. `--reporter agent` prints each undetected mutant in scope with its
+gap, the enclosing function's source and the tests that reach it; re-check one
+with `--only <id>` after writing a test.
+
+## Mutators
+
+| mutator | mutation |
+|---|---|
+| ArithmeticOperator | `+`↔`-`, `*`↔`/`, `%`→`*` (numbers) |
+| BitwiseOperator | `&`↔`\|`, `^`→`\|`, `&^`→`&`, `<<`↔`>>` |
+| EqualityOperator | `<`→`<=`,`>=`; `<=`→`<`,`>`; `>`→`>=`,`<=`; `>=`→`>`,`<`; `==`↔`!=` |
+| LogicalOperator | `&&`↔`\|\|` |
+| ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
+| UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
+| StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages) |
+| MethodExpression | `strings.HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `strings.Trim*(s, …)`→`s`, `min`↔`max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
+| AssignmentOperator | `+=`↔`-=`, `*=`↔`/=` |
+| UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
+| CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, context cancel functions) |
+| FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style) |
+
+Constant expressions are not mutated (a constant context cannot hold a
+switch), nor are the calls of `defer` and `go` statements themselves (their
+arguments are evaluated where the statement runs).
+
+**Logging is skipped (arid code).** Statements that only log, and `if`s or
+blocks that only log, are not mutated: calls into `log`, `log/slog`,
+`fmt.Print*`, `fmt.Fprint*(os.Stderr|os.Stdout, …)`, `print`, `println`.
+Add your logger with `--arid-callee github.com/you/app/logger.*`
+(`pkg.Func`, `pkg.Type.Method` and `pkg.Type.*` work too).
+
+**Ignoring code.** A `// gomutator:ignore` comment at the end of a line skips
+that line, on its own line it skips the next line, and in a function's doc
+comment it skips the function.
+
+## How it works
+
+1. `go list` finds the packages; each package is type-checked from source,
+   importing its dependencies from the export data the go command builds.
+2. Every mutation site becomes Go that asks the runtime which variant is
+   active, e.g. `a + b` becomes a function literal that returns `a - b` when
+   its mutant is on. The runtime is a package added to the module through the
+   overlay; test files get calls that tell it which test is running. Lines are
+   kept, so line numbers in panics and `runtime.Caller` do not move.
+3. One test binary per package is built with `go test -c -overlay`. A site
+   that does not compile is left out and reported as `CompileError`.
+4. The dry run (`-test.parallel=1`) records, per top-level test, the mutants
+   it reaches, the mutants it *infects* (the mutated value would differ, for
+   side-effect free mutations), and the functions it runs.
+5. Each mutant runs the tests that infect it (or reach it) with
+   `-test.failfast`, killer from the previous run first. The time limit comes
+   from the dry run's durations; a run that exceeds it is retried once with
+   3x the limit. A mutant that runs 100x more often than in the dry run stops
+   the binary at once (infinite loops).
+6. Verdicts are kept with the hash of the mutant's function and the
+   fingerprints of the tests that ran: a test's fingerprint hashes its own
+   code, the test helpers and `testdata`, and every function it ran. A changed
+   function only re-runs the tests that ran it, and only the mutants those
+   tests cover.
+
+Hits are credited to every test that is running at the time (between entering
+the test and its cleanup, excluding the time a parallel test waits) and to
+tests that left goroutines behind; hits outside any test (package
+initialization, `TestMain`) are credited to all tests of the binary.
+
+### Tests that share state
+
+Mutants run in parallel. When the tests of a package use a fixed resource,
+such as a database with a fixed name, two mutants must not run the same
+package's tests at once. `--serial ./internal/db/...` (an import path pattern,
+`path/...`, a glob, or `all`) runs those packages' mutants one at a time;
+others still run in parallel. Each mutant run also gets `GOMUTATOR_WORKER`
+(0..j-1), which tests can use to name their resources per worker instead.
+
+## Dependencies
+
+Only the standard library. Type information comes from `go/types` with the
+export data `go list -export` produces (`go/importer` with a lookup), which is
+what `golang.org/x/tools/go/packages` does internally.
+
+## Limitations
+
+- The tested binary and gomutator must use the same Go toolchain version.
+- Packages with cgo files are not mutated.
+- A test that runs sources in a child process (`go run`, a built command)
+  does not see the mutants.
+- Tests that rely on two parallel tests running at the same time can hang in
+  the dry run, which uses `-test.parallel=1`.
+- `//line` directives are not followed.
+
+## Development
+
+```sh
+go test ./...
+```
+
+`testdata/shop` is a small fictional module the engine tests run on.

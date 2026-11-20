@@ -79,6 +79,7 @@ type collector struct {
 	opts  *Options
 	tf    *token.File
 	tag   string
+	pfx   string // prefix of every identifier the instrumenter declares
 	arid  *aridMatcher
 	gen   bool
 	sites []*site
@@ -126,8 +127,38 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 			c.imports[pn.Imported().Path()] = pn.Name()
 		}
 	}
+	c.pfx = generatedPrefix(f.AST, pkg.Types.Scope().Names())
 	c.readIgnores()
 	return c
+}
+
+// generatedPrefix returns a prefix that no identifier of the file or of the
+// package scope starts with: "_gm", or "_gm1x", "_gm2x", ... on a clash.
+func generatedPrefix(f *ast.File, pkgNames []string) string {
+	var names []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			names = append(names, id.Name)
+		}
+		return true
+	})
+	names = append(names, pkgNames...)
+	for i := 0; ; i++ {
+		p := "_gm"
+		if i > 0 {
+			p += strconv.Itoa(i) + "x"
+		}
+		clash := false
+		for _, n := range names {
+			if strings.HasPrefix(n, p) {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			return p
+		}
+	}
 }
 
 func (c *collector) fileOff(p token.Pos) int { return c.tf.Offset(p) }
@@ -855,6 +886,9 @@ func (c *collector) callee(call *ast.CallExpr) *types.Func {
 	return nil
 }
 
+// errValue stands for the runtime's injected error in function-value mutants.
+const errValue = "errors.New(\"gomutator\")"
+
 var keepCalls = map[string]bool{
 	"Close": true, "Flush": true, "Sync": true, "Unlock": true, "RUnlock": true, "Done": true,
 }
@@ -924,11 +958,12 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	}
 	pos := d.Body.Lbrace
 	add := func(vals []string) {
-		text := "return " + strings.Join(vals, ", ")
-		if text == single || len(vs) >= 3 {
+		display := "return " + strings.Join(vals, ", ")
+		if display == single || len(vs) >= 3 {
 			return
 		}
-		vs = append(vs, variant{mutator: "FnValue", display: text, text: text})
+		text := strings.ReplaceAll(display, errValue, c.pfx+"rt.Err")
+		vs = append(vs, variant{mutator: "FnValue", display: display, text: text})
 	}
 	if res.Len() == 0 {
 		vs = append(vs, variant{mutator: "FnValue", display: "return", text: "return"})
@@ -946,7 +981,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 		errLast := types.Identical(last, types.Universe.Lookup("error").Type())
 		if res.Len() == 1 && errLast {
 			add([]string{"nil"})
-			add([]string{"_gmrt.Err"})
+			add([]string{errValue})
 		} else {
 			for _, cand := range c.candidates(res.At(0).Type()) {
 				vals := append([]string{cand}, zeros[1:]...)
@@ -960,7 +995,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 			}
 			if errLast {
 				vals := append([]string(nil), zeros...)
-				vals[len(vals)-1] = "_gmrt.Err"
+				vals[len(vals)-1] = errValue
 				add(vals)
 			}
 		}
@@ -978,7 +1013,7 @@ func (c *collector) candidates(t types.Type) []string {
 		return nil
 	}
 	if types.Identical(t, types.Universe.Lookup("error").Type()) {
-		return []string{"nil", "_gmrt.Err"}
+		return []string{"nil", errValue}
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:

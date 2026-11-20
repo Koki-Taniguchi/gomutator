@@ -167,7 +167,7 @@ func (c *collector) pkgName(p *types.Package, pos token.Pos) string {
 	}
 	alias, ok := c.aliases[p.Path()]
 	if !ok {
-		alias = "_gmq" + itoa(len(c.aliasOrder))
+		alias = c.pfx + "q" + itoa(len(c.aliasOrder))
 		c.aliases[p.Path()] = alias
 		c.aliasOrder = append(c.aliasOrder, p.Path())
 	}

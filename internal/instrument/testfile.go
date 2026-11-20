@@ -57,6 +57,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			}
 		}
 	}
+	rt := generatedPrefix(f, nil) + "rt"
 	var ins []insertion
 	add := func(at, end int, text string) {
 		ins = append(ins, insertion{at: at, end: end, text: text, ordinal: len(ins)})
@@ -108,7 +109,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			continue
 		}
 		if kind == "example" {
-			add(off(fd.Body.Lbrace)+1, 0, "_gmrt.EnterName(\""+fd.Name.Name+"\"); ")
+			add(off(fd.Body.Lbrace)+1, 0, rt+".EnterName(\""+fd.Name.Name+"\"); ")
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" {
 			res.HasTestMain = true
@@ -123,7 +124,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 						return true
 					}
 					if x, ok := sel.X.(*ast.Ident); ok && x.Name == m {
-						add(off(call.Pos()), off(call.End()), "_gmrt.Run("+m+")")
+						add(off(call.Pos()), off(call.End()), rt+".Run("+m+")")
 					}
 					return true
 				})
@@ -133,11 +134,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				if name := tParam(n.Type); name != "" {
-					add(off(n.Body.Lbrace)+1, 0, "_gmrt.Enter("+name+"); ")
+					add(off(n.Body.Lbrace)+1, 0, rt+".Enter("+name+"); ")
 				}
 			case *ast.FuncLit:
 				if name := tParam(n.Type); name != "" {
-					add(off(n.Body.Lbrace)+1, 0, "_gmrt.Enter("+name+"); ")
+					add(off(n.Body.Lbrace)+1, 0, rt+".Enter("+name+"); ")
 				}
 			case *ast.ExprStmt:
 				call, ok := n.X.(*ast.CallExpr)
@@ -149,8 +150,8 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 					return true
 				}
 				if x, ok := sel.X.(*ast.Ident); ok {
-					add(off(n.Pos()), 0, "_gmrt.Pause("+x.Name+"); ")
-					add(off(n.End()), 0, "; _gmrt.Enter("+x.Name+")")
+					add(off(n.Pos()), 0, rt+".Pause("+x.Name+"); ")
+					add(off(n.End()), 0, "; "+rt+".Enter("+x.Name+")")
 				}
 			}
 			return true
@@ -165,7 +166,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	pos := 0
 	pkgEnd := off(f.Name.End())
 	b.Write(src[:pkgEnd])
-	b.WriteString("; import _gmrt \"" + rtImport + "\"")
+	b.WriteString("; import " + rt + " \"" + rtImport + "\"")
 	pos = pkgEnd
 	for _, in := range ins {
 		if in.at < pos {

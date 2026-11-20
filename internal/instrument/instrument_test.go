@@ -421,3 +421,16 @@ func Marker() {}
 		}
 	}
 }
+
+func TestGeneratedNamesAvoidUserNames(t *testing.T) {
+	src := `package p
+
+var _gmF_x = 1
+
+func F(_gmk, _gmrt int) int { return _gmk + _gmrt }
+`
+	res := instrumentSrc(t, src, nil)
+	if !strings.Contains(string(res.Out), "_gm1xk :=") || strings.Contains(string(res.Out), "_gmk :=") {
+		t.Errorf("generated names clash with the file's:\n%s", res.Out)
+	}
+}

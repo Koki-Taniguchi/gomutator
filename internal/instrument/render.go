@@ -12,6 +12,7 @@ type renderer struct {
 	src         []byte
 	sites       []*site
 	buf         bytes.Buffer
+	p           string // prefix of generated identifiers
 	file        string // per-file runtime handle
 	rt          string // runtime package name
 	ranges      []outRange
@@ -60,13 +61,13 @@ func (r *renderer) setup(s *site, i int, refs []string, from, to int) {
 		case op.inline:
 			refs[k] = "(" + string(r.src[op.a:op.b]) + ")"
 		case op.lazy != "":
-			name := fmt.Sprintf("_gml%d", k)
+			name := fmt.Sprintf("%sl%d", r.p, k)
 			r.w("%s := func() %s { return ", name, op.lazy)
 			r.emit(op.a, op.b, i+1)
 			r.w(" }; ")
 			refs[k] = name + "()"
 		default:
-			name := fmt.Sprintf("_gm%d", k)
+			name := fmt.Sprintf("%s%d", r.p, k)
 			if op.decl != "" {
 				r.w("var %s %s = ", name, op.decl)
 			} else {
@@ -129,9 +130,9 @@ func (r *renderer) earlyProbes(s *site) {
 		}
 		switch v.early {
 		case "true":
-			r.w("if !_gmo { %s.I(%d) }; ", r.file, s.first+j)
+			r.w("if !" + r.p + "o { %s.I(%d) }; ", r.file, s.first+j)
 		case "false":
-			r.w("if _gmo { %s.I(%d) }; ", r.file, s.first+j)
+			r.w("if " + r.p + "o { %s.I(%d) }; ", r.file, s.first+j)
 		}
 	}
 }
@@ -141,10 +142,10 @@ func (r *renderer) render(s *site, i int) {
 	n := len(s.vars)
 	switch s.kind {
 	case skBinary, skUnary, skCond, skCall:
-		r.w("func() %s { _gmk := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
+		r.w("func() %s { " + r.p + "k := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
 		for j, v := range s.vars {
 			if v.early != "" {
-				r.w("if _gmk == %d { return %s }; ", j+1, v.early)
+				r.w("if " + r.p + "k == %d { return %s }; ", j+1, v.early)
 			}
 		}
 		refs := make([]string, len(s.ops))
@@ -154,7 +155,7 @@ func (r *renderer) render(s *site, i int) {
 			r.setup(s, i, refs, 0, 1)
 			for j, v := range s.vars {
 				if v.drop {
-					r.w("if _gmk == %d { return %s }; ", j+1, refs[0])
+					r.w("if " + r.p + "k == %d { return %s }; ", j+1, refs[0])
 				}
 			}
 			r.setup(s, i, refs, 1, len(s.ops))
@@ -162,7 +163,7 @@ func (r *renderer) render(s *site, i int) {
 			r.setup(s, i, refs, 0, len(s.ops))
 		}
 		orig := r.origExpr(s, refs)
-		r.w("if %s.Dry { var _gmo %s = %s; ", r.rt, s.typ, orig)
+		r.w("if %s.Dry { var " + r.p + "o %s = %s; ", r.rt, s.typ, orig)
 		r.earlyProbes(s)
 		for j, v := range s.vars {
 			if v.early != "" || !v.weak {
@@ -172,18 +173,18 @@ func (r *renderer) render(s *site, i int) {
 			if v.guard {
 				guard = refs[1] + " == 0 || "
 			}
-			r.w("if %s(%s) != _gmo { %s.I(%d) }; ", guard, r.variantExpr(s, v, refs), r.file, s.first+j)
+			r.w("if %s(%s) != " + r.p + "o { %s.I(%d) }; ", guard, r.variantExpr(s, v, refs), r.file, s.first+j)
 		}
-		r.w("return _gmo }; ")
+		r.w("return %so }; ", r.p)
 		r.lateSwitch(s, refs)
 		r.w("return %s", orig)
 		r.pad(s, begin)
 		r.w(" }()")
 	case skLogical:
-		r.w("func() %s { _gmk := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
+		r.w("func() %s { " + r.p + "k := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
 		for j, v := range s.vars {
 			if v.early != "" {
-				r.w("if _gmk == %d { return %s }; ", j+1, v.early)
+				r.w("if " + r.p + "k == %d { return %s }; ", j+1, v.early)
 			}
 		}
 		refs := make([]string, len(s.ops))
@@ -194,22 +195,22 @@ func (r *renderer) render(s *site, i int) {
 				infect = fmt.Sprintf("%s.I(%d); ", r.file, s.first+j)
 			}
 		}
-		r.w("if %s.Dry { var _gmo %s = %s; ", r.rt, s.typ, refs[0])
+		r.w("if %s.Dry { var " + r.p + "o %s = %s; ", r.rt, s.typ, refs[0])
 		if s.op == token.LAND {
-			r.w("if _gmo { _gmo = %s; ", refs[1])
+			r.w("if " + r.p + "o { " + r.p + "o = %s; ", refs[1])
 			if infect != "" {
-				r.w("if !_gmo { %s}; ", infect)
+				r.w("if !" + r.p + "o { %s}; ", infect)
 			}
 			r.w("} else { %s}; ", infect)
 		} else {
-			r.w("if !_gmo { _gmo = %s; ", refs[1])
+			r.w("if !" + r.p + "o { " + r.p + "o = %s; ", refs[1])
 			if infect != "" {
-				r.w("if _gmo { %s}; ", infect)
+				r.w("if " + r.p + "o { %s}; ", infect)
 			}
 			r.w("} else { %s}; ", infect)
 		}
 		r.earlyProbes(s)
-		r.w("return _gmo }; ")
+		r.w("return %so }; ", r.p)
 		r.lateSwitch(s, refs)
 		r.w("return %s %s %s", refs[0], s.op, refs[1])
 		r.pad(s, begin)
@@ -265,7 +266,7 @@ func (r *renderer) lateSwitch(s *site, refs []string) {
 	if !late {
 		return
 	}
-	r.w("switch _gmk { ")
+	r.w("switch %sk { ", r.p)
 	for j, v := range s.vars {
 		if v.early != "" {
 			continue

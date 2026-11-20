@@ -217,14 +217,14 @@ func instrumentFile(pkg *Package, f *SourceFile, opts *Options) *FileResult {
 		return a.Key < b.Key
 	})
 
-	r := &renderer{c: c, src: f.Src, sites: live, file: "_gmF_" + c.tag, rt: "_gmrt", usedAliases: map[string]bool{}}
+	r := &renderer{c: c, src: f.Src, sites: live, p: c.pfx, file: c.pfx + "F_" + c.tag, rt: c.pfx + "rt", usedAliases: map[string]bool{}}
 	r.emit(0, len(f.Src), 0)
 	body := r.buf.Bytes()
 
 	// Imports go on the package clause's line, the registration after the last line.
 	at := c.fileOff(f.AST.Name.End())
 	var hdr strings.Builder
-	hdr.WriteString("; import (_gmrt \"" + opts.RTImport + "\"")
+	hdr.WriteString("; import (" + c.pfx + "rt \"" + opts.RTImport + "\"")
 	for _, p := range c.aliasOrder {
 		if r.usedAliases[p] {
 			hdr.WriteString("; " + c.aliases[p] + " \"" + p + "\"")
@@ -238,7 +238,7 @@ func instrumentFile(pkg *Package, f *SourceFile, opts *Options) *FileResult {
 	if len(out) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}
-	out = append(out, "var _gmF_"+c.tag+" = _gmrt.Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
+	out = append(out, "var "+r.file+" = "+r.rt+".Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
 	res.Out = out
 	res.shift = hdr.Len()
 	res.ranges = r.ranges
