@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/engine"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
@@ -111,5 +112,15 @@ func TestAgent(t *testing.T) {
 	}
 	if len(out.Gaps) != 3 || out.Gaps[0].Gap != NotDetected || !strings.Contains(out.Gaps[0].FunctionSource, "return x > 0") {
 		t.Errorf("gaps = %+v", out.Gaps)
+	}
+}
+
+func TestShortKeepsUTF8(t *testing.T) {
+	s := short("a" + strings.Repeat("あ", 30))
+	if !utf8.ValidString(s) || !strings.HasSuffix(s, "...") {
+		t.Errorf("short = %q", s)
+	}
+	if short("abc") != "abc" {
+		t.Error("short text changed")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/engine"
 )
@@ -139,10 +140,14 @@ func Text(w io.Writer, r *engine.Result) {
 }
 
 func short(s string) string {
-	if len(s) > 60 {
-		return s[:57] + "..."
+	if len(s) <= 60 {
+		return s
 	}
-	return s
+	n := 57
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
 
 // mutation-testing-elements schema v2
