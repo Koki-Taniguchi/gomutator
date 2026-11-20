@@ -52,6 +52,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--arid-callee pattern` | treat calls as logging (see below) |
 | `--exclude-mutator name` | skip a mutator |
 | `--no-cache` | ignore cached results |
+| `--cache-key s` | mixed into the cache key: name what tests depend on besides files, such as `--cache-key "db=$TEST_DATABASE_URL"` |
 | `--fail-on-survived` | exit 2 when a mutant in scope is not detected |
 | `-q` | no progress on stderr |
 

@@ -52,6 +52,7 @@ func run(args []string) int {
 	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
 	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
 	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
+	fs.StringVar(&cfg.CacheKey, "cache-key", "", "mixed into the cache key: name what the tests depend on besides files (e.g. an environment)")
 	fs.BoolVar(&failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")
 	fs.BoolVar(&quiet, "q", false, "no progress on stderr")
 	fs.Usage = func() {

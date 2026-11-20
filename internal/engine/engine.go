@@ -39,7 +39,10 @@ type Config struct {
 	AridCallees     []string
 	ExcludeMutators []string
 	NoCache         bool
-	Log             io.Writer
+	// CacheKey is mixed into the cache key: pass what the tests depend on
+	// besides the files (environment variables, services).
+	CacheKey string
+	Log      io.Writer
 }
 
 // ErrBaseline is returned when tests fail without mutants.
@@ -298,7 +301,7 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	h := sha256.New()
-	for _, s := range []string{Version, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags,
+	for _, s := range []string{Version, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey,
 		strings.Join(e.cfg.AridCallees, ","), strings.Join(e.cfg.ExcludeMutators, ","), strings.Join(e.cfg.Patterns, ",")} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
