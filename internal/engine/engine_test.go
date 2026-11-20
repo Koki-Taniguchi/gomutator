@@ -1,0 +1,203 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// shop copies the fixture module into a temporary git repository.
+func shop(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/shop")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", "-A")
+	git(t, dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init")
+	return dir
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func run(t *testing.T, dir string, mod func(*Config)) *Result {
+	t.Helper()
+	cfg := Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 4}
+	if mod != nil {
+		mod(&cfg)
+	}
+	res, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func edit(t *testing.T, path, old, new string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), old) {
+		t.Fatalf("%s does not contain %q", path, old)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), old, new, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// find returns the verdict of the mutant of fn by mutator with the replacement.
+func find(t *testing.T, r *Result, fn, mutator, replacement string) *MutantResult {
+	t.Helper()
+	for _, m := range r.Mutants {
+		if m.Func == fn && m.Mutator == mutator && m.Replacement == replacement {
+			return m
+		}
+	}
+	t.Fatalf("no %s mutant %q in %s", mutator, replacement, fn)
+	return nil
+}
+
+func verdicts(r *Result) map[string]string {
+	v := map[string]string{}
+	for _, m := range r.Mutants {
+		v[m.Key] = m.Status + "/" + m.Reason
+	}
+	return v
+}
+
+func sameVerdicts(t *testing.T, got, want *Result) {
+	t.Helper()
+	g, w := verdicts(got), verdicts(want)
+	if len(g) != len(w) {
+		t.Errorf("mutant count %d, want %d", len(g), len(w))
+	}
+	for k, s := range w {
+		if g[k] != s {
+			t.Errorf("mutant %s: %s, want %s", k, g[k], s)
+		}
+	}
+}
+
+func TestShop(t *testing.T) {
+	dir := shop(t)
+	cold := run(t, dir, nil)
+
+	checks := []struct{ fn, mutator, replacement, status, reason string }{
+		{"Discount", "EqualityOperator", "qty > 10", Survived, ReasonNotInfected},
+		{"Discount", "EqualityOperator", "qty < 10", Killed, ""},
+		{"Label", "MethodExpression", "strings.ToLower(s)", Survived, ""},
+		{"Tax", "ArithmeticOperator", "amount / 8", NoCoverage, ""},
+		{"(*Cart).Empty", "FnValue", "return true", Survived, ""},
+		// Evaluation that a mutant skips is observable: these must run.
+		{"Both", "LogicalOperator", "on || c.Ok()", Killed, ""},
+		{"Branch", "ConditionalExpression", "true", Killed, ""},
+		{"Trim", "MethodExpression", "s", Killed, ""},
+		{"Greeting", "MethodExpression", "strings.HasSuffix(greeting, \"hello\")", Killed, ""},
+	}
+	for _, c := range checks {
+		m := find(t, cold, c.fn, c.mutator, c.replacement)
+		if m.Status != c.status || m.Reason != c.reason {
+			t.Errorf("%s %s %q: %s/%s, want %s/%s", c.fn, c.mutator, c.replacement, m.Status, m.Reason, c.status, c.reason)
+		}
+	}
+	if find(t, cold, "Both", "LogicalOperator", "on || c.Ok()").Weak {
+		t.Error("a swap that skips a call must not be decided by weak mutation")
+	}
+
+	again := run(t, dir, nil)
+	if again.Ran != 0 || again.Decided != 0 {
+		t.Errorf("unchanged rerun ran %d and decided %d mutants", again.Ran, again.Decided)
+	}
+	sameVerdicts(t, again, cold)
+
+	// Changing an embedded file changes what Greeting does.
+	if err := os.WriteFile(filepath.Join(dir, "order", "greeting.txt"), []byte("hello hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	embed := run(t, dir, nil)
+	if m := find(t, embed, "Greeting", "MethodExpression", "strings.HasSuffix(greeting, \"hello\")"); m.Status != Survived {
+		t.Errorf("after editing the embedded file: %s, want Survived", m.Status)
+	}
+}
+
+func TestSinceThenFull(t *testing.T) {
+	dir := shop(t)
+	edit(t, filepath.Join(dir, "price", "price.go"), "if qty >= 10 {", "if qty >= 10 && qty > 0 {")
+	since := run(t, dir, func(c *Config) { c.Since = "HEAD" })
+	for _, m := range since.Mutants {
+		if m.InScope && (m.File != "price/price.go" || m.Func != "Discount") {
+			t.Errorf("mutant outside the diff in scope: %+v", m.Mutant)
+		}
+	}
+	if since.Ran == 0 {
+		t.Fatal("--since ran nothing")
+	}
+	// The snapshot holds verdicts only for the diff: a full run must not
+	// take its shortcut.
+	full := run(t, dir, nil)
+	if full.Ran == 0 {
+		t.Error("full run after --since ran nothing")
+	}
+	for _, m := range full.Mutants {
+		if m.Status == Pending {
+			t.Errorf("pending after a full run: %+v", m.Mutant)
+		}
+	}
+	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
+	sameVerdicts(t, full, cold)
+
+	// A test weakened outside the diff: the next full run notices.
+	edit(t, filepath.Join(dir, "price", "price_test.go"), "Discount(20) != 10 || ", "")
+	weakened := run(t, dir, nil)
+	cold = run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
+	sameVerdicts(t, weakened, cold)
+}
+
+func TestGeneratedTestMainFailsWithoutRecords(t *testing.T) {
+	dir := shop(t)
+	run(t, dir, func(c *Config) { c.Patterns = []string{"./order"} })
+	bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", "order.test"))
+	if len(bins) != 1 {
+		t.Fatalf("binaries %v", bins)
+	}
+	cmd := exec.Command(bins[0], "-test.run=^TestSum$")
+	cmd.Dir = filepath.Join(dir, "order")
+	cmd.Env = append(os.Environ(), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+filepath.Join(dir, "missing", "out.txt"))
+	err := cmd.Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() == 0 {
+		t.Fatalf("exit = %v, want a failure when the records cannot be written", err)
+	}
+}
+
+func TestMatchPkg(t *testing.T) {
+	for _, c := range []struct {
+		pattern, ip string
+		want        bool
+	}{
+		{"all", "m/a", true},
+		{"./infra/...", "m/infra/db", true},
+		{"./infra/...", "m/pkg", false},
+		{"m/infra/...", "m/infra", true},
+		{"m/*/db", "m/infra/db", true},
+		{"m/pkg", "m/pkg", true},
+	} {
+		if got := matchPkg(c.pattern, c.ip, "m"); got != c.want {
+			t.Errorf("matchPkg(%q, %q) = %v", c.pattern, c.ip, got)
+		}
+	}
+}

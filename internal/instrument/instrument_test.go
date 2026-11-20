@@ -1,0 +1,423 @@
+package instrument
+
+import (
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"strings"
+	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
+)
+
+const rtImport = "example.com/m/gomutatorrt"
+
+type testImporter struct {
+	fset *token.FileSet
+	std  types.Importer
+	rt   *types.Package
+}
+
+func (im *testImporter) Import(path string) (*types.Package, error) {
+	if path != rtImport {
+		return im.std.Import(path)
+	}
+	if im.rt != nil {
+		return im.rt, nil
+	}
+	f, err := parser.ParseFile(im.fset, "rt.go", rtsrc.Source(), 0)
+	if err != nil {
+		return nil, err
+	}
+	conf := types.Config{Importer: im.std}
+	im.rt, err = conf.Check(rtImport, im.fset, []*ast.File{f}, nil)
+	return im.rt, err
+}
+
+func newInfo() *types.Info {
+	return &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Implicits:  map[ast.Node]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Scopes:     map[ast.Node]*types.Scope{},
+	}
+}
+
+// instrumentSrc type-checks src as package p, instruments it and checks that
+// the output type-checks too.
+func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := &testImporter{fset: fset, std: importer.Default()}
+	info := newInfo()
+	conf := types.Config{Importer: im}
+	pkg, err := conf.Check("example.com/m/p", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		opts = &Options{}
+	}
+	opts.RTImport = rtImport
+	res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)[0]
+
+	fset2 := token.NewFileSet()
+	f2, err := parser.ParseFile(fset2, "p/p.go", res.Out, 0)
+	if err != nil {
+		t.Fatalf("instrumented output does not parse: %v\n%s", err, res.Out)
+	}
+	im2 := &testImporter{fset: fset2, std: importer.Default()}
+	conf2 := types.Config{Importer: im2}
+	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{f2}, nil); err != nil {
+		t.Fatalf("instrumented output does not type-check: %v\n%s", err, res.Out)
+	}
+	if got, want := strings.Count(string(res.Out), "\n"), strings.Count(src, "\n")+1; got != want {
+		t.Errorf("line count = %d, want %d (lines must be kept)", got, want)
+	}
+	return res
+}
+
+func mutators(res *FileResult) map[string]int {
+	m := map[string]int{}
+	for _, x := range res.Mutants {
+		m[x.Mutator]++
+	}
+	return m
+}
+
+func TestInstrumentCompiles(t *testing.T) {
+	src := `package p
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"time"
+)
+
+type Celsius float64
+
+type point struct{ x, y int }
+
+var table = map[string]int{"a": 1}
+
+const limit = 10
+
+func Add(a, b int) int { return a + b }
+
+func Clamp(x, lo, hi int) int {
+	if x < lo {
+		return lo
+	}
+	if x > hi && hi >= 0 {
+		return hi
+	}
+	return x
+}
+
+func Warm(c Celsius) bool { return c > 20.5 }
+
+func Wait(n int) time.Duration { return time.Duration(n) * time.Second }
+
+func Name(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", errors.New("empty")
+	}
+	if strings.HasPrefix(s, "x") {
+		slog.Info("x prefix", "s", s)
+	}
+	return strings.ToUpper(s) + "!", nil
+}
+
+func Sum(xs []int) (total int) {
+	for i := 0; i < len(xs); i++ {
+		total += xs[i]
+	}
+	return
+}
+
+func Shift(n uint) int64 { return 1 << n }
+
+func Neg(x int, ok bool) int {
+	if !ok {
+		return -x
+	}
+	return x % 3
+}
+
+func Max(a, b float64) float64 { return math.Max(a, b) }
+
+func Pt(p *point) int {
+	if p != nil && p.x > 0 {
+		return p.x
+	}
+	return min(p.y, limit)
+}
+
+func Log(err error) {
+	if err != nil {
+		slog.Error("failed", "err", err)
+	}
+}
+
+var seen []string
+
+func record(s string) { seen = append(seen, s) }
+
+func Print(s string) {
+	fmt.Println(s)
+	println(s)
+	record(s)
+	s += "x"
+	_ = s
+}
+
+func Generic[T int | float64](a, b T) T { return a + b }
+
+func Recover() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	return nil
+}
+`
+	res := instrumentSrc(t, src, nil)
+	got := mutators(res)
+	for _, m := range []string{"ArithmeticOperator", "EqualityOperator", "LogicalOperator", "ConditionalExpression", "UnaryOperator", "BooleanLiteral", "StringLiteral", "MethodExpression", "AssignmentOperator", "FnValue", "BitwiseOperator", "CallStatement"} {
+		if got[m] == 0 {
+			t.Errorf("no %s mutant: %v\n%s", m, got, res.Out)
+		}
+	}
+	for _, m := range res.Mutants {
+		if m.Func == "Log" {
+			t.Errorf("logging-only function mutated: %+v", m)
+		}
+		if m.Mutator == "StringLiteral" && m.Original == `"empty"` {
+			t.Errorf("error message mutated: %+v", m)
+		}
+	}
+	keys := map[string]bool{}
+	for _, m := range res.Mutants {
+		if keys[m.Key] {
+			t.Errorf("duplicate key %s", m.Key)
+		}
+		keys[m.Key] = true
+	}
+}
+
+func TestKeysArePositionIndependent(t *testing.T) {
+	a := `package p
+
+func F(a, b int) int { return a + b }
+
+func G(x int) bool { return x > 0 }
+`
+	b := `package p
+
+// a comment that moves everything down
+
+func G(x int) bool {
+	return x > 0
+}
+
+func F(a, b int) int {
+	return a + b
+}
+`
+	ra := instrumentSrc(t, a, nil)
+	rb := instrumentSrc(t, b, nil)
+	ka, kb := map[string]bool{}, map[string]bool{}
+	for _, m := range ra.Mutants {
+		ka[m.Key] = true
+	}
+	for _, m := range rb.Mutants {
+		kb[m.Key] = true
+	}
+	if len(ka) == 0 || len(ka) != len(kb) {
+		t.Fatalf("mutant counts differ: %d vs %d", len(ka), len(kb))
+	}
+	for k := range ka {
+		if !kb[k] {
+			t.Errorf("key %s changed after moving code", k)
+		}
+	}
+	sa, sb := map[string]string{}, map[string]string{}
+	for _, s := range ra.Scopes {
+		sa[s.Key] = s.Hash
+	}
+	for _, s := range rb.Scopes {
+		sb[s.Key] = s.Hash
+	}
+	for k, h := range sa {
+		if sb[k] != h {
+			t.Errorf("scope hash of %s changed with formatting only", k)
+		}
+	}
+}
+
+func TestDisabledSiteIsLeftOut(t *testing.T) {
+	src := `package p
+
+func F(a, b int) int { return a + b }
+`
+	res := instrumentSrc(t, src, nil)
+	var key string
+	for _, m := range res.Mutants {
+		if m.Mutator == "ArithmeticOperator" {
+			key = m.Key
+		}
+	}
+	res2 := instrumentSrc(t, src, &Options{Disabled: map[string]bool{key: true}})
+	found := false
+	for _, m := range res2.Mutants {
+		if m.Key == key {
+			found = true
+			if !m.CompileError {
+				t.Errorf("disabled mutant not marked as compile error")
+			}
+		}
+	}
+	if !found {
+		t.Errorf("disabled mutant missing from results")
+	}
+	if strings.Contains(string(res2.Out), "_gm0 + _gm1") || strings.Contains(string(res2.Out), "(a) + (b)") {
+		t.Errorf("disabled site still instrumented:\n%s", res2.Out)
+	}
+}
+
+func TestIgnoreComment(t *testing.T) {
+	src := `package p
+
+func F(a, b int) int {
+	return a + b // gomutator:ignore
+}
+
+// gomutator:ignore equivalent
+func G(a, b int) int { return a - b }
+`
+	res := instrumentSrc(t, src, nil)
+	for _, m := range res.Mutants {
+		if m.Mutator != "FnValue" || m.Func == "G" {
+			t.Errorf("ignored code mutated: %+v", m)
+		}
+	}
+}
+
+func TestTestFile(t *testing.T) {
+	src := `package p
+
+import "testing"
+
+func helper(t *testing.T) { t.Helper() }
+
+func TestA(t *testing.T) {
+	t.Parallel()
+	t.Run("sub", func(t *testing.T) { helper(t) })
+}
+
+func ExampleA() {}
+
+func BenchmarkA(b *testing.B) {}
+
+func TestMain(m *testing.M) { m.Run() }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/p_test.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+	out := string(res.Out)
+	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "_gmrt.Run(m)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "x_test.go", res.Out, 0); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tf := range res.Tests {
+		names = append(names, tf.Name)
+	}
+	if strings.Join(names, ",") != "TestA,ExampleA" || !res.HasTestMain {
+		t.Errorf("tests = %v, TestMain = %v", names, res.HasTestMain)
+	}
+}
+
+func TestEvaluationKept(t *testing.T) {
+	src := `package p
+
+import "strings"
+
+func next() string { return "x" }
+
+func ok() bool { return true }
+
+func F(on bool, s string) bool {
+	defer strings.ToUpper(next())
+	go strings.ToLower(next())
+	_ = strings.TrimPrefix(s, next())
+	return on && ok()
+}
+
+func G(a, b int) int {
+	return a +
+		b
+}
+
+func H(on, x bool) bool { return on && x }
+
+func Marker() {}
+`
+	res := instrumentSrc(t, src, nil)
+	out := string(res.Out)
+	for _, bad := range []string{"defer func()", "go func()"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("deferred or go call wrapped: %q in\n%s", bad, out)
+		}
+	}
+	// The dropped call returns s before next() is evaluated.
+	if !strings.Contains(out, "if _gmk == 1 { return (s) }; _gm1 := next()") {
+		t.Errorf("drop variant does not return before the other arguments:\n%s", out)
+	}
+	weak := map[string]bool{}
+	for _, m := range res.Mutants {
+		weak[m.Func+" "+m.Mutator+" "+m.Replacement] = m.Weak
+	}
+	for k, want := range map[string]bool{
+		"F LogicalOperator on || ok()":         false, // skips ok()
+		"F MethodExpression s":                 false, // skips next()
+		"H LogicalOperator on || x":            true,
+		"G ArithmeticOperator a - b":           true,
+		"F MethodExpression strings.HasSuffix": false,
+	} {
+		got, ok := weak[k]
+		if !ok {
+			continue
+		}
+		if got != want {
+			t.Errorf("%s: weak = %v, want %v", k, got, want)
+		}
+	}
+	lines := strings.Split(out, "\n")
+	srcLines := strings.Split(src, "\n")
+	for i, l := range srcLines {
+		if sig, _, ok := strings.Cut(l, "{"); ok && strings.HasPrefix(l, "func ") && !strings.HasPrefix(lines[i], sig) {
+			t.Errorf("line %d moved: %q is now %q", i+1, l, lines[i])
+		}
+	}
+}

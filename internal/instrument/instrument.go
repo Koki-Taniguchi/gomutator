@@ -1,0 +1,247 @@
+// Package instrument compiles every mutant of a Go source file into the file
+// at once (mutation switching). The output is plain Go: each mutated
+// expression becomes a function literal that asks the runtime which variant
+// is active, and statement mutants become switches. Line numbers are kept:
+// nothing the instrumenter adds contains a newline.
+package instrument
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"sort"
+	"strings"
+)
+
+// Options configure the instrumentation.
+type Options struct {
+	// RTImport is the import path of the runtime package.
+	RTImport string
+	// AridCallees are extra callee patterns treated as logging, in addition to
+	// the built-in ones: "pkg/path.Func", "pkg/path.Type.Method", "pkg/path.*",
+	// "pkg/path.Type.*".
+	AridCallees []string
+	// Disabled holds mutant keys that failed to compile; their sites are left out.
+	Disabled map[string]bool
+	// ExcludeMutators holds mutator names to skip.
+	ExcludeMutators map[string]bool
+}
+
+// Package is a type-checked package to instrument.
+type Package struct {
+	Fset  *token.FileSet
+	Types *types.Package
+	Info  *types.Info
+	Files []*SourceFile
+}
+
+// SourceFile is one non-test source file of a package.
+type SourceFile struct {
+	Rel string // path relative to the module root, slash separated
+	Src []byte
+	AST *ast.File
+}
+
+// Mutant describes one mutant.
+type Mutant struct {
+	Key         string `json:"key"`
+	File        string `json:"file"`
+	Local       int    `json:"local"`
+	Scope       string `json:"scope"`
+	Func        string `json:"func"`
+	Mutator     string `json:"mutator"`
+	Original    string `json:"original"`
+	Replacement string `json:"replacement"`
+	Line        int    `json:"line"`
+	Col         int    `json:"col"`
+	EndLine     int    `json:"endLine"`
+	EndCol      int    `json:"endCol"`
+	Weak        bool   `json:"weak,omitempty"`
+	// CompileError is set for mutants left out because their site did not compile.
+	CompileError bool `json:"compileError,omitempty"`
+}
+
+// Scope is a function (or a package-level variable) whose hash keys the cache.
+type Scope struct {
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Hash    string `json:"hash"`
+	Probe   int    `json:"probe"` // index of the entry probe, -1 when none
+	Line    int    `json:"line"`
+	EndLine int    `json:"endLine"`
+}
+
+// FileResult is the instrumentation of one file.
+type FileResult struct {
+	Rel      string
+	Out      []byte
+	Mutants  []Mutant
+	Scopes   []Scope
+	DeclHash string // hash of the file's non-function declarations
+	Tag      string
+
+	shift  int
+	ranges []outRange
+	sites  []*site
+}
+
+type outRange struct {
+	start, end int
+	site       *site
+}
+
+// SitesAt returns the keys of the mutants of the innermost site whose
+// instrumented text covers line:col (1-based, bytes) of Out.
+func (r *FileResult) SitesAt(line, col int) []string {
+	off := offsetOf(r.Out, line, col)
+	if off < 0 {
+		return nil
+	}
+	var best *outRange
+	for i := range r.ranges {
+		rg := &r.ranges[i]
+		if rg.start+r.shift <= off && off < rg.end+r.shift {
+			if best == nil || rg.end-rg.start < best.end-best.start {
+				best = rg
+			}
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	var keys []string
+	for _, m := range best.site.mutants {
+		keys = append(keys, m.Key)
+	}
+	return keys
+}
+
+func offsetOf(b []byte, line, col int) int {
+	l := 1
+	for i := 0; i <= len(b); i++ {
+		if l == line {
+			if i+col-1 <= len(b) {
+				return i + col - 1
+			}
+			return -1
+		}
+		if i < len(b) && b[i] == '\n' {
+			l++
+		}
+	}
+	return -1
+}
+
+// Instrument instruments every file of pkg.
+func Instrument(pkg *Package, opts *Options) []*FileResult {
+	var out []*FileResult
+	for _, f := range pkg.Files {
+		out = append(out, instrumentFile(pkg, f, opts))
+	}
+	return out
+}
+
+// FileTag is the suffix of the per-file identifiers the instrumenter declares.
+func FileTag(rel string) string {
+	h := sha256.Sum256([]byte(rel))
+	return hex.EncodeToString(h[:4])
+}
+
+func hashKey(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+func instrumentFile(pkg *Package, f *SourceFile, opts *Options) *FileResult {
+	c := newCollector(pkg, f, opts)
+	c.collect()
+	res := &FileResult{Rel: f.Rel, Tag: c.tag, DeclHash: c.declHash()}
+	res.Scopes = c.scopes
+
+	// Drop sites with a disabled mutant, report their mutants as compile errors.
+	var live []*site
+	for _, s := range c.sites {
+		drop := false
+		for _, m := range s.mutants {
+			if opts.Disabled[m.Key] {
+				drop = true
+			}
+		}
+		if drop {
+			for _, m := range s.mutants {
+				mm := *m
+				mm.CompileError = true
+				mm.Local = -1
+				res.Mutants = append(res.Mutants, mm)
+			}
+			continue
+		}
+		live = append(live, s)
+	}
+	sort.SliceStable(live, func(i, j int) bool {
+		a, b := live[i], live[j]
+		if a.start != b.start {
+			return a.start < b.start
+		}
+		if a.insert != b.insert {
+			return a.insert
+		}
+		if a.end != b.end {
+			return a.end > b.end
+		}
+		return a.depth < b.depth
+	})
+	n := 0
+	for _, s := range live {
+		s.first = n
+		for k, m := range s.mutants {
+			m.Local = n + k
+			res.Mutants = append(res.Mutants, *m)
+		}
+		n += len(s.mutants)
+	}
+	sort.SliceStable(res.Mutants, func(i, j int) bool {
+		a, b := res.Mutants[i], res.Mutants[j]
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		if a.Col != b.Col {
+			return a.Col < b.Col
+		}
+		return a.Key < b.Key
+	})
+
+	r := &renderer{c: c, src: f.Src, sites: live, file: "_gmF_" + c.tag, rt: "_gmrt", usedAliases: map[string]bool{}}
+	r.emit(0, len(f.Src), 0)
+	body := r.buf.Bytes()
+
+	// Imports go on the package clause's line, the registration after the last line.
+	at := c.fileOff(f.AST.Name.End())
+	var hdr strings.Builder
+	hdr.WriteString("; import (_gmrt \"" + opts.RTImport + "\"")
+	for _, p := range c.aliasOrder {
+		if r.usedAliases[p] {
+			hdr.WriteString("; " + c.aliases[p] + " \"" + p + "\"")
+		}
+	}
+	hdr.WriteString(")")
+	var out []byte
+	out = append(out, body[:at]...)
+	out = append(out, hdr.String()...)
+	out = append(out, body[at:]...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	out = append(out, "var _gmF_"+c.tag+" = _gmrt.Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
+	res.Out = out
+	res.shift = hdr.Len()
+	res.ranges = r.ranges
+	res.sites = live
+	return res
+}

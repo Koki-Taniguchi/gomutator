@@ -1,0 +1,140 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+)
+
+const snapshotVersion = 1
+
+// Snapshot is everything a later run reuses. Paths are relative to the module
+// root, so a snapshot restored in another checkout stays valid.
+type Snapshot struct {
+	Version int    `json:"version"`
+	Env     string `json:"env"`
+	// Inputs hashes every input of a run; equal inputs mean nothing to do.
+	Inputs   string                  `json:"inputs"`
+	Hashes   map[string]FileHash     `json:"fileHashes"`
+	Packages map[string]*PkgState    `json:"packages"`
+	Tests    map[string]*TestState   `json:"tests"`
+	Binaries map[string]*BinaryState `json:"binaries"`
+	Mutants  map[string]*MutantState `json:"mutants"`
+}
+
+// FileHash caches a file's content hash by size and modification time.
+type FileHash struct {
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"mtime"`
+	Hash    string `json:"hash"`
+}
+
+// PkgState is the instrumentation of a package.
+type PkgState struct {
+	InputHash string       `json:"inputHash"`
+	Files     []*FileState `json:"files"`
+	DeclHash  string       `json:"declHash"`
+}
+
+// FileState is the instrumentation of one source file.
+type FileState struct {
+	Rel      string              `json:"rel"`
+	Tag      string              `json:"tag"`
+	DeclHash string              `json:"declHash"`
+	Mutants  []instrument.Mutant `json:"mutants"`
+	Scopes   []instrument.Scope  `json:"scopes"`
+	Out      string              `json:"out"` // overlay file, relative to the cache dir
+	result   *instrument.FileResult
+}
+
+// TestState is what the dry run recorded for one top-level test.
+type TestState struct {
+	Pkg  string `json:"pkg"`
+	Name string `json:"name"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Hash string `json:"hash"`
+	// Fingerprint hashes the test with every function it ran (and the
+	// declarations of the packages in its binary): a verdict that test gave
+	// still holds while the fingerprint is the same.
+	Fingerprint string   `json:"fingerprint"`
+	Duration    float64  `json:"duration"` // seconds
+	Scopes      []string `json:"scopes,omitempty"`
+	Reached     []string `json:"reached,omitempty"`
+	Infected    []string `json:"infected,omitempty"`
+}
+
+// BinaryState is what the dry run of a test binary recorded outside tests.
+type BinaryState struct {
+	Files    []string `json:"files"` // instrumented files linked into the binary
+	Reached  []string `json:"reached,omitempty"`
+	Infected []string `json:"infected,omitempty"`
+	Startup  float64  `json:"startup"` // seconds spent outside tests
+}
+
+// MutantState is a mutant's last verdict.
+type MutantState struct {
+	Status    string            `json:"status"`
+	Reason    string            `json:"reason,omitempty"`
+	ScopeHash string            `json:"scopeHash"`
+	Killer    string            `json:"killer,omitempty"`
+	Covering  map[string]string `json:"covering,omitempty"` // test id -> test fingerprint when run
+	Duration  float64           `json:"duration,omitempty"`
+	Hits      int64             `json:"hits,omitempty"`
+}
+
+func newSnapshot() *Snapshot {
+	return &Snapshot{
+		Version:  snapshotVersion,
+		Hashes:   map[string]FileHash{},
+		Packages: map[string]*PkgState{},
+		Tests:    map[string]*TestState{},
+		Binaries: map[string]*BinaryState{},
+		Mutants:  map[string]*MutantState{},
+	}
+}
+
+func loadSnapshot(path string) *Snapshot {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return newSnapshot()
+	}
+	s := newSnapshot()
+	if json.Unmarshal(b, s) != nil || s.Version != snapshotVersion {
+		return newSnapshot()
+	}
+	if s.Hashes == nil {
+		s.Hashes = map[string]FileHash{}
+	}
+	if s.Packages == nil {
+		s.Packages = map[string]*PkgState{}
+	}
+	if s.Tests == nil {
+		s.Tests = map[string]*TestState{}
+	}
+	if s.Binaries == nil {
+		s.Binaries = map[string]*BinaryState{}
+	}
+	if s.Mutants == nil {
+		s.Mutants = map[string]*MutantState{}
+	}
+	return s
+}
+
+// save writes the snapshot atomically.
+func (s *Snapshot) save(path string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

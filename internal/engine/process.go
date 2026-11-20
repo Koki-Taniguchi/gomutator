@@ -1,0 +1,123 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type procResult struct {
+	exit      int
+	err       error
+	timedOut  bool
+	failed    []string // top-level tests that failed, in order
+	durations map[string]float64
+	buf       []byte
+}
+
+func (r *procResult) tail() string {
+	b := r.buf
+	if len(b) > 8000 {
+		b = b[len(b)-8000:]
+	}
+	return string(b)
+}
+
+var resultLine = regexp.MustCompile(`^--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+
+// lineWriter scans test output for top-level results and keeps its tail.
+type lineWriter struct {
+	partial []byte
+	res     *procResult
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.res.buf = append(w.res.buf, p...)
+	if len(w.res.buf) > 64000 {
+		w.res.buf = append([]byte(nil), w.res.buf[len(w.res.buf)-32000:]...)
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		i := bytes.IndexByte(w.partial, '\n')
+		if i < 0 {
+			break
+		}
+		w.line(string(w.partial[:i]))
+		w.partial = w.partial[i+1:]
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) line(s string) {
+	s = strings.TrimPrefix(s, "\x16")
+	m := resultLine.FindStringSubmatch(s)
+	if m == nil {
+		return
+	}
+	if strings.Contains(m[2], "/") {
+		return
+	}
+	d, _ := strconv.ParseFloat(m[3], 64)
+	w.res.durations[m[2]] = d
+	if m[1] == "FAIL" {
+		w.res.failed = append(w.res.failed, m[2])
+	}
+}
+
+// runProcess runs a test binary. A timeout of 0 means none. On timeout the
+// whole process group is killed, so that processes the tests started go too.
+func runProcess(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult {
+	res := &procResult{durations: map[string]float64{}}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	w := &lineWriter{res: res}
+	cmd.Stdout = w
+	cmd.Stderr = w
+	setProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		res.err = err
+		res.exit = -1
+		return res
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var timer <-chan time.Time
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		timer = t.C
+	}
+	var err error
+	select {
+	case err = <-done:
+	case <-timer:
+		killProcessGroup(cmd)
+		err = <-done
+		res.timedOut = true
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		err = <-done
+		res.err = ctx.Err()
+	}
+	if len(w.partial) > 0 {
+		w.line(string(w.partial))
+	}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &ee):
+		res.exit = ee.ExitCode()
+	default:
+		res.exit = -1
+		if res.err == nil {
+			res.err = err
+		}
+	}
+	return res
+}

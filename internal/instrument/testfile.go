@@ -1,0 +1,264 @@
+package instrument
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/token"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// TestFunc is a test, fuzz target or example found in a test file.
+type TestFunc struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Hash string `json:"hash"`
+}
+
+// TestFileResult is the instrumentation of one _test.go file.
+type TestFileResult struct {
+	Rel         string
+	Package     string
+	Out         []byte // nil when the file needs no change
+	Tests       []TestFunc
+	HasTestMain bool
+	// SupportHash hashes everything but the tests' own functions: helpers,
+	// TestMain, types and variables. Benchmarks are left out (never run).
+	SupportHash string
+}
+
+type insertion struct {
+	at      int
+	end     int // > at: replace src[at:end]
+	text    string
+	ordinal int
+}
+
+// InstrumentTestFile makes the file's tests report to the runtime which test
+// is running: Enter(t) at the start of every function taking a *testing.T or
+// *testing.F, again after t.Parallel(), EnterName at the start of examples,
+// and m.Run() in TestMain replaced by the runtime's Run(m), which writes the
+// dry run's records. It needs no type information.
+func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
+	tf := fset.File(f.Pos())
+	off := func(p token.Pos) int { return tf.Offset(p) }
+	res := &TestFileResult{Rel: rel, Package: f.Name.Name}
+	testing := ""
+	for _, spec := range f.Imports {
+		if p, _ := strconv.Unquote(spec.Path.Value); p == "testing" {
+			testing = "testing"
+			if spec.Name != nil {
+				testing = spec.Name.Name
+			}
+		}
+	}
+	var ins []insertion
+	add := func(at, end int, text string) {
+		ins = append(ins, insertion{at: at, end: end, text: text, ordinal: len(ins)})
+	}
+	tParam := func(ft *ast.FuncType) string {
+		if testing == "" || testing == "_" || testing == "." || ft.Params == nil {
+			return ""
+		}
+		for _, field := range ft.Params.List {
+			star, ok := field.Type.(*ast.StarExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := star.X.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != testing || (sel.Sel.Name != "T" && sel.Sel.Name != "F") {
+				continue
+			}
+			for _, n := range field.Names {
+				if n.Name != "_" {
+					return n.Name
+				}
+			}
+		}
+		return ""
+	}
+	support := sha256.New()
+	support.Write([]byte(f.Name.Name))
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok {
+			support.Write([]byte(tokenHash(src[off(d.Pos()):off(d.End())])))
+			continue
+		}
+		kind := testKind(fd, testing)
+		switch kind {
+		case "test", "fuzz", "example":
+			res.Tests = append(res.Tests, TestFunc{
+				Name: fd.Name.Name, File: rel, Line: tf.Line(fd.Pos()),
+				Hash: tokenHash(src[off(fd.Pos()):off(fd.End())]),
+			})
+		case "bench":
+		default:
+			support.Write([]byte(tokenHash(src[off(fd.Pos()):off(fd.End())])))
+		}
+		if fd.Body == nil {
+			continue
+		}
+		if kind == "example" {
+			add(off(fd.Body.Lbrace)+1, 0, "_gmrt.EnterName(\""+fd.Name.Name+"\"); ")
+		}
+		if fd.Recv == nil && fd.Name.Name == "TestMain" {
+			res.HasTestMain = true
+			if m := mParam(fd.Type, testing); m != "" {
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) != 0 {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Run" {
+						return true
+					}
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == m {
+						add(off(call.Pos()), off(call.End()), "_gmrt.Run("+m+")")
+					}
+					return true
+				})
+			}
+		}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				if name := tParam(n.Type); name != "" {
+					add(off(n.Body.Lbrace)+1, 0, "_gmrt.Enter("+name+"); ")
+				}
+			case *ast.FuncLit:
+				if name := tParam(n.Type); name != "" {
+					add(off(n.Body.Lbrace)+1, 0, "_gmrt.Enter("+name+"); ")
+				}
+			case *ast.ExprStmt:
+				call, ok := n.X.(*ast.CallExpr)
+				if !ok || len(call.Args) != 0 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Parallel" {
+					return true
+				}
+				if x, ok := sel.X.(*ast.Ident); ok {
+					add(off(n.Pos()), 0, "_gmrt.Pause("+x.Name+"); ")
+					add(off(n.End()), 0, "; _gmrt.Enter("+x.Name+")")
+				}
+			}
+			return true
+		})
+	}
+	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
+	if len(ins) == 0 {
+		return res
+	}
+	sort.SliceStable(ins, func(i, j int) bool { return ins[i].at < ins[j].at })
+	var b strings.Builder
+	pos := 0
+	pkgEnd := off(f.Name.End())
+	b.Write(src[:pkgEnd])
+	b.WriteString("; import _gmrt \"" + rtImport + "\"")
+	pos = pkgEnd
+	for _, in := range ins {
+		if in.at < pos {
+			continue
+		}
+		b.Write(src[pos:in.at])
+		b.WriteString(in.text)
+		pos = in.at
+		if in.end > in.at {
+			pos = in.end
+		}
+	}
+	b.Write(src[pos:])
+	res.Out = []byte(b.String())
+	return res
+}
+
+func mParam(ft *ast.FuncType, testing string) string {
+	if ft.Params == nil || len(ft.Params.List) != 1 {
+		return ""
+	}
+	field := ft.Params.List[0]
+	star, ok := field.Type.(*ast.StarExpr)
+	if !ok {
+		return ""
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "M" {
+		return ""
+	}
+	if x, ok := sel.X.(*ast.Ident); !ok || x.Name != testing || len(field.Names) != 1 {
+		return ""
+	}
+	return field.Names[0].Name
+}
+
+func testKind(fd *ast.FuncDecl, testing string) string {
+	if fd.Recv != nil {
+		return ""
+	}
+	name := fd.Name.Name
+	params := 0
+	if fd.Type.Params != nil {
+		params = fd.Type.Params.NumFields()
+	}
+	results := 0
+	if fd.Type.Results != nil {
+		results = fd.Type.Results.NumFields()
+	}
+	oneParam := func(typ string) bool {
+		if params != 1 || results != 0 {
+			return false
+		}
+		star, ok := fd.Type.Params.List[0].Type.(*ast.StarExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := star.X.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != typ {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && x.Name == testing
+	}
+	switch {
+	case name == "TestMain":
+		return ""
+	case isTestName(name, "Test") && oneParam("T"):
+		return "test"
+	case isTestName(name, "Fuzz") && oneParam("F"):
+		return "fuzz"
+	case isTestName(name, "Benchmark") && oneParam("B"):
+		return "bench"
+	case isTestName(name, "Example") && params == 0 && results == 0:
+		return "example"
+	}
+	return ""
+}
+
+func isTestName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	if len(name) == len(prefix) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(name[len(prefix):])
+	return !unicode.IsLower(r)
+}
+
+// GeneratedTestMain is a test file that adds a TestMain to a package without
+// one. It exits with Run's code, so that failing to write the records fails
+// the run.
+func GeneratedTestMain(pkg, rtImport string) []byte {
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Run(m)) }\n")
+}

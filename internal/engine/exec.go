@@ -1,0 +1,583 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
+)
+
+type coverage struct {
+	reached, infected map[string][]string // mutant key -> test ids
+	testsOf           map[string][]string // binary -> test ids
+}
+
+func (e *engine) coverageIndex() *coverage {
+	c := &coverage{reached: map[string][]string{}, infected: map[string][]string{}, testsOf: map[string][]string{}}
+	ids := make([]string, 0, len(e.next.Tests))
+	for id := range e.next.Tests {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		t := e.next.Tests[id]
+		c.testsOf[t.Pkg] = append(c.testsOf[t.Pkg], id)
+		for _, k := range t.Reached {
+			c.reached[k] = append(c.reached[k], id)
+		}
+		for _, k := range t.Infected {
+			c.infected[k] = append(c.infected[k], id)
+		}
+	}
+	bins := make([]string, 0, len(e.next.Binaries))
+	for b := range e.next.Binaries {
+		bins = append(bins, b)
+	}
+	sort.Strings(bins)
+	for _, b := range bins {
+		bs := e.next.Binaries[b]
+		for _, k := range bs.Reached {
+			c.reached[k] = union(c.reached[k], c.testsOf[b])
+		}
+		for _, k := range bs.Infected {
+			c.infected[k] = union(c.infected[k], c.testsOf[b])
+		}
+	}
+	return c
+}
+
+func union(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range append(append([]string(nil), a...), b...) {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (e *engine) allMutants() []instrument.Mutant {
+	var out []instrument.Mutant
+	for _, ip := range e.order {
+		for _, f := range e.pkgs[ip].files {
+			out = append(out, f.Mutants...)
+		}
+	}
+	return out
+}
+
+func (e *engine) resolveOnly() (map[string]bool, error) {
+	if len(e.cfg.Only) == 0 {
+		return nil, nil
+	}
+	all := e.allMutants()
+	only := map[string]bool{}
+	for _, id := range e.cfg.Only {
+		var match []string
+		for _, m := range all {
+			if strings.HasPrefix(m.Key, id) {
+				match = append(match, m.Key)
+			}
+		}
+		switch len(match) {
+		case 0:
+			return nil, fmt.Errorf("--only %s: no such mutant", id)
+		case 1:
+			only[match[0]] = true
+		default:
+			return nil, fmt.Errorf("--only %s: ambiguous (%d mutants)", id, len(match))
+		}
+	}
+	return only, nil
+}
+
+func inScope(m *instrument.Mutant, changes *gitdiff.Changes, only map[string]bool) bool {
+	if only != nil {
+		return only[m.Key]
+	}
+	if changes != nil {
+		return changes.Touches(m.File, m.Line, m.EndLine)
+	}
+	return true
+}
+
+func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bool {
+	if old == nil || old.ScopeHash != scopeHash {
+		return false
+	}
+	switch {
+	case old.Status == Killed && old.Killer != "":
+		k := old.Killer
+		if !contains(cands, k) {
+			return false
+		}
+		t := e.next.Tests[k]
+		return t != nil && t.Fingerprint == old.Covering[k]
+	case old.Status == Killed, old.Status == Survived, old.Status == Timeout:
+		// A kill without a failing test (a crash outside any test) holds
+		// while all the tests run are unchanged, like a survivor.
+		if old.Reason != "" || len(cands) != len(old.Covering) {
+			return false
+		}
+		for _, id := range cands {
+			h, ok := old.Covering[id]
+			t := e.next.Tests[id]
+			if !ok || t == nil || t.Fingerprint != h {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// fingerprint computes every test's fingerprint from the functions it ran.
+func (e *engine) fingerprint() {
+	decl := map[string]string{}
+	for _, ps := range e.next.Packages {
+		for _, f := range ps.Files {
+			decl[path.Dir(f.Rel)] = ps.DeclHash
+		}
+	}
+	binDirs := map[string][]string{}
+	for ip, b := range e.next.Binaries {
+		seen := map[string]bool{}
+		for _, f := range b.Files {
+			if d := path.Dir(f); !seen[d] {
+				seen[d] = true
+				binDirs[ip] = append(binDirs[ip], d, decl[d])
+			}
+		}
+		sort.Strings(binDirs[ip])
+	}
+	for _, t := range e.next.Tests {
+		parts := []string{t.Hash}
+		for _, s := range t.Scopes {
+			parts = append(parts, s, e.scopeHash[s])
+		}
+		t.Fingerprint = hashStrings(append(parts, binDirs[t.Pkg]...)...)
+	}
+}
+
+// cachedVerdicts reports whether every mutant in scope has a verdict that
+// still holds.
+func (e *engine) cachedVerdicts(changes *gitdiff.Changes) bool {
+	e.fingerprint()
+	cov := e.coverageIndex()
+	for _, m := range e.allMutants() {
+		if m.CompileError || !inScope(&m, changes, nil) {
+			continue
+		}
+		st := e.next.Mutants[m.Key]
+		if st == nil {
+			return false
+		}
+		if st.Status == NoCoverage || (st.Status == Survived && st.Reason == ReasonNotInfected) {
+			continue
+		}
+		cands := cov.reached[m.Key]
+		if m.Weak {
+			cands = cov.infected[m.Key]
+		}
+		if !e.reusable(st, e.scopeHash[m.Scope], cands) {
+			return false
+		}
+	}
+	return true
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+type job struct {
+	m         instrument.Mutant
+	cands     []string
+	killer    string
+	scopeHash string
+	cost      float64
+}
+
+// execute decides every mutant: from coverage, from the cache, or by running it.
+func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
+	only, err := e.resolveOnly()
+	if err != nil {
+		return err
+	}
+	e.fingerprint()
+	cov := e.coverageIndex()
+	e.reusedSet = map[string]bool{}
+	e.ranSet = map[string]bool{}
+	e.decidedSet = map[string]bool{}
+	var jobs []*job
+	for _, m := range e.allMutants() {
+		k := m.Key
+		sh := e.scopeHash[m.Scope]
+		if m.CompileError {
+			e.next.Mutants[k] = &MutantState{Status: CompileError, ScopeHash: sh}
+			continue
+		}
+		in := inScope(&m, changes, only)
+		reached, infected := cov.reached[k], cov.infected[k]
+		cands := reached
+		if m.Weak {
+			cands = infected
+		}
+		old := e.snap.Mutants[k]
+		switch {
+		case len(reached) == 0:
+			e.next.Mutants[k] = &MutantState{Status: NoCoverage, ScopeHash: sh}
+			e.decidedSet[k] = true
+		case m.Weak && len(infected) == 0:
+			e.next.Mutants[k] = &MutantState{Status: Survived, Reason: ReasonNotInfected, ScopeHash: sh, Hits: e.hits[k]}
+			e.decidedSet[k] = true
+		case !only[k] && e.reusable(old, sh, cands):
+			c := *old
+			c.Hits = e.hits[k]
+			e.next.Mutants[k] = &c
+			e.reusedSet[k] = true
+		case !in:
+			if old != nil {
+				e.next.Mutants[k] = old
+			}
+		default:
+			j := &job{m: m, cands: cands, scopeHash: sh}
+			if old != nil && old.Status == Killed && contains(cands, old.Killer) {
+				j.killer = old.Killer
+			}
+			for _, id := range cands {
+				if t := e.next.Tests[id]; t != nil {
+					j.cost += t.Duration
+				}
+			}
+			jobs = append(jobs, j)
+		}
+	}
+	if len(jobs) > 0 {
+		if err := e.runJobs(ctx, jobs); err != nil {
+			return err
+		}
+	}
+	e.collectResults(changes, only)
+	return nil
+}
+
+func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
+	start := time.Now()
+	defer func() { e.result.Timing.Mutants = time.Since(start) }()
+	need := map[string]bool{}
+	for _, j := range jobs {
+		for _, id := range j.cands {
+			need[e.next.Tests[id].Pkg] = true
+		}
+	}
+	var missing []string
+	for ip := range need {
+		if e.bins[ip] == "" {
+			missing = append(missing, ip)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		bins, err := e.build(ctx, missing)
+		if err != nil {
+			return err
+		}
+		for ip, b := range bins {
+			e.bins[ip] = b
+		}
+		// Sites that did not compile changed the mutant set of their files.
+		for _, j := range jobs {
+			if e.disabled[j.m.Key] {
+				j.m.CompileError = true
+			}
+		}
+	}
+	sort.SliceStable(jobs, func(a, b int) bool { return jobs[a].cost < jobs[b].cost })
+	e.logf("running %d mutants (-j %d)", len(jobs), e.cfg.Jobs)
+	serial := map[string]*sync.Mutex{}
+	for ip := range need {
+		for _, p := range e.cfg.Serial {
+			if matchPkg(p, ip, e.modPath) {
+				serial[ip] = &sync.Mutex{}
+			}
+		}
+	}
+	var mu sync.Mutex
+	done := 0
+	counts := map[string]int{}
+	lastLog := time.Now()
+	queue := make(chan *job)
+	var wg sync.WaitGroup
+	for w := 0; w < e.cfg.Jobs; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for j := range queue {
+				var st *MutantState
+				if j.m.CompileError {
+					st = &MutantState{Status: CompileError, ScopeHash: j.scopeHash}
+				} else {
+					st = e.runJob(ctx, j, worker, serial)
+				}
+				mu.Lock()
+				e.next.Mutants[j.m.Key] = st
+				e.ranSet[j.m.Key] = true
+				done++
+				counts[st.Status]++
+				if time.Since(lastLog) > 5*time.Second || done == len(jobs) {
+					lastLog = time.Now()
+					e.logf("mutants %d/%d (killed %d, survived %d, timeout %d) %s", done, len(jobs), counts[Killed], counts[Survived], counts[Timeout], time.Since(start).Round(time.Second))
+				}
+				mu.Unlock()
+			}
+		}(w)
+	}
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		queue <- j
+	}
+	close(queue)
+	wg.Wait()
+	return ctx.Err()
+}
+
+// matchPkg matches an import path against "all", "./rel/...", "path/...", or a glob.
+func matchPkg(pattern, ip, mod string) bool {
+	if pattern == "all" {
+		return true
+	}
+	if strings.HasPrefix(pattern, "./") || pattern == "." {
+		pattern = strings.TrimSuffix(mod+"/"+strings.TrimPrefix(strings.TrimPrefix(pattern, "."), "/"), "/")
+	}
+	if base, ok := strings.CutSuffix(pattern, "/..."); ok {
+		return ip == base || strings.HasPrefix(ip, base+"/")
+	}
+	ok, _ := path.Match(pattern, ip)
+	return ok || pattern == ip
+}
+
+type group struct {
+	pkg   string
+	names []string
+	all   bool
+	cost  float64
+}
+
+func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[string]*sync.Mutex) *MutantState {
+	st := &MutantState{ScopeHash: j.scopeHash, Covering: map[string]string{}, Hits: e.hits[j.m.Key]}
+	byPkg := map[string]*group{}
+	for _, id := range j.cands {
+		t := e.next.Tests[id]
+		st.Covering[id] = t.Fingerprint
+		g := byPkg[t.Pkg]
+		if g == nil {
+			g = &group{pkg: t.Pkg}
+			byPkg[t.Pkg] = g
+		}
+		g.names = append(g.names, t.Name)
+		g.cost += t.Duration
+	}
+	var groups []*group
+	for _, g := range byPkg {
+		g.all = len(g.names) == len(e.testsOfPkg(g.pkg))
+		groups = append(groups, g)
+	}
+	killerPkg := ""
+	if j.killer != "" {
+		killerPkg = e.next.Tests[j.killer].Pkg
+	}
+	sort.SliceStable(groups, func(a, b int) bool {
+		if (groups[a].pkg == killerPkg) != (groups[b].pkg == killerPkg) {
+			return groups[a].pkg == killerPkg
+		}
+		if groups[a].cost != groups[b].cost {
+			return groups[a].cost < groups[b].cost
+		}
+		return groups[a].pkg < groups[b].pkg
+	})
+	start := time.Now()
+	defer func() { st.Duration = time.Since(start).Seconds() }()
+	for _, g := range groups {
+		var runs [][]string
+		if g.pkg == killerPkg && len(g.names) > 1 {
+			killer := e.next.Tests[j.killer].Name
+			var rest []string
+			for _, n := range g.names {
+				if n != killer {
+					rest = append(rest, n)
+				}
+			}
+			runs = append(runs, []string{killer}, rest)
+		} else if g.all {
+			runs = append(runs, nil)
+		} else {
+			runs = append(runs, g.names)
+		}
+		for _, names := range runs {
+			status, killer := e.runMutant(ctx, j, g.pkg, names, worker, serial[g.pkg])
+			switch status {
+			case Killed:
+				st.Status = Killed
+				if killer != "" {
+					st.Killer = testID(g.pkg, killer)
+				}
+				return st
+			case Timeout:
+				st.Status = Timeout
+				return st
+			}
+		}
+	}
+	st.Status = Survived
+	return st
+}
+
+func (e *engine) testsOfPkg(pkg string) []*TestState {
+	var out []*TestState
+	for _, t := range e.next.Tests {
+		if t.Pkg == pkg {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// runMutant runs the tests names (nil: all) of pkg's binary with mutant j active.
+func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, worker int, lock *sync.Mutex) (string, string) {
+	budget := 0.0
+	if names == nil {
+		for _, t := range e.testsOfPkg(pkg) {
+			budget += t.Duration
+		}
+	} else {
+		for _, n := range names {
+			if t := e.next.Tests[testID(pkg, n)]; t != nil {
+				budget += t.Duration
+			}
+		}
+	}
+	if b := e.next.Binaries[pkg]; b != nil {
+		budget += b.Startup
+	}
+	timeout := time.Duration((2*budget + 5) * float64(time.Second))
+	limit := e.hits[j.m.Key] * 100
+	if limit < 1_000_000 {
+		limit = 1_000_000
+	}
+	args := []string{"-test.count=1", "-test.failfast"}
+	if names != nil {
+		args = append(args, "-test.run="+runFilter(names))
+	}
+	env := append(append([]string(nil), e.env...),
+		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
+		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
+		"GOMUTATOR_WORKER="+strconv.Itoa(worker))
+	if lock != nil {
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		r := runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)
+		switch {
+		case r.err != nil && ctx.Err() != nil:
+			return Pending, ""
+		case r.timedOut:
+			timeout *= 3
+			continue
+		case r.exit == rtsrc.HitLimitExit:
+			return Timeout, ""
+		case r.exit == 0:
+			return Survived, ""
+		default:
+			killer := ""
+			if len(r.failed) > 0 {
+				killer = r.failed[0]
+			}
+			return Killed, killer
+		}
+	}
+	return Timeout, ""
+}
+
+// restoreFromSnapshot sets up the packages from the cached instrumentation.
+func (e *engine) restoreFromSnapshot() {
+	for ip, ps := range e.snap.Packages {
+		if d := e.pkgs[ip]; d != nil {
+			d.files = ps.Files
+		}
+	}
+	e.indexScopes()
+}
+
+func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) {
+	cov := e.coverageIndex()
+	for _, m := range e.allMutants() {
+		mr := &MutantResult{Mutant: m, InScope: inScope(&m, changes, only), CoveredBy: cov.reached[m.Key]}
+		st := e.next.Mutants[m.Key]
+		switch {
+		case m.CompileError:
+			mr.Status = CompileError
+		case !mr.InScope || st == nil:
+			mr.Status = Pending
+		default:
+			mr.Status, mr.Reason, mr.Duration = st.Status, st.Reason, st.Duration
+			if st.Killer != "" {
+				mr.KilledBy = []string{st.Killer}
+			}
+		}
+		if mr.InScope {
+			switch {
+			case e.ranSet[m.Key]:
+				e.result.Ran++
+			case e.decidedSet[m.Key]:
+				e.result.Decided++
+			case e.reusedSet[m.Key] || e.ranSet == nil:
+				mr.Reused = true
+				e.result.Reused++
+			}
+		}
+		e.result.Mutants = append(e.result.Mutants, mr)
+	}
+	sort.SliceStable(e.result.Mutants, func(a, b int) bool {
+		x, y := e.result.Mutants[a], e.result.Mutants[b]
+		if x.File != y.File {
+			return x.File < y.File
+		}
+		if x.Line != y.Line {
+			return x.Line < y.Line
+		}
+		if x.Col != y.Col {
+			return x.Col < y.Col
+		}
+		return x.Key < y.Key
+	})
+	e.result.Tests = e.next.Tests
+	e.result.Scopes = map[string]instrument.Scope{}
+	for _, f := range e.fileByRel {
+		for _, sc := range f.Scopes {
+			e.result.Scopes[sc.Key] = sc
+		}
+	}
+}

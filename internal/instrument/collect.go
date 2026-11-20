@@ -1,0 +1,1097 @@
+package instrument
+
+import (
+	"bytes"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type siteKind int
+
+const (
+	skBinary siteKind = iota
+	skLogical
+	skUnary
+	skCond
+	skLiteral
+	skCall
+	skRemove
+	skAssignOp
+	skIncDec
+	skEntry
+)
+
+const (
+	condIf  = 1
+	condFor = 2
+)
+
+type site struct {
+	kind       siteKind
+	start, end int
+	insert     bool
+	depth      int
+	first      int
+	pos        token.Pos
+	typ        string   // result type of an expression site
+	needs      []string // alias imports used by this site's type expressions
+	ops        []*operand
+	vars       []variant
+	mutants    []*Mutant
+	op         token.Token // binary, unary operator; replacement of assign and inc/dec
+	orig       token.Token // original assign or inc/dec operator
+	fun        string      // callee text of a call site
+	ellipsis   bool
+	probe      int // entry: scope probe index
+	dropped    bool
+}
+
+type operand struct {
+	expr   ast.Expr
+	a, b   int
+	pure   bool
+	inline bool
+	decl   string // explicit type of a hoisted operand ("" uses :=)
+	lazy   string // logical operands: result type of the closure
+}
+
+type variant struct {
+	mutator string
+	display string
+	early   string      // constant result returned before the operands are evaluated
+	op      token.Token // replacement operator
+	drop    bool        // the variant is the (first) operand itself
+	fun     string      // replacement callee
+	text    string      // literal replacement, or the returned values of an entry variant
+	weak    bool        // infection is decided in the dry run
+	guard   bool        // integer division: infected when the divisor is zero
+}
+
+type collector struct {
+	pkg   *Package
+	info  *types.Info
+	file  *SourceFile
+	opts  *Options
+	tf    *token.File
+	tag   string
+	arid  *aridMatcher
+	gen   bool
+	sites []*site
+
+	scopes []Scope
+	probes int
+
+	imports    map[string]string
+	aliases    map[string]string
+	aliasOrder []string
+	needs      []string
+
+	ignored   map[int]bool
+	ignoredFn []ast.Node
+	noSite    map[ast.Node]bool
+
+	scopeName string
+	scopeKey  string
+	scopeOff  bool
+	paths     map[ast.Node]string
+	conds     map[ast.Expr]int
+	parents   []ast.Node
+	names     map[string]int
+}
+
+func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
+	c := &collector{
+		pkg: pkg, info: pkg.Info, file: f, opts: opts,
+		tf:      pkg.Fset.File(f.AST.Pos()),
+		tag:     FileTag(f.Rel),
+		arid:    newAridMatcher(opts.AridCallees),
+		gen:     ast.IsGenerated(f.AST),
+		imports: map[string]string{},
+		aliases: map[string]string{},
+		ignored: map[int]bool{},
+		noSite:  map[ast.Node]bool{},
+		names:   map[string]int{},
+	}
+	for _, spec := range f.AST.Imports {
+		pn := c.info.PkgNameOf(spec)
+		if pn == nil || pn.Name() == "_" || pn.Name() == "." {
+			continue
+		}
+		if _, ok := c.imports[pn.Imported().Path()]; !ok {
+			c.imports[pn.Imported().Path()] = pn.Name()
+		}
+	}
+	c.readIgnores()
+	return c
+}
+
+func (c *collector) fileOff(p token.Pos) int { return c.tf.Offset(p) }
+
+func (c *collector) line(p token.Pos) int { return c.tf.Line(p) }
+
+// readIgnores reads "gomutator:ignore" comments: a trailing comment ignores
+// its line, a comment on its own line ignores the next one, and a function's
+// doc comment ignores the function.
+func (c *collector) readIgnores() {
+	for _, d := range c.file.AST.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Doc != nil && strings.Contains(fd.Doc.Text(), "gomutator:ignore") {
+			c.ignoredFn = append(c.ignoredFn, fd)
+		}
+	}
+	for _, g := range c.file.AST.Comments {
+		for _, cm := range g.List {
+			if !strings.Contains(cm.Text, "gomutator:ignore") {
+				continue
+			}
+			off := c.fileOff(cm.Pos())
+			ls := off
+			for ls > 0 && c.file.Src[ls-1] != '\n' {
+				ls--
+			}
+			l := c.line(cm.Pos())
+			if strings.TrimSpace(string(c.file.Src[ls:off])) != "" {
+				c.ignored[l] = true
+			} else {
+				c.ignored[l+1] = true
+			}
+		}
+	}
+}
+
+func (c *collector) isIgnored(n ast.Node) bool {
+	if c.ignored[c.line(n.Pos())] {
+		return true
+	}
+	for _, fn := range c.ignoredFn {
+		if fn.Pos() <= n.Pos() && n.End() <= fn.End() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *collector) collect() {
+	for _, decl := range c.file.AST.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Body == nil {
+				continue
+			}
+			c.enterScope(c.uniqueName(funcName(d)), d, true)
+			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos()}
+			entry.end = entry.start
+			if !c.gen && !c.scopeOff {
+				c.walk(d.Body)
+				c.fnValue(d, entry)
+			}
+			c.sites = append(c.sites, entry)
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range d.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if len(vs.Values) == 0 {
+					continue
+				}
+				c.enterScope(c.uniqueName("var:"+vs.Names[0].Name), vs, false)
+				if !c.gen && !c.scopeOff {
+					for _, v := range vs.Values {
+						c.walk(v)
+					}
+				}
+			}
+		}
+	}
+	c.finalize()
+}
+
+func (c *collector) uniqueName(name string) string {
+	c.names[name]++
+	if n := c.names[name]; n > 1 {
+		return name + "#" + strconv.Itoa(n)
+	}
+	return name
+}
+
+func funcName(d *ast.FuncDecl) string {
+	if d.Recv == nil || len(d.Recv.List) == 0 {
+		return d.Name.Name
+	}
+	t := d.Recv.List[0].Type
+	star := false
+	if s, ok := t.(*ast.StarExpr); ok {
+		star, t = true, s.X
+	}
+	switch x := t.(type) {
+	case *ast.IndexExpr:
+		t = x.X
+	case *ast.IndexListExpr:
+		t = x.X
+	}
+	name := "?"
+	if id, ok := t.(*ast.Ident); ok {
+		name = id.Name
+	}
+	if star {
+		return "(*" + name + ")." + d.Name.Name
+	}
+	return name + "." + d.Name.Name
+}
+
+func (c *collector) enterScope(name string, node ast.Node, probe bool) {
+	c.scopeName = name
+	c.scopeKey = c.file.Rel + "#" + name
+	c.scopeOff = c.isIgnored(node)
+	sc := Scope{
+		Key: c.scopeKey, Name: name,
+		Hash:  tokenHash(c.file.Src[c.fileOff(node.Pos()):c.fileOff(node.End())]),
+		Probe: -1,
+		Line:  c.line(node.Pos()), EndLine: c.line(node.End()),
+	}
+	if probe {
+		sc.Probe = c.probes
+		c.probes++
+	}
+	c.scopes = append(c.scopes, sc)
+	c.paths = map[ast.Node]string{}
+	c.conds = map[ast.Expr]int{}
+	var stack []int
+	var path []string
+	ast.Inspect(node, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			path = path[:len(path)-1]
+			return true
+		}
+		idx := 0
+		if len(stack) > 0 {
+			idx = stack[len(stack)-1]
+			stack[len(stack)-1]++
+		}
+		path = append(path, strconv.Itoa(idx))
+		c.paths[n] = strings.Join(path, ".")
+		stack = append(stack, 0)
+		return true
+	})
+}
+
+func (c *collector) walk(root ast.Node) {
+	c.parents = c.parents[:0]
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			c.parents = c.parents[:len(c.parents)-1]
+			return true
+		}
+		if !c.visit(n) {
+			return false
+		}
+		c.parents = append(c.parents, n)
+		return true
+	})
+}
+
+func (c *collector) parent(up int) ast.Node {
+	if i := len(c.parents) - 1 - up; i >= 0 {
+		return c.parents[i]
+	}
+	return nil
+}
+
+func (c *collector) visit(n ast.Node) bool {
+	switch n := n.(type) {
+	case *ast.GenDecl:
+		return n.Tok == token.VAR
+	case *ast.TypeSpec:
+		return false
+	case ast.Stmt:
+		if c.aridStmt(n) {
+			return false
+		}
+		c.stmt(n)
+		return true
+	case ast.Expr:
+		tv, ok := c.info.Types[n]
+		if !ok {
+			return true
+		}
+		if tv.IsType() {
+			return false
+		}
+		if tv.Value != nil {
+			c.literal(n, tv)
+			return false
+		}
+		if tv.IsValue() {
+			c.expr(n, tv)
+		}
+		return true
+	}
+	return true
+}
+
+func (c *collector) inList() bool {
+	switch c.parent(0).(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.LabeledStmt:
+		return true
+	}
+	return false
+}
+
+func (c *collector) stmt(s ast.Stmt) {
+	switch s := s.(type) {
+	case *ast.IfStmt:
+		c.conds[ast.Unparen(s.Cond)] = condIf
+	case *ast.ForStmt:
+		if s.Cond != nil {
+			c.conds[ast.Unparen(s.Cond)] = condFor
+		}
+	case *ast.DeferStmt:
+		// The deferred call's function and arguments are evaluated where the
+		// statement runs; wrapping the call would defer their evaluation.
+		c.noSite[s.Call] = true
+	case *ast.GoStmt:
+		c.noSite[s.Call] = true
+	case *ast.ExprStmt:
+		call, ok := ast.Unparen(s.X).(*ast.CallExpr)
+		if !ok || !c.inList() || !c.removable(call) {
+			return
+		}
+		st := c.newSite(skRemove, s)
+		c.addVariants(st, s, variant{mutator: "CallStatement", display: "(removed)"})
+	case *ast.AssignStmt:
+		if len(s.Lhs) != 1 || len(s.Rhs) != 1 || !c.inList() {
+			return
+		}
+		var to token.Token
+		switch s.Tok {
+		case token.ADD_ASSIGN:
+			to = token.SUB_ASSIGN
+		case token.SUB_ASSIGN:
+			to = token.ADD_ASSIGN
+		case token.MUL_ASSIGN:
+			to = token.QUO_ASSIGN
+		case token.QUO_ASSIGN:
+			to = token.MUL_ASSIGN
+		default:
+			return
+		}
+		// The left side is written twice; the right side is evaluated once,
+		// before it, which keeps the order only when the left side has no
+		// side effects.
+		if !isNumeric(c.info.TypeOf(s.Lhs[0])) || !c.sideEffectFree(s.Lhs[0]) || c.multiline(s.Lhs[0]) {
+			return
+		}
+		if to == token.QUO_ASSIGN && isZero(c.info.Types[s.Rhs[0]]) {
+			return
+		}
+		st := c.newSite(skAssignOp, s)
+		st.op, st.orig = to, s.Tok
+		st.ops = []*operand{c.operand(s.Lhs[0]), c.operand(s.Rhs[0])}
+		c.addVariants(st, s, variant{mutator: "AssignmentOperator", display: c.text(s.Lhs[0]) + " " + to.String() + " " + c.text(s.Rhs[0])})
+	case *ast.IncDecStmt:
+		if !c.inList() || c.multiline(s.X) {
+			return
+		}
+		to := token.DEC
+		if s.Tok == token.DEC {
+			to = token.INC
+		}
+		st := c.newSite(skIncDec, s)
+		st.op, st.orig = to, s.Tok
+		st.ops = []*operand{c.operand(s.X)}
+		c.addVariants(st, s, variant{mutator: "UpdateOperator", display: c.text(s.X) + to.String()})
+	}
+}
+
+func (c *collector) newSite(kind siteKind, n ast.Node) *site {
+	return &site{kind: kind, start: c.fileOff(n.Pos()), end: c.fileOff(n.End()), depth: len(c.parents), pos: n.Pos()}
+}
+
+func (c *collector) operand(e ast.Expr) *operand {
+	return &operand{expr: e, a: c.fileOff(e.Pos()), b: c.fileOff(e.End()), pure: c.pure(e)}
+}
+
+// addVariants turns variants into mutants and registers the site.
+func (c *collector) addVariants(s *site, n ast.Node, vs ...variant) {
+	defer func() { c.needs = nil }()
+	if len(vs) == 0 || c.isIgnored(n) {
+		return
+	}
+	var kept []variant
+	for _, v := range vs {
+		if !c.opts.ExcludeMutators[v.mutator] {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == 0 {
+		return
+	}
+	s.vars = kept
+	s.needs = append(s.needs, c.needs...)
+	c.needs = nil
+	start, end := c.pkg.Fset.Position(n.Pos()), c.pkg.Fset.Position(n.End())
+	path := c.paths[n]
+	orig := c.text(n)
+	if s.kind == skEntry {
+		orig = "func " + c.scopeName
+	}
+	for _, v := range kept {
+		m := &Mutant{
+			Key:  hashKey(c.file.Rel, c.scopeName, path, v.mutator, v.display),
+			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
+			Mutator: v.mutator, Original: orig, Replacement: v.display,
+			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
+			Weak: v.weak,
+		}
+		s.mutants = append(s.mutants, m)
+	}
+	if s.kind != skEntry {
+		c.sites = append(c.sites, s)
+	}
+}
+
+// text returns n's source with runs of white space collapsed.
+func (c *collector) text(n ast.Node) string {
+	s := strings.Join(strings.Fields(string(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())])), " ")
+	if len(s) > 120 {
+		s = s[:117] + "..."
+	}
+	return s
+}
+
+// pure reports whether e can be evaluated more than once without side effects.
+func (c *collector) pure(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if tv, ok := c.info.Types[e]; ok && (tv.Value != nil || tv.IsNil()) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.Ident, *ast.BasicLit:
+		return true
+	case *ast.SelectorExpr:
+		if sel := c.info.Selections[e]; sel != nil {
+			return sel.Kind() == types.FieldVal && c.pure(e.X)
+		}
+		_, ok := c.info.Uses[e.Sel].(*types.Var)
+		return ok
+	case *ast.StarExpr:
+		return c.pure(e.X)
+	}
+	return false
+}
+
+func underBasic(t types.Type) *types.Basic {
+	if t == nil {
+		return nil
+	}
+	b, _ := t.Underlying().(*types.Basic)
+	return b
+}
+
+func isNumeric(t types.Type) bool {
+	b := underBasic(t)
+	return b != nil && b.Info()&types.IsNumeric != 0
+}
+
+func isInteger(t types.Type) bool {
+	b := underBasic(t)
+	return b != nil && b.Info()&types.IsInteger != 0
+}
+
+func isZero(tv types.TypeAndValue) bool {
+	return tv.Value != nil && tv.Value.Kind() != constant.Unknown && constant.Sign(tv.Value) == 0
+}
+
+var (
+	arithOps = map[token.Token][]token.Token{
+		token.ADD: {token.SUB}, token.SUB: {token.ADD},
+		token.MUL: {token.QUO}, token.QUO: {token.MUL}, token.REM: {token.MUL},
+	}
+	bitOps = map[token.Token][]token.Token{
+		token.AND: {token.OR}, token.OR: {token.AND}, token.XOR: {token.OR},
+		token.AND_NOT: {token.AND}, token.SHL: {token.SHR}, token.SHR: {token.SHL},
+	}
+	cmpOps = map[token.Token][]token.Token{
+		token.LSS: {token.LEQ, token.GEQ}, token.LEQ: {token.LSS, token.GTR},
+		token.GTR: {token.GEQ, token.LEQ}, token.GEQ: {token.GTR, token.LSS},
+		token.EQL: {token.NEQ}, token.NEQ: {token.EQL},
+	}
+)
+
+// expr creates the expression site of e, if any mutator applies.
+func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
+	c.needs = nil
+	if c.noSite[e] || c.containsRecover(e) {
+		return
+	}
+	cond := c.conds[e]
+	var s *site
+	var vs []variant
+	switch x := e.(type) {
+	case *ast.BinaryExpr:
+		if x.Op == token.LAND || x.Op == token.LOR {
+			to := token.LOR
+			if x.Op == token.LOR {
+				to = token.LAND
+			}
+			s = c.newSite(skLogical, x)
+			s.op = x.Op
+			s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
+			// Swapping the operator changes whether the right operand is
+			// evaluated: equal values decide nothing if it has side effects.
+			vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: c.sideEffectFree(x.Y)})
+			break
+		}
+		lt := c.info.TypeOf(x.X)
+		var tos []token.Token
+		mut := ""
+		switch {
+		case arithOps[x.Op] != nil:
+			if !isNumeric(lt) {
+				return
+			}
+			if x.Op == token.REM && !isInteger(lt) {
+				return
+			}
+			tos, mut = arithOps[x.Op], "ArithmeticOperator"
+		case bitOps[x.Op] != nil:
+			if !isInteger(lt) {
+				return
+			}
+			tos, mut = bitOps[x.Op], "BitwiseOperator"
+		case cmpOps[x.Op] != nil:
+			tos, mut = cmpOps[x.Op], "EqualityOperator"
+		}
+		s = c.newSite(skBinary, x)
+		s.op = x.Op
+		s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
+		intDiv := isInteger(c.info.TypeOf(x))
+		for _, to := range tos {
+			if to == token.QUO && isZero(c.info.Types[x.Y]) {
+				continue
+			}
+			vs = append(vs, variant{mutator: mut, display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: true, guard: to == token.QUO && intDiv})
+		}
+	case *ast.UnaryExpr:
+		switch x.Op {
+		case token.NOT, token.SUB, token.XOR:
+		default:
+			return
+		}
+		s = c.newSite(skUnary, x)
+		s.op = x.Op
+		s.ops = []*operand{c.operand(x.X)}
+		mut := "UnaryOperator"
+		if x.Op == token.NOT {
+			mut = "BooleanLiteral"
+		}
+		vs = append(vs, variant{mutator: mut, display: c.text(x.X), drop: true, weak: true})
+	case *ast.CallExpr:
+		s, vs = c.callSite(x)
+	}
+	if cond != 0 {
+		if s == nil {
+			s = c.newSite(skCond, e)
+			s.ops = []*operand{c.operand(e)}
+		}
+		// A constant condition skips evaluating the expression: equal values
+		// decide nothing if it has side effects.
+		weak := c.sideEffectFree(e)
+		if cond == condIf {
+			vs = append(vs, variant{mutator: "ConditionalExpression", display: "true", early: "true", weak: weak})
+		}
+		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", early: "false", weak: weak})
+	}
+	if s == nil || len(vs) == 0 {
+		return
+	}
+	typ, ok := c.typeExpr(tv.Type, e.Pos())
+	if !ok {
+		c.needs = nil
+		return
+	}
+	s.typ = typ
+	c.addVariants(s, e, vs...)
+}
+
+var pureBuiltins = map[string]bool{"len": true, "cap": true, "min": true, "max": true, "real": true, "imag": true, "complex": true}
+
+// sideEffectFree reports whether evaluating e calls no function (other than
+// conversions and pure builtins) and receives from no channel. Panics, such
+// as a nil dereference, are not considered.
+func (c *collector) sideEffectFree(e ast.Expr) bool {
+	free := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		if !free {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				free = false
+			}
+		case *ast.CallExpr:
+			if tv, ok := c.info.Types[n.Fun]; ok && tv.IsType() {
+				return true
+			}
+			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
+				if b, ok := c.info.Uses[id].(*types.Builtin); ok && pureBuiltins[b.Name()] {
+					return true
+				}
+			}
+			free = false
+		}
+		return free
+	})
+	return free
+}
+
+// multiline reports whether n spans more than one line.
+func (c *collector) multiline(n ast.Node) bool {
+	return c.line(n.Pos()) != c.line(n.End())
+}
+
+func (c *collector) containsRecover(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+				if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "recover" {
+					found = true
+				}
+			}
+		}
+		_, lit := n.(*ast.FuncLit)
+		return !found && !lit
+	})
+	return found
+}
+
+var (
+	callSwaps = map[string]string{
+		"strings.HasPrefix": "HasSuffix", "strings.HasSuffix": "HasPrefix",
+		"strings.ToUpper": "ToLower", "strings.ToLower": "ToUpper",
+		"strings.Index": "LastIndex", "strings.LastIndex": "Index",
+		"bytes.HasPrefix": "HasSuffix", "bytes.HasSuffix": "HasPrefix",
+		"math.Min": "Max", "math.Max": "Min", "math.Floor": "Ceil", "math.Ceil": "Floor",
+	}
+	callDrops = map[string]bool{
+		"strings.TrimSpace": true, "strings.Trim": true, "strings.TrimLeft": true, "strings.TrimRight": true,
+		"strings.TrimPrefix": true, "strings.TrimSuffix": true, "strings.TrimFunc": true,
+		"bytes.TrimSpace": true,
+	}
+)
+
+func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
+	var vs []variant
+	args := func() string {
+		var parts []string
+		for _, a := range x.Args {
+			parts = append(parts, c.text(a))
+		}
+		s := strings.Join(parts, ", ")
+		if x.Ellipsis.IsValid() {
+			s += "..."
+		}
+		return s
+	}
+	switch f := ast.Unparen(x.Fun).(type) {
+	case *ast.Ident:
+		b, ok := c.info.Uses[f].(*types.Builtin)
+		if !ok || (b.Name() != "min" && b.Name() != "max") || len(x.Args) < 2 {
+			return nil, nil
+		}
+		to := "max"
+		if b.Name() == "max" {
+			to = "min"
+		}
+		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o == nil || o.Parent() != types.Universe {
+			return nil, nil
+		}
+		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", fun: to, weak: true})
+	case *ast.SelectorExpr:
+		id, ok := f.X.(*ast.Ident)
+		if !ok {
+			return nil, nil
+		}
+		if _, ok := c.info.Uses[id].(*types.PkgName); !ok {
+			return nil, nil
+		}
+		fn, ok := c.info.Uses[f.Sel].(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return nil, nil
+		}
+		full := fn.Pkg().Path() + "." + fn.Name()
+		if to, ok := callSwaps[full]; ok {
+			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + "(" + args() + ")", fun: id.Name + "." + to, weak: true})
+		}
+		if callDrops[full] && len(x.Args) >= 1 && !x.Ellipsis.IsValid() {
+			// The variant skips the call and the other arguments.
+			weak := full != "strings.TrimFunc"
+			for _, a := range x.Args[1:] {
+				weak = weak && c.sideEffectFree(a)
+			}
+			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), drop: true, weak: weak})
+		}
+	default:
+		return nil, nil
+	}
+	if len(vs) == 0 {
+		return nil, nil
+	}
+	s := c.newSite(skCall, x)
+	s.fun = c.text(x.Fun)
+	s.ellipsis = x.Ellipsis.IsValid()
+	for _, a := range x.Args {
+		s.ops = append(s.ops, c.operand(a))
+	}
+	return s, vs
+}
+
+// literal handles constant nodes: string and boolean literals used in a
+// non-constant context.
+func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
+	c.needs = nil
+	var v variant
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind != token.STRING {
+			return
+		}
+		if constant.StringVal(tv.Value) == "" {
+			v = variant{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}
+		} else {
+			v = variant{mutator: "StringLiteral", display: `""`, text: `""`}
+		}
+		if c.messageArg() {
+			return
+		}
+	case *ast.Ident:
+		obj, ok := c.info.Uses[x].(*types.Const)
+		if !ok || obj.Parent() != types.Universe || (x.Name != "true" && x.Name != "false") {
+			return
+		}
+		to := "true"
+		if x.Name == "true" {
+			to = "false"
+		}
+		v = variant{mutator: "BooleanLiteral", display: to, text: to}
+	default:
+		return
+	}
+	for i := 0; ; i++ {
+		p := c.parent(i)
+		if _, ok := p.(*ast.ParenExpr); ok {
+			continue
+		}
+		if pe, ok := p.(ast.Expr); ok {
+			if ptv, ok := c.info.Types[pe]; ok && ptv.Value != nil {
+				return
+			}
+		}
+		break
+	}
+	typ, ok := c.typeExpr(tv.Type, e.Pos())
+	if !ok {
+		c.needs = nil
+		return
+	}
+	s := c.newSite(skLiteral, e)
+	s.typ = typ
+	c.addVariants(s, e, v)
+}
+
+// messageArg reports whether the literal being visited is an argument of
+// errors.New, fmt.Errorf or panic: mutating error messages is mostly noise.
+func (c *collector) messageArg() bool {
+	call, ok := c.parent(0).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		b, ok := c.info.Uses[f].(*types.Builtin)
+		return ok && b.Name() == "panic"
+	case *ast.SelectorExpr:
+		fn, ok := c.info.Uses[f.Sel].(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return false
+		}
+		full := fn.Pkg().Path() + "." + fn.Name()
+		return full == "errors.New" || full == "fmt.Errorf"
+	}
+	return false
+}
+
+func (c *collector) callee(call *ast.CallExpr) *types.Func {
+	fun := ast.Unparen(call.Fun)
+	for {
+		switch x := fun.(type) {
+		case *ast.IndexExpr:
+			fun = x.X
+			continue
+		case *ast.IndexListExpr:
+			fun = x.X
+			continue
+		}
+		break
+	}
+	switch f := fun.(type) {
+	case *ast.Ident:
+		fn, _ := c.info.Uses[f].(*types.Func)
+		return fn
+	case *ast.SelectorExpr:
+		fn, _ := c.info.Uses[f.Sel].(*types.Func)
+		return fn
+	}
+	return nil
+}
+
+var keepCalls = map[string]bool{
+	"Close": true, "Flush": true, "Sync": true, "Unlock": true, "RUnlock": true, "Done": true,
+}
+
+// removable reports whether a call statement may be removed.
+func (c *collector) removable(call *ast.CallExpr) bool {
+	fun := ast.Unparen(call.Fun)
+	if id, ok := fun.(*ast.Ident); ok {
+		if b, ok := c.info.Uses[id].(*types.Builtin); ok {
+			switch b.Name() {
+			case "panic", "print", "println", "recover":
+				return false
+			}
+			return true
+		}
+	}
+	if t := c.info.TypeOf(fun); t != nil {
+		if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "context" && n.Obj().Name() == "CancelFunc" {
+			return false
+		}
+	}
+	fn := c.callee(call)
+	if fn == nil {
+		return true
+	}
+	if keepCalls[fn.Name()] {
+		return false
+	}
+	if fn.Pkg() != nil {
+		switch fn.Pkg().Path() + "." + fn.Name() {
+		case "os.Exit", "runtime.Goexit":
+			return false
+		}
+	}
+	return true
+}
+
+// fnValue adds the function-level mutants of d to its entry site: return
+// fixed values (or return at once) before the body runs.
+func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
+	c.needs = nil
+	name := d.Name.Name
+	if d.Recv == nil && (name == "init" || name == "main" || name == "TestMain") {
+		return
+	}
+	if len(d.Body.List) == 0 || c.aridBlock(d.Body) {
+		return
+	}
+	obj, ok := c.info.Defs[d.Name].(*types.Func)
+	if !ok {
+		return
+	}
+	res := obj.Signature().Results()
+	var vs []variant
+	single := ""
+	if len(d.Body.List) == 1 {
+		if r, ok := d.Body.List[0].(*ast.ReturnStmt); ok {
+			var parts []string
+			for _, e := range r.Results {
+				parts = append(parts, c.text(e))
+			}
+			single = "return " + strings.Join(parts, ", ")
+			if len(r.Results) == 0 {
+				return
+			}
+		}
+	}
+	pos := d.Body.Lbrace
+	add := func(vals []string) {
+		text := "return " + strings.Join(vals, ", ")
+		if text == single || len(vs) >= 3 {
+			return
+		}
+		vs = append(vs, variant{mutator: "FnValue", display: text, text: text})
+	}
+	if res.Len() == 0 {
+		vs = append(vs, variant{mutator: "FnValue", display: "return", text: "return"})
+	} else {
+		zeros := make([]string, res.Len())
+		for i := 0; i < res.Len(); i++ {
+			z, ok := c.zero(res.At(i).Type(), pos)
+			if !ok {
+				c.needs = nil
+				return
+			}
+			zeros[i] = z
+		}
+		last := res.At(res.Len() - 1).Type()
+		errLast := types.Identical(last, types.Universe.Lookup("error").Type())
+		if res.Len() == 1 && errLast {
+			add([]string{"nil"})
+			add([]string{"_gmrt.Err"})
+		} else {
+			for _, cand := range c.candidates(res.At(0).Type()) {
+				vals := append([]string{cand}, zeros[1:]...)
+				if errLast {
+					vals[len(vals)-1] = "nil"
+				}
+				add(vals)
+				if errLast && len(vs) >= 2 {
+					break
+				}
+			}
+			if errLast {
+				vals := append([]string(nil), zeros...)
+				vals[len(vals)-1] = "_gmrt.Err"
+				add(vals)
+			}
+		}
+	}
+	if len(vs) == 0 {
+		c.needs = nil
+		return
+	}
+	c.addVariants(entry, d, vs...)
+}
+
+// candidates are the values a function-value mutant returns for type t.
+func (c *collector) candidates(t types.Type) []string {
+	if _, ok := t.(*types.TypeParam); ok {
+		return nil
+	}
+	if types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return []string{"nil", "_gmrt.Err"}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case u.Info()&types.IsBoolean != 0:
+			return []string{"true", "false"}
+		case u.Info()&types.IsUnsigned != 0:
+			return []string{"0", "1"}
+		case u.Info()&types.IsInteger != 0:
+			return []string{"0", "1", "-1"}
+		case u.Info()&types.IsFloat != 0:
+			return []string{"0", "1"}
+		case u.Info()&types.IsString != 0:
+			return []string{`""`, `"xyzzy"`}
+		}
+	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+		return []string{"nil"}
+	}
+	return nil
+}
+
+// zero returns the zero value of t as source valid at pos.
+func (c *collector) zero(t types.Type, pos token.Pos) (string, bool) {
+	if _, ok := t.(*types.TypeParam); !ok {
+		switch u := t.Underlying().(type) {
+		case *types.Basic:
+			switch {
+			case u.Info()&types.IsBoolean != 0:
+				return "false", true
+			case u.Info()&types.IsString != 0:
+				return `""`, true
+			case u.Info()&types.IsNumeric != 0:
+				return "0", true
+			}
+		case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+			return "nil", true
+		}
+	}
+	s, ok := c.typeExpr(t, pos)
+	if !ok {
+		return "", false
+	}
+	return "*new(" + s + ")", true
+}
+
+// finalize decides, innermost site first, how each operand is evaluated, and
+// drops sites whose operands cannot be written.
+func (c *collector) finalize() {
+	order := make([]*site, len(c.sites))
+	copy(order, c.sites)
+	sort.SliceStable(order, func(i, j int) bool { return order[i].depth > order[j].depth })
+	for _, s := range order {
+		for k, op := range s.ops {
+			// Left sides of assignments are written out as they are.
+			if s.kind == skIncDec || (s.kind == skAssignOp && k == 0) {
+				continue
+			}
+			// An inlined operand is written several times: it must have no
+			// sites and no line breaks (lines are kept).
+			if op.pure && !c.hasSites(op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
+				op.inline = true
+				continue
+			}
+			tv := c.info.Types[op.expr]
+			if s.kind == skLogical {
+				t, ok := c.typeExpr(tv.Type, op.expr.Pos())
+				if !ok {
+					s.dropped = true
+					break
+				}
+				op.lazy = t
+				s.needs = append(s.needs, c.needs...)
+				c.needs = nil
+				continue
+			}
+			if tv.Value != nil || untypedShift(c.info, op.expr) {
+				t, ok := c.typeExpr(tv.Type, op.expr.Pos())
+				if !ok {
+					s.dropped = true
+					break
+				}
+				op.decl = t
+				s.needs = append(s.needs, c.needs...)
+				c.needs = nil
+			}
+		}
+		c.needs = nil
+	}
+	var live []*site
+	for _, s := range c.sites {
+		if !s.dropped {
+			live = append(live, s)
+		}
+	}
+	c.sites = live
+}
+
+func (c *collector) hasSites(a, b int, self *site) bool {
+	for _, t := range c.sites {
+		if t != self && !t.dropped && !t.insert && t.start >= a && t.end <= b {
+			return true
+		}
+	}
+	return false
+}
+
+func untypedShift(info *types.Info, e ast.Expr) bool {
+	b, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok || (b.Op != token.SHL && b.Op != token.SHR) {
+		return false
+	}
+	t := underBasic(info.Types[b.X].Type)
+	return info.Types[b.X].Value != nil || (t != nil && t.Info()&types.IsUntyped != 0)
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }

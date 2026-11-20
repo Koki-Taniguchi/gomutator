@@ -1,0 +1,401 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
+)
+
+func (e *engine) instOptions() *instrument.Options {
+	excl := map[string]bool{}
+	for _, m := range e.cfg.ExcludeMutators {
+		excl[m] = true
+	}
+	return &instrument.Options{RTImport: e.rtImport, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl}
+}
+
+// instrument instruments the target packages whose inputs changed, reusing the
+// cached instrumentation of the others, and writes the build overlay.
+func (e *engine) instrument(ctx context.Context) error {
+	for _, ps := range e.snap.Packages {
+		for _, f := range ps.Files {
+			for _, m := range f.Mutants {
+				if m.CompileError {
+					e.disabled[m.Key] = true
+				}
+			}
+		}
+	}
+	api := map[string]string{}
+	var need []*pkgData
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		if !d.target {
+			continue
+		}
+		var parts []string
+		for _, n := range d.list.GoFiles {
+			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
+		}
+		for _, dep := range d.list.Deps {
+			if _, ok := e.pkgs[dep]; ok {
+				parts = append(parts, dep, e.apiHash(dep, api))
+			}
+		}
+		d.inputHash = hashStrings(parts...)
+		if old := e.snap.Packages[ip]; old != nil && old.InputHash == d.inputHash && e.overlaysExist(old) {
+			d.files = old.Files
+			continue
+		}
+		need = append(need, d)
+	}
+	if len(need) > 0 {
+		e.logf("instrumenting %d of %d packages", len(need), e.targetCount())
+		if err := e.typecheck(ctx, need); err != nil {
+			return err
+		}
+		for _, d := range need {
+			if err := e.instrumentPkg(d); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		if d.target {
+			e.setPkgState(d)
+		}
+	}
+	if err := e.instrumentTests(); err != nil {
+		return err
+	}
+	e.indexScopes()
+	return e.writeOverlay()
+}
+
+func (e *engine) targetCount() int {
+	n := 0
+	for _, d := range e.pkgs {
+		if d.target {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *engine) overlaysExist(ps *PkgState) bool {
+	for _, f := range ps.Files {
+		if f.Out == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(e.cache, f.Out)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// apiHash hashes a package's declarations without function bodies: what
+// other packages' instrumentation can depend on.
+func (e *engine) apiHash(ip string, memo map[string]string) string {
+	if h, ok := memo[ip]; ok {
+		return h
+	}
+	d := e.pkgs[ip]
+	var parts []string
+	fset := token.NewFileSet()
+	for _, n := range d.list.GoFiles {
+		path := filepath.Join(d.list.Dir, n)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if err != nil {
+			parts = append(parts, n, "unparsable", e.next.Hashes[e.rel(path)].Hash)
+			continue
+		}
+		tf := fset.File(f.Pos())
+		parts = append(parts, n)
+		for _, decl := range f.Decls {
+			end := decl.End()
+			if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
+				end = fd.Body.Lbrace
+			}
+			parts = append(parts, instrument.TokenHash(src[tf.Offset(decl.Pos()):tf.Offset(end)]))
+		}
+	}
+	h := hashStrings(parts...)
+	memo[ip] = h
+	return h
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// typecheck type-checks the packages from source, importing their
+// dependencies from the export data the go command builds.
+func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
+	imports := map[string]bool{}
+	for _, d := range need {
+		for _, imp := range d.list.Imports {
+			if m, ok := d.list.ImportMap[imp]; ok {
+				imp = m
+			}
+			if imp != "C" && imp != "unsafe" {
+				imports[imp] = true
+			}
+		}
+	}
+	exports := map[string]string{}
+	if len(imports) > 0 {
+		args := []string{"-export", "-json=ImportPath,Export,Error"}
+		if e.cfg.Tags != "" {
+			args = append(args, "-tags", e.cfg.Tags)
+		}
+		for imp := range imports {
+			args = append(args, imp)
+		}
+		list, err := e.goList(ctx, args...)
+		if err != nil {
+			return err
+		}
+		for _, p := range list {
+			exports[p.ImportPath] = p.Export
+		}
+	}
+	fset := token.NewFileSet()
+	gc := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		f := exports[path]
+		if f == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(f)
+	})
+	goVersion := ""
+	if parts := strings.SplitN(e.modGo, ".", 3); len(parts) >= 2 {
+		goVersion = "go" + parts[0] + "." + parts[1]
+	}
+	for _, d := range need {
+		var files []*ast.File
+		var srcs []*instrument.SourceFile
+		for _, n := range d.list.GoFiles {
+			path := filepath.Join(d.list.Dir, n)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			f, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+			if err != nil {
+				return err
+			}
+			files = append(files, f)
+			srcs = append(srcs, &instrument.SourceFile{Rel: e.rel(path), Src: src, AST: f})
+		}
+		info := &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Implicits:  map[ast.Node]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Scopes:     map[ast.Node]*types.Scope{},
+		}
+		var errs []string
+		conf := types.Config{
+			GoVersion: goVersion,
+			Sizes:     types.SizesFor("gc", runtime.GOARCH),
+			Importer: importerFunc(func(path string) (*types.Package, error) {
+				if m, ok := d.list.ImportMap[path]; ok {
+					path = m
+				}
+				return gc.Import(path)
+			}),
+			Error: func(err error) { errs = append(errs, err.Error()) },
+		}
+		pkg, _ := conf.Check(d.list.ImportPath, fset, files, info)
+		if len(errs) > 0 {
+			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated, type checking failed: %s", d.list.ImportPath, errs[0]))
+			d.target = false
+			continue
+		}
+		d.tpkg = &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}
+	}
+	return nil
+}
+
+// instrumentPkg instruments a type-checked package and writes its overlay files.
+func (e *engine) instrumentPkg(d *pkgData) error {
+	if d.tpkg == nil {
+		d.files = nil
+		return nil
+	}
+	results := instrument.Instrument(d.tpkg, e.instOptions())
+	d.files = nil
+	for _, r := range results {
+		out := filepath.ToSlash(filepath.Join("overlay", r.Rel))
+		if err := writeIfChanged(filepath.Join(e.cache, out), r.Out); err != nil {
+			return err
+		}
+		d.files = append(d.files, &FileState{Rel: r.Rel, Tag: r.Tag, DeclHash: r.DeclHash, Mutants: r.Mutants, Scopes: r.Scopes, Out: out, result: r})
+	}
+	return nil
+}
+
+// setPkgState records a target package's instrumentation. Its declaration
+// hash covers the non-function declarations and the embedded files: a change
+// there can change what any of its functions does.
+func (e *engine) setPkgState(d *pkgData) {
+	var parts []string
+	for _, f := range d.files {
+		parts = append(parts, f.Rel, f.DeclHash)
+	}
+	for _, n := range d.list.EmbedFiles {
+		r := e.rel(filepath.Join(d.list.Dir, n))
+		parts = append(parts, r, e.next.Hashes[r].Hash)
+	}
+	d.declHash = hashStrings(parts...)
+	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash}
+}
+
+func writeIfChanged(path string, b []byte) error {
+	if old, err := os.ReadFile(path); err == nil && string(old) == string(b) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+const generatedMain = "zz_gomutator_main_test.go"
+
+// instrumentTests instruments the test files of every tested package and
+// computes the tests' hashes.
+func (e *engine) instrumentTests() error {
+	var extParts []string
+	for _, ip := range e.external {
+		d := e.pkgs[ip]
+		for _, n := range append(append([]string(nil), d.list.GoFiles...), d.list.EmbedFiles...) {
+			r := e.rel(filepath.Join(d.list.Dir, n))
+			extParts = append(extParts, r, e.next.Hashes[r].Hash)
+		}
+	}
+	extHash := hashStrings(extParts...)
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		if !d.tested() {
+			continue
+		}
+		fset := token.NewFileSet()
+		d.testFiles = nil
+		hasMain := false
+		xpkg := ""
+		var support []string
+		for _, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
+			for _, n := range names {
+				path := filepath.Join(d.list.Dir, n)
+				src, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+				if err != nil {
+					return err
+				}
+				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
+				d.testFiles = append(d.testFiles, r)
+				hasMain = hasMain || r.HasTestMain
+				if xpkg == "" && strings.HasSuffix(r.Package, "_test") {
+					xpkg = r.Package
+				}
+				support = append(support, r.Rel, r.SupportHash)
+				if r.Out != nil {
+					out := filepath.Join(e.cache, "overlay", r.Rel)
+					if err := writeIfChanged(out, r.Out); err != nil {
+						return err
+					}
+					e.overlay[path] = out
+				}
+			}
+		}
+		if !hasMain {
+			name := d.list.Name
+			if len(d.list.TestGoFiles) == 0 && xpkg != "" {
+				name = xpkg
+			}
+			rel := e.rel(filepath.Join(d.list.Dir, generatedMain))
+			out := filepath.Join(e.cache, "overlay", rel)
+			if err := writeIfChanged(out, instrument.GeneratedTestMain(name, e.rtImport)); err != nil {
+				return err
+			}
+			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = out
+		}
+		prefix := e.rel(filepath.Join(d.list.Dir, "testdata")) + "/"
+		var td []string
+		for rel, fh := range e.next.Hashes {
+			if strings.HasPrefix(rel, prefix) {
+				td = append(td, rel+" "+fh.Hash)
+			}
+		}
+		sort.Strings(td)
+		for _, n := range append(append([]string(nil), d.list.TestEmbedFiles...), d.list.XTestEmbedFiles...) {
+			r := e.rel(filepath.Join(d.list.Dir, n))
+			support = append(support, r, e.next.Hashes[r].Hash)
+		}
+		supportHash := hashStrings(append(append(support, td...), extHash)...)
+		d.tests = nil
+		for _, r := range d.testFiles {
+			for _, tf := range r.Tests {
+				d.tests = append(d.tests, &TestState{Pkg: ip, Name: tf.Name, File: tf.File, Line: tf.Line, Hash: hashStrings(tf.Hash, supportHash)})
+			}
+		}
+	}
+	return nil
+}
+
+func (e *engine) indexScopes() {
+	e.scopeHash = map[string]string{}
+	e.fileByRel = map[string]*FileState{}
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		for _, f := range d.files {
+			e.fileByRel[f.Rel] = f
+			for _, s := range f.Scopes {
+				e.scopeHash[s.Key] = s.Hash
+			}
+		}
+	}
+}
+
+func (e *engine) writeOverlay() error {
+	for _, ip := range e.order {
+		for _, f := range e.pkgs[ip].files {
+			e.overlay[filepath.Join(e.root, filepath.FromSlash(f.Rel))] = filepath.Join(e.cache, f.Out)
+		}
+	}
+	rt := filepath.Join(e.cache, "overlay", rtsrc.PackageName, "rt.go")
+	if err := writeIfChanged(rt, []byte(rtsrc.Source())); err != nil {
+		return err
+	}
+	e.overlay[filepath.Join(e.root, rtsrc.PackageName, "rt.go")] = rt
+	b, err := json.MarshalIndent(map[string]any{"Replace": e.overlay}, "", " ")
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(filepath.Join(e.cache, "overlay.json"), b)
+}

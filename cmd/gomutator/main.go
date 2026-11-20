@@ -1,0 +1,131 @@
+// Command gomutator runs mutation testing on a Go module.
+//
+//	gomutator [flags] [packages]
+//
+// See the README for how it works and what the reports mean.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/engine"
+	"github.com/Koki-Taniguchi/gomutator/internal/report"
+)
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
+
+const (
+	exitOK       = 0
+	exitError    = 1
+	exitGate     = 2
+	exitBaseline = 4
+)
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	fs := flag.NewFlagSet("gomutator", flag.ContinueOnError)
+	var cfg engine.Config
+	var reporters, only, serial, arid, exclude multi
+	var reportDir string
+	var failOnSurvived, quiet bool
+	fs.StringVar(&cfg.Dir, "C", "", "run in `dir` (inside the module)")
+	fs.IntVar(&cfg.Jobs, "j", 0, "parallel mutant runs (default GOMAXPROCS)")
+	fs.StringVar(&cfg.Since, "since", "", "run and report only the mutants in git diff `ref`")
+	fs.Var(&only, "only", "run and report only this mutant `id` (repeatable; a unique prefix is enough)")
+	fs.Var(&reporters, "reporter", "text, json (mutation.json, mutation-testing-elements schema v2) or agent (JSON on stdout); repeatable")
+	fs.StringVar(&reportDir, "report-dir", "", "directory for mutation.json (default <cache-dir>/report)")
+	fs.StringVar(&cfg.CacheDir, "cache-dir", "", "cache `dir` (default <module root>/.gomutator)")
+	fs.Var(&serial, "serial", "never run this package's tests for two mutants at once: import path `pattern` (path/..., ./rel/..., glob) or all; repeatable")
+	fs.StringVar(&cfg.Tags, "tags", "", "build tags")
+	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
+	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
+	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
+	fs.BoolVar(&failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")
+	fs.BoolVar(&quiet, "q", false, "no progress on stderr")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: gomutator [flags] [packages]\n\nflags:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitError
+	}
+	cfg.Patterns = fs.Args()
+	cfg.Only, cfg.Serial, cfg.AridCallees, cfg.ExcludeMutators = only, serial, arid, exclude
+	if !quiet {
+		cfg.Log = os.Stderr
+	}
+	if len(reporters) == 0 {
+		reporters = multi{"text"}
+	}
+	for _, r := range reporters {
+		if r != "text" && r != "json" && r != "agent" {
+			fmt.Fprintf(os.Stderr, "gomutator: unknown reporter %q\n", r)
+			return exitError
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := engine.Run(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
+		if strings.Contains(err.Error(), engine.ErrBaseline.Error()) {
+			return exitBaseline
+		}
+		return exitError
+	}
+	for _, r := range reporters {
+		switch r {
+		case "text":
+			out := os.Stdout
+			for _, x := range reporters {
+				if x == "agent" {
+					out = os.Stderr
+				}
+			}
+			report.Text(out, res)
+		case "json":
+			dir := reportDir
+			if dir == "" {
+				cache := cfg.CacheDir
+				if cache == "" {
+					cache = filepath.Join(res.Root, ".gomutator")
+				}
+				dir = filepath.Join(cache, "report")
+			}
+			path, err := report.MTE(dir, res)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
+				return exitError
+			}
+			fmt.Fprintf(os.Stderr, "gomutator: wrote %s\n", path)
+		case "agent":
+			if err := report.Agent(os.Stdout, res); err != nil {
+				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
+				return exitError
+			}
+		}
+	}
+	if failOnSurvived {
+		c := report.Count(res)
+		if c.NotDetected+c.NotInfected+c.NotReached > 0 {
+			return exitGate
+		}
+	}
+	return exitOK
+}
