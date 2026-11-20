@@ -96,7 +96,7 @@ with `--only <id>` after writing a test.
 | MethodExpression | `strings.HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `strings.Trim*(s, …)`→`s`, `min`↔`max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=` |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
-| CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, context cancel functions) |
+| CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
 | FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style) |
 
 Constant expressions are not mutated (a constant context cannot hold a

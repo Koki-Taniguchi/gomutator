@@ -890,7 +890,7 @@ func (c *collector) callee(call *ast.CallExpr) *types.Func {
 const errValue = "errors.New(\"gomutator\")"
 
 var keepCalls = map[string]bool{
-	"Close": true, "Flush": true, "Sync": true, "Unlock": true, "RUnlock": true, "Done": true,
+	"Close": true, "Flush": true, "Sync": true, "Unlock": true, "RUnlock": true, "Done": true, "Grow": true,
 }
 
 // removable reports whether a call statement may be removed.
