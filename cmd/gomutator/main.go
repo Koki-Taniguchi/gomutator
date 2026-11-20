@@ -37,7 +37,7 @@ func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
 	fs := flag.NewFlagSet("gomutator", flag.ContinueOnError)
 	var cfg engine.Config
-	var reporters, only, serial, arid, exclude multi
+	var reporters, only, serial, serialOn, arid, exclude multi
 	var reportDir string
 	var failOnSurvived, quiet bool
 	fs.StringVar(&cfg.Dir, "C", "", "run in `dir` (inside the module)")
@@ -48,6 +48,7 @@ func run(args []string) int {
 	fs.StringVar(&reportDir, "report-dir", "", "directory for mutation.json (default <cache-dir>/report)")
 	fs.StringVar(&cfg.CacheDir, "cache-dir", "", "cache `dir` (default <module root>/.gomutator)")
 	fs.Var(&serial, "serial", "never run this package's tests for two mutants at once: import path `pattern` (path/..., ./rel/..., glob) or all; repeatable")
+	fs.Var(&serialOn, "serial-on", "like -serial, but only for runs whose tests call into packages matching `pattern` (probed, not mutated); repeatable")
 	fs.StringVar(&cfg.Tags, "tags", "", "build tags")
 	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
 	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
@@ -66,7 +67,7 @@ func run(args []string) int {
 		return exitError
 	}
 	cfg.Patterns = fs.Args()
-	cfg.Only, cfg.Serial, cfg.AridCallees, cfg.ExcludeMutators = only, serial, arid, exclude
+	cfg.Only, cfg.Serial, cfg.SerialOn, cfg.AridCallees, cfg.ExcludeMutators = only, serial, serialOn, arid, exclude
 	if !quiet {
 		cfg.Log = os.Stderr
 	}

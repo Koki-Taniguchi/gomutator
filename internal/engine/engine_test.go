@@ -201,3 +201,27 @@ func TestMatchPkg(t *testing.T) {
 		}
 	}
 }
+
+func TestSerialOn(t *testing.T) {
+	dir := shop(t)
+	res := run(t, dir, func(c *Config) { c.Patterns = []string{"./cart"}; c.SerialOn = []string{"./price"} })
+	for _, m := range res.Mutants {
+		if m.File != "cart/cart.go" {
+			t.Errorf("probed package mutated: %+v", m.Mutant)
+		}
+	}
+	sum := res.Tests[testID("example.com/shop/cart", "TestSum")]
+	if sum == nil || !contains(sum.Scopes, "price/price.go#Total") {
+		t.Fatalf("TestSum's scopes lack price.Total: %+v", sum)
+	}
+	e := &engine{next: &Snapshot{Tests: res.Tests}, sharedDirs: map[string]bool{"price": true}, serialAll: map[string]bool{}}
+	if !e.needsLock("example.com/shop/cart", []string{"TestSum"}) {
+		t.Error("a run of a test calling price does not lock")
+	}
+	if e.needsLock("example.com/shop/cart", []string{"TestEmpty"}) {
+		t.Error("a run of a test not calling price locks")
+	}
+	if !e.needsLock("example.com/shop/cart", nil) {
+		t.Error("a run of all tests does not lock")
+	}
+}

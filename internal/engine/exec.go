@@ -316,10 +316,17 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	e.logf("running %d mutants (-j %d)", len(jobs), e.cfg.Jobs)
 	serial := map[string]*sync.Mutex{}
 	for ip := range need {
+		serial[ip] = &sync.Mutex{}
 		for _, p := range e.cfg.Serial {
 			if matchPkg(p, ip, e.modPath) {
-				serial[ip] = &sync.Mutex{}
+				e.serialAll[ip] = true
 			}
+		}
+	}
+	e.sharedDirs = map[string]bool{}
+	for _, d := range e.pkgs {
+		if d.probeOnly {
+			e.sharedDirs[e.rel(d.list.Dir)] = true
 		}
 	}
 	var mu sync.Mutex
@@ -464,6 +471,35 @@ func (e *engine) testsOfPkg(pkg string) []*TestState {
 	return out
 }
 
+// needsLock reports whether running tests names (nil: all) of pkg must not
+// overlap another mutant's run of the same binary.
+func (e *engine) needsLock(pkg string, names []string) bool {
+	if e.serialAll[pkg] {
+		return true
+	}
+	if len(e.sharedDirs) == 0 {
+		return false
+	}
+	var tests []*TestState
+	if names == nil {
+		tests = e.testsOfPkg(pkg)
+	} else {
+		for _, n := range names {
+			if t := e.next.Tests[testID(pkg, n)]; t != nil {
+				tests = append(tests, t)
+			}
+		}
+	}
+	for _, t := range tests {
+		for _, s := range t.Scopes {
+			if i := strings.IndexByte(s, '#'); i >= 0 && e.sharedDirs[path.Dir(s[:i])] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // runMutant runs the tests names (nil: all) of pkg's binary with mutant j active.
 func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, worker int, lock *sync.Mutex) (string, string) {
 	budget := 0.0
@@ -494,7 +530,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
 		"GOMUTATOR_WORKER="+strconv.Itoa(worker))
-	if lock != nil {
+	if lock != nil && e.needsLock(pkg, names) {
 		lock.Lock()
 		defer lock.Unlock()
 	}

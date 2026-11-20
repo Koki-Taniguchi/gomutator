@@ -244,7 +244,9 @@ func (e *engine) instrumentPkg(d *pkgData) error {
 		d.files = nil
 		return nil
 	}
-	results := instrument.Instrument(d.tpkg, e.instOptions())
+	opts := e.instOptions()
+	opts.ProbesOnly = d.probeOnly
+	results := instrument.Instrument(d.tpkg, opts)
 	d.files = nil
 	for _, r := range results {
 		out := filepath.ToSlash(filepath.Join("overlay", r.Rel))

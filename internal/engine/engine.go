@@ -28,13 +28,17 @@ const Version = "0.1.0"
 
 // Config is the configuration of a run.
 type Config struct {
-	Dir             string   // directory inside the module (default: current)
-	Patterns        []string // package patterns (default: ./...)
-	Jobs            int      // parallel mutant runs (default: GOMAXPROCS)
-	Since           string   // git ref: run and report only mutants in git diff <ref>
-	Only            []string // mutant ids (or unique prefixes) to run and report
-	CacheDir        string   // default: <module root>/.gomutator
-	Serial          []string // test binaries (import path patterns, "all") never run twice at once
+	Dir      string   // directory inside the module (default: current)
+	Patterns []string // package patterns (default: ./...)
+	Jobs     int      // parallel mutant runs (default: GOMAXPROCS)
+	Since    string   // git ref: run and report only mutants in git diff <ref>
+	Only     []string // mutant ids (or unique prefixes) to run and report
+	CacheDir string   // default: <module root>/.gomutator
+	Serial   []string // test binaries (import path patterns, "all") never run twice at once
+	// SerialOn: packages (import path patterns) whose callers share a
+	// resource. They are not mutated, only probed; a test binary never runs
+	// two mutants at once whose tests called into them.
+	SerialOn        []string
 	Tags            string
 	AridCallees     []string
 	ExcludeMutators []string
@@ -97,6 +101,7 @@ type Timing struct {
 type pkgData struct {
 	list      *listPkg
 	target    bool
+	probeOnly bool
 	files     []*FileState
 	testFiles []*instrument.TestFileResult
 	tests     []*TestState
@@ -131,6 +136,8 @@ type engine struct {
 	hits      map[string]int64  // mutant key -> dry run evaluations
 
 	reusedSet, ranSet, decidedSet map[string]bool
+	serialAll                     map[string]bool // binaries whose mutants never overlap
+	sharedDirs                    map[string]bool // package dirs of SerialOn packages
 	hashesChanged                 bool
 }
 
@@ -147,7 +154,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		cfg.Log = io.Discard
 	}
 	e := &engine{cfg: cfg, log: cfg.Log, env: os.Environ(), overlay: map[string]string{}, disabled: map[string]bool{},
-		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}}
+		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{}}
 	res, err := e.run(ctx)
 	if res != nil {
 		res.Timing.Total = time.Since(start)
@@ -286,8 +293,14 @@ func (e *engine) discover(ctx context.Context) error {
 			continue
 		}
 		d := &pkgData{list: p}
-		if !p.DepOnly && p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0 {
+		ok := p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0
+		if !p.DepOnly && ok {
 			d.target = true
+		}
+		for _, pat := range e.cfg.SerialOn {
+			if ok && !d.target && matchPkg(pat, p.ImportPath, e.modPath) {
+				d.target, d.probeOnly = true, true
+			}
 		}
 		e.pkgs[p.ImportPath] = d
 		e.order = append(e.order, p.ImportPath)
@@ -301,7 +314,7 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	h := sha256.New()
-	for _, s := range []string{Version, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey,
+	for _, s := range []string{Version, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.SerialOn, ","),
 		strings.Join(e.cfg.AridCallees, ","), strings.Join(e.cfg.ExcludeMutators, ","), strings.Join(e.cfg.Patterns, ",")} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})

@@ -27,6 +27,8 @@ type Options struct {
 	Disabled map[string]bool
 	// ExcludeMutators holds mutator names to skip.
 	ExcludeMutators map[string]bool
+	// ProbesOnly adds the function entry probes and no mutant.
+	ProbesOnly bool
 }
 
 // Package is a type-checked package to instrument.

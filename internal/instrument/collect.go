@@ -111,7 +111,7 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		tf:      pkg.Fset.File(f.AST.Pos()),
 		tag:     FileTag(f.Rel),
 		arid:    newAridMatcher(opts.AridCallees),
-		gen:     ast.IsGenerated(f.AST),
+		gen:     opts.ProbesOnly || ast.IsGenerated(f.AST),
 		imports: map[string]string{},
 		aliases: map[string]string{},
 		ignored: map[int]bool{},
