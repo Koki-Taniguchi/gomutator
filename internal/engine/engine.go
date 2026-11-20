@@ -218,6 +218,10 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	if err := e.execute(ctx, changes); err != nil {
+		if ctx.Err() != nil {
+			// Keep the verdicts reached so far; the next run does the rest.
+			_ = e.next.save(filepath.Join(e.cache, "snapshot.json"))
+		}
 		return nil, err
 	}
 	if err := e.next.save(filepath.Join(e.cache, "snapshot.json")); err != nil {

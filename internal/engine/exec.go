@@ -346,6 +346,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 				} else {
 					st = e.runJob(ctx, j, worker, serial)
 				}
+				if st == nil {
+					continue
+				}
 				mu.Lock()
 				e.next.Mutants[j.m.Key] = st
 				e.ranSet[j.m.Key] = true
@@ -445,6 +448,8 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		for _, names := range runs {
 			status, killer := e.runMutant(ctx, j, g.pkg, names, worker, serial[g.pkg])
 			switch status {
+			case Pending:
+				return nil // interrupted: no verdict
 			case Killed:
 				st.Status = Killed
 				if killer != "" {

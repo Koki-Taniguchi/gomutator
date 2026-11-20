@@ -225,3 +225,31 @@ func TestSerialOn(t *testing.T) {
 		t.Error("a run of all tests does not lock")
 	}
 }
+
+type cancelOn struct {
+	text   string
+	cancel context.CancelFunc
+}
+
+func (c *cancelOn) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), c.text) {
+		c.cancel()
+	}
+	return len(p), nil
+}
+
+func TestInterruptedRunKeepsNoFalseVerdicts(t *testing.T) {
+	dir := shop(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 2, Log: &cancelOn{"running", cancel}}
+	if _, err := Run(ctx, cfg); err == nil {
+		t.Fatal("interrupted run returned no error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gomutator", "snapshot.json")); err != nil {
+		t.Fatalf("no snapshot after the interruption: %v", err)
+	}
+	resumed := run(t, dir, nil)
+	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
+	sameVerdicts(t, resumed, cold)
+}
