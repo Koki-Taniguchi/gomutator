@@ -91,6 +91,8 @@ type dryTest struct {
 type dryResult struct {
 	files     []string
 	tests     map[string]*dryTest
+	order     []string // test names in the order of their records
+	subDurs   map[string]float64
 	counts    map[string]int64
 	durations map[string]float64
 	wall      float64
@@ -225,6 +227,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		return nil, fmt.Errorf("%s: %v", ip, err)
 	}
 	dr.durations = r.durations
+	dr.subDurs = r.subDurs
 	dr.wall = wall
 	return dr, nil
 }
@@ -278,6 +281,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			name := strings.TrimPrefix(strings.TrimPrefix(line, "T"), " ")
 			if dr.tests[name] == nil {
 				dr.tests[name] = &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+				dr.order = append(dr.order, name)
 			}
 			cur = dr.tests[name]
 		case 'H', 'I', 'S', 'C':
@@ -353,6 +357,9 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		if dt := dr.tests[n]; dt != nil {
 			ts.Reached, ts.Infected, ts.Scopes = keysOf(dt.reached), keysOf(dt.infected), keysOf(dt.scopes)
 		}
+		if ts.Duration >= slowTest {
+			ts.Subs, ts.Body = subtests(n, dr)
+		}
 		e.next.Tests[testID(ip, n)] = ts
 	}
 	st := dr.tests[""]
@@ -366,4 +373,43 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 			e.hits[k] = c
 		}
 	}
+}
+
+// subtests returns the first-level subtests of test n and what n reached
+// outside them, or nothing when n has fewer than two subtests or one of them
+// ran without the runtime seeing it (its function is not in a test file), so
+// that its hits were not told apart.
+func subtests(n string, dr *dryResult) ([]SubTest, []string) {
+	prefix := n + "/"
+	var subs []SubTest
+	seen := map[string]bool{}
+	for _, name := range dr.order {
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok || rest == "" || strings.Contains(rest, "/") {
+			continue
+		}
+		dt := dr.tests[name]
+		subs = append(subs, SubTest{Name: rest, Duration: dr.subDurs[name], Reached: keysOf(dt.reached), Infected: keysOf(dt.infected)})
+		seen[rest] = true
+	}
+	for name := range dr.subDurs {
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			rest = rest[:i]
+		}
+		if !seen[rest] {
+			return nil, nil
+		}
+	}
+	if len(subs) < 2 {
+		return nil, nil
+	}
+	var body []string
+	if dt := dr.tests[prefix]; dt != nil {
+		body = keysOf(dt.reached)
+	}
+	return subs, body
 }

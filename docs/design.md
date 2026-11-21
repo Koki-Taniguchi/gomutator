@@ -125,7 +125,23 @@ are split into processes by the chance of an early kill: the previous killer
 alone, then the tests that killed other mutants of the same function (known
 from the snapshot or found earlier in this run), then the tests under a second
 together, then each slower test alone, shortest first. One 40-second test in
-a package no longer runs for a mutant that a 0.1-second test kills. The time limit is
+a package no longer runs for a mutant that a 0.1-second test kills.
+
+A slow test with subtests is narrowed down further. The dry run also credits
+hits to the running first-level subtests (and to those that left goroutines
+behind), and to `Test/` while the test runs its own code. A mutant that only
+subtests reach runs with `-test.run '^Test$/^(a|b)$'`: the subtests that reach
+it, or that infect it for a weak mutant. Subtests often use what an earlier one
+did, so a selection is used only if it passes without the mutant (one run per
+selection); otherwise the first subtest is added, which is usually the one
+that prepares, and failing that the whole test runs. A mutant that the test's
+own code reaches, or the package initialization, is never narrowed. When the
+narrowed test fails but none of its subtests does, the failure came from the
+test's own code, perhaps an assertion over all subtests, so the whole test
+decides. A subtest that ran without the runtime seeing it (its function is
+not in a test file) disables narrowing for its test.
+
+The time limit is
 twice the selected tests' dry-run time plus the binary's startup plus 5 s,
 retried once with three times the limit; the runtime also exits with code 97
 once the active mutant ran 100 times more often than in the whole dry run

@@ -49,19 +49,33 @@ var (
 	// Attribution: a hit is credited to every top-level test that is running
 	// (entered, not paused in t.Parallel, not finished) and to every test that
 	// left goroutines behind. With none of them, it is credited to "" (all
-	// tests of the binary).
+	// tests of the binary). It is also credited to the running first-level
+	// subtests ("Test/sub") and to the ones that left goroutines behind, and
+	// to "Test/" while Test runs its own code (no subtest of it runs), so
+	// that a slow test can be narrowed down to the subtests that reach a
+	// mutant. "Test/" is only written for tests that have subtests.
 	states  = map[any]*tstate{}
 	running = map[string]int{}
 	leakers = map[string]int{} // test -> goroutines when it started
 	example string
 	credit  []string
+	hadSub  = map[string]bool{} // top-level tests that started a subtest
 )
 
 type tstate struct {
 	name   string
+	sub    string // the first-level subtest t belongs to, "" for a top-level test
 	top    bool
+	first  bool // t is a first-level subtest
 	active bool
 	baseG  int
+}
+
+func (st *tstate) run(d int) {
+	running[st.name] += d
+	if st.sub != "" {
+		running[st.sub] += d
+	}
 }
 
 type entry struct {
@@ -202,9 +216,13 @@ func Enter(t any) {
 	defer mu.Unlock()
 	st := states[t]
 	if st == nil {
-		st = &tstate{name: topName(full), top: !strings.Contains(full, "/")}
+		st = &tstate{name: topName(full), sub: subName(full), top: !strings.Contains(full, "/")}
+		st.first = st.sub == full
 		states[t] = st
-		if st.top {
+		if st.first {
+			hadSub[st.name] = true
+		}
+		if st.top || st.first {
 			st.baseG = runtime.NumGoroutine()
 			pruneLeakers(st.baseG)
 		}
@@ -214,7 +232,7 @@ func Enter(t any) {
 	}
 	if !st.active {
 		st.active = true
-		running[st.name]++
+		st.run(1)
 		recompute()
 	}
 }
@@ -229,7 +247,7 @@ func Pause(t any) {
 	defer mu.Unlock()
 	if st := states[t]; st != nil && st.active {
 		st.active = false
-		running[st.name]--
+		st.run(-1)
 		recompute()
 	}
 }
@@ -243,10 +261,14 @@ func leave(t any) {
 	}
 	if st.active {
 		st.active = false
-		running[st.name]--
+		st.run(-1)
 	}
-	if st.top && runtime.NumGoroutine() > st.baseG {
-		leakers[st.name] = st.baseG
+	if (st.top || st.first) && runtime.NumGoroutine() > st.baseG {
+		if st.top {
+			leakers[st.name] = st.baseG
+		} else {
+			leakers[st.sub] = st.baseG
+		}
 	}
 	delete(states, t)
 	recompute()
@@ -284,12 +306,33 @@ func topName(name string) string {
 	return name
 }
 
+// subName returns "Test/sub" for a subtest at any depth below Test/sub.
+func subName(name string) string {
+	i := strings.IndexByte(name, '/')
+	if i < 0 {
+		return ""
+	}
+	if j := strings.IndexByte(name[i+1:], '/'); j >= 0 {
+		return name[:i+1+j]
+	}
+	return name
+}
+
 // recompute sets the tests that hits are credited to; called with mu held.
 func recompute() {
 	var c []string
+	inSub := map[string]bool{}
 	for name, n := range running {
 		if n > 0 {
 			c = append(c, name)
+			if i := strings.IndexByte(name, '/'); i >= 0 {
+				inSub[name[:i]] = true
+			}
+		}
+	}
+	for name, n := range running {
+		if n > 0 && !strings.Contains(name, "/") && !inSub[name] {
+			c = append(c, name+"/")
 		}
 	}
 	for name := range leakers {
@@ -337,6 +380,9 @@ func flush(path string) error {
 		w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
 	}
 	for _, name := range order {
+		if top, ok := strings.CutSuffix(name, "/"); ok && !hadSub[top] {
+			continue
+		}
 		w.WriteString("T " + name + "\n")
 		for _, e := range recs[name] {
 			w.WriteByte(e.kind)

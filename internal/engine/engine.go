@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
@@ -148,6 +149,8 @@ type engine struct {
 	scopeKillers                  map[string]map[string]bool // scope key -> tests that killed its mutants
 	sharedDirs                    map[string]bool            // package dirs of SerialOn packages
 	hashesChanged                 bool
+	baselines                     map[string]*baselineRun // package and filter -> run without a mutant
+	narrowed                      atomic.Int64            // runs narrowed down to subtests
 }
 
 // Run runs mutation testing.

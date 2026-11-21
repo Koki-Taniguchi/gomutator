@@ -16,8 +16,14 @@ import (
 // shop copies the fixture module into a temporary git repository.
 func shop(t *testing.T) string {
 	t.Helper()
+	return fixture(t, "shop")
+}
+
+// fixture copies the module testdata/name into a temporary git repository.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../testdata/shop")); err != nil {
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/"+name)); err != nil {
 		t.Fatal(err)
 	}
 	git(t, dir, "init", "-q")
@@ -307,5 +313,35 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 	want := "m/p:TestKiller m/p:TestSib m/p:TestA,TestB m/q:TestQ m/p:TestMid m/p:TestSlow"
 	if strings.Join(got, " ") != want {
 		t.Errorf("plan = %s\nwant   %s", strings.Join(got, " "), want)
+	}
+}
+
+func TestSlowTestNarrowedToSubtests(t *testing.T) {
+	dir := fixture(t, "slow")
+	var log strings.Builder
+	res := run(t, dir, func(c *Config) { c.Log = &log })
+	if !strings.Contains(log.String(), "narrowed down to subtests") {
+		t.Errorf("no run was narrowed:\n%s", log.String())
+	}
+	for _, c := range []struct{ fn, mutator, replacement, status string }{
+		{"Sum", "AssignmentOperator", "t -= q", Killed},
+		{"Pick", "ConditionalExpression", "false", Killed},
+		{"Pick", "EqualityOperator", "i <= len(qs)", Survived},
+	} {
+		if m := find(t, res, c.fn, c.mutator, c.replacement); m.Status != c.status {
+			t.Errorf("%s %s: %s, want %s", c.fn, c.replacement, m.Status, c.status)
+		}
+	}
+}
+
+func TestResultLines(t *testing.T) {
+	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	w := &lineWriter{res: res}
+	w.Write([]byte("--- FAIL: TestA (1.50s)\n    --- FAIL: TestA/x_y (0.25s)\n    --- PASS: TestA/z (0.10s)\n\x16--- PASS: TestB/w (0.20s)\n"))
+	if strings.Join(res.failed, ",") != "TestA" || strings.Join(res.subFailed, ",") != "TestA/x_y" {
+		t.Errorf("failed %v, subtests %v", res.failed, res.subFailed)
+	}
+	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
+		t.Errorf("durations %v %v", res.durations, res.subDurs)
 	}
 }

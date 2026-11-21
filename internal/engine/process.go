@@ -17,6 +17,8 @@ type procResult struct {
 	timedOut  bool
 	failed    []string // top-level tests that failed, in order
 	durations map[string]float64
+	subFailed []string           // subtests that failed
+	subDurs   map[string]float64 // subtest durations, by full name
 	buf       []byte
 }
 
@@ -28,7 +30,7 @@ func (r *procResult) tail() string {
 	return string(b)
 }
 
-var resultLine = regexp.MustCompile(`^--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+var resultLine = regexp.MustCompile(`^\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
 
 // lineWriter scans test output for top-level results and keeps its tail.
 type lineWriter struct {
@@ -59,10 +61,14 @@ func (w *lineWriter) line(s string) {
 	if m == nil {
 		return
 	}
+	d, _ := strconv.ParseFloat(m[3], 64)
 	if strings.Contains(m[2], "/") {
+		w.res.subDurs[m[2]] = d
+		if m[1] == "FAIL" {
+			w.res.subFailed = append(w.res.subFailed, m[2])
+		}
 		return
 	}
-	d, _ := strconv.ParseFloat(m[3], 64)
 	w.res.durations[m[2]] = d
 	if m[1] == "FAIL" {
 		w.res.failed = append(w.res.failed, m[2])
@@ -72,7 +78,7 @@ func (w *lineWriter) line(s string) {
 // runProcess runs a test binary. A timeout of 0 means none. On timeout the
 // whole process group is killed, so that processes the tests started go too.
 func runProcess(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult {
-	res := &procResult{durations: map[string]float64{}}
+	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
 	cmd.Env = env

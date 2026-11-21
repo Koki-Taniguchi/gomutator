@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -337,6 +338,7 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 		}
 	}
 	e.sharedDirs = map[string]bool{}
+	e.baselines = map[string]*baselineRun{}
 	for _, d := range e.pkgs {
 		if d.probeOnly {
 			e.sharedDirs[e.rel(d.list.Dir)] = true
@@ -383,6 +385,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	}
 	close(queue)
 	wg.Wait()
+	if n := e.narrowed.Load(); n > 0 {
+		e.logf("%d runs narrowed down to subtests", n)
+	}
 	return ctx.Err()
 }
 
@@ -484,7 +489,7 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 	start := time.Now()
 	defer func() { st.Duration = time.Since(start).Seconds() }()
 	for _, r := range e.plan(j) {
-		status, killer := e.runMutant(ctx, j, r.pkg, r.names, worker, serial[r.pkg])
+		status, killer := e.runTests(ctx, j, r, worker, serial[r.pkg])
 		switch status {
 		case Pending:
 			return nil // interrupted: no verdict
@@ -532,23 +537,138 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 	return false
 }
 
-// runMutant runs the tests names of pkg's binary with mutant j active.
-func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, worker int, lock *sync.Mutex) (string, string) {
-	budget := 0.0
-	for _, n := range names {
-		if t := e.next.Tests[testID(pkg, n)]; t != nil {
-			budget += t.Duration
+// runTests runs the tests of r with mutant j active. A slow test alone is
+// first narrowed down to the subtests that can observe the mutant, provided
+// that they pass on their own without it; a failure of the narrowed test that
+// none of its subtests reports (the test's own code failed, perhaps over what
+// the left-out subtests would have done) is checked with the whole test.
+func (e *engine) runTests(ctx context.Context, j *job, r testRun, worker int, lock *sync.Mutex) (string, string) {
+	seconds := 0.0
+	for _, n := range r.names {
+		if t := e.next.Tests[testID(r.pkg, n)]; t != nil {
+			seconds += t.Duration
 		}
 	}
-	if b := e.next.Binaries[pkg]; b != nil {
-		budget += b.Startup
+	if len(r.names) == 1 {
+		t := e.next.Tests[testID(r.pkg, r.names[0])]
+		for _, sel := range e.narrowings(t, &j.m) {
+			filter, secs := subFilter(t, sel)
+			if !e.baseline(ctx, r.pkg, r.names, filter, secs, worker, lock) {
+				continue
+			}
+			e.narrowed.Add(1)
+			status, killer, own := e.runMutant(ctx, j, r.pkg, r.names, filter, secs, worker, lock)
+			if status == Killed && own {
+				break
+			}
+			return status, killer
+		}
 	}
-	timeout := time.Duration((2*budget + 5) * float64(time.Second))
+	status, killer, _ := e.runMutant(ctx, j, r.pkg, r.names, runFilter(r.names), seconds, worker, lock)
+	return status, killer
+}
+
+// narrowings returns the subtest selections to try for mutant m in the slow
+// test t, or none to run t whole: the subtests that reach m (infect it, for a
+// weak mutant), then the same with the first subtest, which often prepares
+// what the others use. A mutant that t's own code or the package
+// initialization reaches is not narrowed: what it changes could reach any
+// subtest.
+func (e *engine) narrowings(t *TestState, m *instrument.Mutant) [][]string {
+	if len(t.Subs) < 2 || sortedHas(t.Body, m.Key) {
+		return nil
+	}
+	if b := e.next.Binaries[t.Pkg]; b == nil || sortedHas(b.Reached, m.Key) {
+		return nil
+	}
+	var sel []string
+	for _, s := range t.Subs {
+		keys := s.Reached
+		if m.Weak {
+			keys = s.Infected
+		}
+		if sortedHas(keys, m.Key) {
+			sel = append(sel, s.Name)
+		}
+	}
+	if len(sel) == 0 || len(sel) == len(t.Subs) {
+		return nil
+	}
+	out := [][]string{sel}
+	if first := t.Subs[0].Name; sel[0] != first && len(sel)+1 < len(t.Subs) {
+		out = append(out, append([]string{first}, sel...))
+	}
+	return out
+}
+
+func sortedHas(xs []string, x string) bool {
+	i := sort.SearchStrings(xs, x)
+	return i < len(xs) && xs[i] == x
+}
+
+// subFilter returns the -test.run filter that runs the subtests sel of t,
+// and the dry-run seconds of that: t's own code plus the selected subtests.
+func subFilter(t *TestState, sel []string) (string, float64) {
+	own := t.Duration
+	dur := map[string]float64{}
+	for _, s := range t.Subs {
+		own -= s.Duration
+		dur[s.Name] = s.Duration
+	}
+	secs := max(own, 0)
+	quoted := make([]string, len(sel))
+	for i, s := range sel {
+		quoted[i] = regexp.QuoteMeta(s)
+		secs += dur[s]
+	}
+	return "^" + t.Name + "$/^(" + strings.Join(quoted, "|") + ")$", secs
+}
+
+type baselineRun struct {
+	once sync.Once
+	ok   bool
+}
+
+// baseline reports whether the tests filter selects pass without a mutant,
+// running them once per run.
+func (e *engine) baseline(ctx context.Context, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) bool {
+	key := pkg + "\x00" + filter
+	e.mu.Lock()
+	b := e.baselines[key]
+	if b == nil {
+		b = &baselineRun{}
+		e.baselines[key] = b
+	}
+	e.mu.Unlock()
+	b.once.Do(func() {
+		if lock != nil && e.needsLock(pkg, names) {
+			lock.Lock()
+			defer lock.Unlock()
+		}
+		r := runProcess(ctx, e.bins[pkg], []string{"-test.count=1", "-test.run=" + filter}, e.pkgs[pkg].list.Dir, e.workerEnv(worker), 3*e.timeout(pkg, secs))
+		b.ok = r.err == nil && !r.timedOut && r.exit == 0
+	})
+	return b.ok
+}
+
+// timeout is the time limit of a run whose tests took secs in the dry run.
+func (e *engine) timeout(pkg string, secs float64) time.Duration {
+	if b := e.next.Binaries[pkg]; b != nil {
+		secs += b.Startup
+	}
+	return time.Duration((2*secs + 5) * float64(time.Second))
+}
+
+// runMutant runs the tests filter selects in pkg's binary with mutant j
+// active; names are the top-level tests among them and secs their dry-run
+// time. own reports a failure that no subtest reported.
+func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) (status, killer string, own bool) {
+	timeout := e.timeout(pkg, secs)
 	limit := e.hits[j.m.Key] * 100
 	if limit < 1_000_000 {
 		limit = 1_000_000
 	}
-	args := []string{"-test.count=1", "-test.failfast", "-test.run=" + runFilter(names)}
+	args := []string{"-test.count=1", "-test.failfast", "-test.run=" + filter}
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
@@ -560,23 +680,22 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		r := runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)
 		switch {
 		case r.err != nil && ctx.Err() != nil:
-			return Pending, ""
+			return Pending, "", false
 		case r.timedOut:
 			timeout *= 3
 			continue
 		case r.exit == rtsrc.HitLimitExit:
-			return Timeout, ""
+			return Timeout, "", false
 		case r.exit == 0:
-			return Survived, ""
+			return Survived, "", false
 		default:
-			killer := ""
 			if len(r.failed) > 0 {
 				killer = r.failed[0]
 			}
-			return Killed, killer
+			return Killed, killer, len(r.failed) > 0 && len(r.subFailed) == 0
 		}
 	}
-	return Timeout, ""
+	return Timeout, "", false
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.

@@ -64,6 +64,19 @@ type TestState struct {
 	Scopes      []string `json:"scopes,omitempty"`
 	Reached     []string `json:"reached,omitempty"`
 	Infected    []string `json:"infected,omitempty"`
+	// Subs are the first-level subtests of a slow test in the order they
+	// ran, and Body what the test reached in its own code, outside its
+	// subtests. Both are empty when a subtest ran unobserved.
+	Subs []SubTest `json:"subs,omitempty"`
+	Body []string  `json:"body,omitempty"`
+}
+
+// SubTest is what a first-level subtest reached in the dry run.
+type SubTest struct {
+	Name     string   `json:"name"` // the part after "Test/"
+	Duration float64  `json:"duration"`
+	Reached  []string `json:"reached,omitempty"`
+	Infected []string `json:"infected,omitempty"`
 }
 
 // BinaryState is what the dry run of a test binary recorded outside tests.
