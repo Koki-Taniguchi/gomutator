@@ -42,13 +42,17 @@ func (e *engine) coverageIndex() *coverage {
 		bins = append(bins, b)
 	}
 	sort.Strings(bins)
+	mutants := map[string]*instrument.Mutant{}
+	for _, m := range e.allMutants() {
+		mutants[m.Key] = &m
+	}
 	for _, b := range bins {
 		bs := e.next.Binaries[b]
 		for _, k := range bs.Reached {
-			c.reached[k] = union(c.reached[k], c.testsOf[b])
+			c.reached[k] = union(c.reached[k], e.staticTests(mutants[k], b, c.testsOf[b]))
 		}
 		for _, k := range bs.Infected {
-			c.infected[k] = union(c.infected[k], c.testsOf[b])
+			c.infected[k] = union(c.infected[k], e.staticTests(mutants[k], b, c.testsOf[b]))
 		}
 	}
 	return c

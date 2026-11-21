@@ -360,7 +360,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	if startup < 0 {
 		startup = 0
 	}
-	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Startup: startup}
+	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup}
 	for k, c := range dr.counts {
 		if c > e.hits[k] {
 			e.hits[k] = c

@@ -69,6 +69,16 @@ of them; a hit while none runs (initialization, `TestMain`) is credited to all
 tests of the binary. The dry run uses `-test.parallel=1` so that the set is
 usually one test.
 
+A mutant in the initializer of a package-level variable is reached once,
+before any test, but a test only observes it by reading the variable. For an
+unexported variable the instrumenter lists the package's functions that refer
+to it, following variables initialized from it (`var b = f(a)`); an exported
+variable anywhere on that chain makes the list unknown. The covering tests are
+then the tests that entered one of those functions, unless one of them ran
+during initialization (it could have copied the value) or a test file names
+one of the variables. Large lookup tables and compiled regular expressions no
+longer run every test of the binary.
+
 ## Dry run
 
 One run per binary records, per top-level test: mutants reached (`V` called),
@@ -130,8 +140,9 @@ per-worker resources instead.
 
 - One process per mutant run instead of warm in-process sessions: a Go test
   binary starts in milliseconds, so the cost is the tests themselves.
-- Static mutants (reached at initialization) run all tests of the binary
-  rather than re-importing modules.
+- Static mutants (reached at initialization) run all tests of the binary, or
+  the tests that read the variable they initialize, rather than re-importing
+  modules.
 - Killed verdicts are reused only while the killer's fingerprint holds (sound
   mode), not merely while the test's own code is unchanged.
 - No type-checking pass for mutants: the instrumenter only generates

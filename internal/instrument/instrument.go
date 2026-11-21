@@ -73,6 +73,13 @@ type Scope struct {
 	Probe   int    `json:"probe"` // index of the entry probe, -1 when none
 	Line    int    `json:"line"`
 	EndLine int    `json:"endLine"`
+	// Local is set for a package-level variable whose value only the
+	// package's own code can read (see readers.go). Readers then lists the
+	// functions that read it and Vars the variables whose values derive
+	// from it, itself included.
+	Local   bool     `json:"local,omitempty"`
+	Readers []string `json:"readers,omitempty"`
+	Vars    []string `json:"vars,omitempty"`
 }
 
 // FileResult is the instrumentation of one file.
@@ -138,9 +145,15 @@ func offsetOf(b []byte, line, col int) int {
 
 // Instrument instruments every file of pkg.
 func Instrument(pkg *Package, opts *Options) []*FileResult {
+	cs := make([]*collector, len(pkg.Files))
+	for i, f := range pkg.Files {
+		cs[i] = newCollector(pkg, f, opts)
+		cs[i].collect()
+	}
+	setReaders(pkg, cs)
 	var out []*FileResult
-	for _, f := range pkg.Files {
-		out = append(out, instrumentFile(pkg, f, opts))
+	for i, f := range pkg.Files {
+		out = append(out, instrumentFile(f, opts, cs[i]))
 	}
 	return out
 }
@@ -160,9 +173,7 @@ func hashKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-func instrumentFile(pkg *Package, f *SourceFile, opts *Options) *FileResult {
-	c := newCollector(pkg, f, opts)
-	c.collect()
+func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	res := &FileResult{Rel: f.Rel, Tag: c.tag, DeclHash: c.declHash()}
 	res.Scopes = c.scopes
 

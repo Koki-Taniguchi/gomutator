@@ -85,6 +85,7 @@ type collector struct {
 	sites []*site
 
 	scopes []Scope
+	decls  []ast.Node // the declaration of each scope
 	probes int
 
 	imports    map[string]string
@@ -290,6 +291,7 @@ func (c *collector) enterScope(name string, node ast.Node, probe bool) {
 		c.probes++
 	}
 	c.scopes = append(c.scopes, sc)
+	c.decls = append(c.decls, node)
 	c.paths = map[ast.Node]string{}
 	c.conds = map[ast.Expr]int{}
 	var stack []int

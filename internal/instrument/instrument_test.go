@@ -434,3 +434,41 @@ func F(_gmk, _gmrt int) int { return _gmk + _gmrt }
 		t.Errorf("generated names clash with the file's:\n%s", res.Out)
 	}
 }
+
+func TestVariableReaders(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+var table = map[string]int{"a": 1}
+
+var size = len(table)
+
+var unused = "u"
+
+var hidden = "h"
+
+var Shown = hidden
+
+var get = func(k string) int { return table[k] }
+
+func Get(k string) int { return get(k) }
+
+func Size() int { return size }
+`, nil)
+	scopes := map[string]Scope{}
+	for _, s := range res.Scopes {
+		scopes[s.Name] = s
+	}
+	tbl := scopes["var:table"]
+	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Get,p/p.go#Size" || strings.Join(tbl.Vars, ",") != "get,size,table" {
+		t.Errorf("table: %+v", tbl)
+	}
+	if u := scopes["var:unused"]; !u.Local || len(u.Readers) != 0 {
+		t.Errorf("unused: %+v", u)
+	}
+	if h := scopes["var:hidden"]; h.Local {
+		t.Errorf("a variable read by an exported one is local: %+v", h)
+	}
+	if f := scopes["Get"]; f.Local || f.Readers != nil {
+		t.Errorf("function scope: %+v", f)
+	}
+}

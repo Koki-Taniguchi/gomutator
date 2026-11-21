@@ -71,7 +71,10 @@ type BinaryState struct {
 	Files    []string `json:"files"` // instrumented files linked into the binary
 	Reached  []string `json:"reached,omitempty"`
 	Infected []string `json:"infected,omitempty"`
-	Startup  float64  `json:"startup"` // seconds spent outside tests
+	// Scopes are the functions run outside tests (during initialization);
+	// nil in snapshots written before it was recorded.
+	Scopes  []string `json:"scopes"`
+	Startup float64  `json:"startup"` // seconds spent outside tests
 }
 
 // MutantState is a mutant's last verdict.

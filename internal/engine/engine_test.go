@@ -120,6 +120,31 @@ func TestShop(t *testing.T) {
 	if find(t, cold, "Both", "LogicalOperator", "on || c.Ok()").Weak {
 		t.Error("a swap that skips a call must not be decided by weak mutation")
 	}
+	// A variable initializer runs before the tests: only the tests that run
+	// a reader of the variable cover its mutants, unless a test names it.
+	coverage := map[string]map[string]bool{}
+	for _, m := range cold.Mutants {
+		if m.Func != "var:units" && m.Func != "var:sizes" {
+			continue
+		}
+		var names []string
+		for _, id := range m.CoveredBy {
+			names = append(names, id[strings.IndexByte(id, '#')+1:])
+		}
+		if coverage[m.Func] == nil {
+			coverage[m.Func] = map[string]bool{}
+		}
+		coverage[m.Func][strings.Join(names, ",")] = true
+		if want := m.Original == `"tea"` || m.Original == `"cup"` || m.Original == `"L"`; want != (m.Status == Killed) {
+			t.Errorf("%s %s: %s", m.Func, m.Original, m.Status)
+		}
+	}
+	if got := keysOf(coverage["var:units"]); strings.Join(got, ";") != "TestUnit" {
+		t.Errorf("units covered by %q", got)
+	}
+	if got := keysOf(coverage["var:sizes"]); strings.Join(got, ";") != "TestCount,TestLargest,TestUnit" {
+		t.Errorf("sizes covered by %q", got)
+	}
 
 	again := run(t, dir, nil)
 	if again.Ran != 0 || again.Decided != 0 {

@@ -144,7 +144,11 @@ comment it skips the function.
 Hits are credited to every test that is running at the time (between entering
 the test and its cleanup, excluding the time a parallel test waits) and to
 tests that left goroutines behind; hits outside any test (package
-initialization, `TestMain`) are credited to all tests of the binary.
+initialization, `TestMain`) are credited to all tests of the binary. The
+exception is the initializer of an unexported package-level variable: its
+mutants are credited to the tests that ran a function reading the variable
+(or a variable initialized from it), as long as no such function runs during
+initialization and no test file names the variable.
 
 ### Tests that share state
 

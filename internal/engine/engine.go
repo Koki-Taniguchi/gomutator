@@ -135,6 +135,8 @@ type engine struct {
 	result    *Result
 	log       io.Writer
 	scopeHash map[string]string // scope key -> hash
+	scopes    map[string]instrument.Scope
+	testWords map[string]map[string]bool // import path -> identifiers in its test files
 	fileByRel map[string]*FileState
 	affected  map[string]bool   // test ids whose coverage was re-collected
 	bins      map[string]string // import path -> test binary

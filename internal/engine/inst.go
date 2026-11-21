@@ -372,6 +372,7 @@ func (e *engine) instrumentTests() error {
 
 func (e *engine) indexScopes() {
 	e.scopeHash = map[string]string{}
+	e.scopes = map[string]instrument.Scope{}
 	e.fileByRel = map[string]*FileState{}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
@@ -379,6 +380,7 @@ func (e *engine) indexScopes() {
 			e.fileByRel[f.Rel] = f
 			for _, s := range f.Scopes {
 				e.scopeHash[s.Key] = s.Hash
+				e.scopes[s.Key] = s
 			}
 		}
 	}
