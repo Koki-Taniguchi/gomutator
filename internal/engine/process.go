@@ -19,6 +19,7 @@ type procResult struct {
 	durations map[string]float64
 	subFailed []string           // subtests that failed
 	subDurs   map[string]float64 // subtest durations, by full name
+	elapsed   time.Duration
 	buf       []byte
 }
 
@@ -86,6 +87,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	cmd.Stdout = w
 	cmd.Stderr = w
 	setProcessGroup(cmd)
+	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		res.err = err
 		res.exit = -1
@@ -111,6 +113,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 		err = <-done
 		res.err = ctx.Err()
 	}
+	res.elapsed = time.Since(start)
 	if len(w.partial) > 0 {
 		w.line(string(w.partial))
 	}

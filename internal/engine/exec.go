@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -339,6 +340,7 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	}
 	e.sharedDirs = map[string]bool{}
 	e.baselines = map[string]*baselineRun{}
+	e.killed = make([]bool, e.cfg.Jobs)
 	for _, d := range e.pkgs {
 		if d.probeOnly {
 			e.sharedDirs[e.rel(d.list.Dir)] = true
@@ -645,18 +647,64 @@ func (e *engine) baseline(ctx context.Context, pkg string, names []string, filte
 			lock.Lock()
 			defer lock.Unlock()
 		}
-		r := runProcess(ctx, e.bins[pkg], []string{"-test.count=1", "-test.run=" + filter}, e.pkgs[pkg].list.Dir, e.workerEnv(worker), 3*e.timeout(pkg, secs))
+		r := e.runOn(ctx, worker, pkg, []string{"-test.count=1", "-test.run=" + filter}, e.workerEnv(worker), 3*e.timeout(pkg, secs))
 		b.ok = r.err == nil && !r.timedOut && r.exit == 0
+		if b.ok {
+			e.observe(pkg, secs, r.elapsed)
+		}
 	})
 	return b.ok
 }
 
-// timeout is the time limit of a run whose tests took secs in the dry run.
+// timeout is the time limit of a run whose tests took secs in the dry run:
+// twice that, scaled by the slowdown seen so far, plus 5 s.
 func (e *engine) timeout(pkg string, secs float64) time.Duration {
 	if b := e.next.Binaries[pkg]; b != nil {
 		secs += b.Startup
 	}
-	return time.Duration((2*secs + 5) * float64(time.Second))
+	f := 1.0
+	e.mu.Lock()
+	if n := len(e.slowdowns); n > 0 {
+		f = max(e.slowdowns[n*9/10], 1)
+	}
+	e.mu.Unlock()
+	return time.Duration((2*f*secs + 5) * float64(time.Second))
+}
+
+// observe records how much slower than in the dry run a passing run of tests
+// that took secs there was. The dry run runs one binary at a time and the
+// mutants -j at a time, so tests that wait on a shared service (a database)
+// or a busy CPU take several times longer; time limits scale by the 90th
+// percentile of the slowdowns seen, which a few mutants that slow their tests
+// down do not move. Runs under a second say more about process start than
+// about the tests, and are left out.
+func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
+	if b := e.next.Binaries[pkg]; b != nil {
+		secs += b.Startup
+	}
+	if secs < slowTest {
+		return
+	}
+	f := elapsed.Seconds() / secs
+	e.mu.Lock()
+	i := sort.SearchFloat64s(e.slowdowns, f)
+	e.slowdowns = slices.Insert(e.slowdowns, i, f)
+	e.mu.Unlock()
+}
+
+// runOn runs pkg's test binary for worker w. A process killed on timeout can
+// leave work going on outside it, such as a database statement that runs on
+// after its client is gone, and the worker's next process can trip over it
+// (create what is still being created): a failure right after a kill is run
+// again.
+func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration) *procResult {
+	run := func() *procResult { return runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
+	r := run()
+	if e.killed[w] && !r.timedOut && r.exit != 0 && ctx.Err() == nil {
+		r = run()
+	}
+	e.killed[w] = r.timedOut
+	return r
 }
 
 // runMutant runs the tests filter selects in pkg's binary with mutant j
@@ -677,7 +725,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		defer lock.Unlock()
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		r := runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)
+		r := e.runOn(ctx, worker, pkg, args, env, timeout)
 		switch {
 		case r.err != nil && ctx.Err() != nil:
 			return Pending, "", false
@@ -687,6 +735,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		case r.exit == rtsrc.HitLimitExit:
 			return Timeout, "", false
 		case r.exit == 0:
+			e.observe(pkg, secs, r.elapsed)
 			return Survived, "", false
 		default:
 			if len(r.failed) > 0 {

@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
@@ -343,5 +345,55 @@ func TestResultLines(t *testing.T) {
 	}
 	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
 		t.Errorf("durations %v %v", res.durations, res.subDurs)
+	}
+}
+
+func TestTimeoutFollowsSlowdown(t *testing.T) {
+	e := &engine{next: &Snapshot{Binaries: map[string]*BinaryState{"p": {Startup: 0.5}}}}
+	if got := e.timeout("p", 1.5); got != 9*time.Second {
+		t.Errorf("timeout before any run = %v", got)
+	}
+	e.observe("p", 0.2, 10*time.Second) // under a second: left out
+	for range 19 {
+		e.observe("p", 1.5, 6*time.Second)
+	}
+	e.observe("p", 1.5, 60*time.Second) // a mutant that slowed its test down
+	if got := e.timeout("p", 1.5); got != 17*time.Second {
+		t.Errorf("timeout at 3x slower = %v", got)
+	}
+}
+
+// fakeTest stands for a test binary whose tests make an external resource:
+// while it runs it leaves a marker behind, and a run that finds one fails, as
+// a test fails to create a database that a killed run is still creating.
+const fakeTest = `#!/bin/sh
+m="$(dirname "$0")/marker"
+if [ -e "$m" ]; then rm "$m"; echo "--- FAIL: TestX (0.00s)"; exit 1; fi
+if [ "$1" = hang ]; then touch "$m"; sleep 10; fi
+exit 0
+`
+
+func TestFailureAfterKillRunsAgain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the test binary")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "p.test")
+	if err := os.WriteFile(bin, []byte(fakeTest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{bins: map[string]string{"p": bin}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, killed: make([]bool, 1)}
+	ctx := context.Background()
+	if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, 300*time.Millisecond); !r.timedOut {
+		t.Fatalf("hanging run not killed: exit %d", r.exit)
+	}
+	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second); r.exit != 0 {
+		t.Errorf("run after the kill failed: %s", r.tail())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "marker"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second); r.exit == 0 {
+		t.Error("a failure with no kill before it was run again")
 	}
 }

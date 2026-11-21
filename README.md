@@ -135,8 +135,10 @@ comment it skips the function.
    over a second with subtests runs only the subtests that reach the mutant
    (adding the first subtest if they fail without it), once they pass on
    their own. The time limit comes
-   from the dry run's durations; a run that exceeds it is retried once with
-   3x the limit. A mutant that runs 100x more often than in the dry run stops
+   from the dry run's durations, scaled by how much slower the tests have
+   been running next to the other workers; a run that exceeds it is retried
+   once with 3x the limit, and a failure right after such a kill is run
+   again (the killed run can leave a database statement going). A mutant that runs 100x more often than in the dry run stops
    the binary at once (infinite loops).
 6. Verdicts are kept with the hash of the mutant's function and the
    fingerprints of the tests that ran: a test's fingerprint hashes its own

@@ -151,6 +151,8 @@ type engine struct {
 	hashesChanged                 bool
 	baselines                     map[string]*baselineRun // package and filter -> run without a mutant
 	narrowed                      atomic.Int64            // runs narrowed down to subtests
+	slowdowns                     []float64               // sorted slowdowns of passing runs against the dry run
+	killed                        []bool                  // by worker: its last process was killed on timeout
 }
 
 // Run runs mutation testing.

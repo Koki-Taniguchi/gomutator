@@ -142,8 +142,16 @@ decides. A subtest that ran without the runtime seeing it (its function is
 not in a test file) disables narrowing for its test.
 
 The time limit is
-twice the selected tests' dry-run time plus the binary's startup plus 5 s,
-retried once with three times the limit; the runtime also exits with code 97
+twice the selected tests' dry-run time plus the binary's startup, times the
+slowdown, plus 5 s, retried once with three times the limit. The dry run runs
+one binary at a time and the mutants `-j` at a time, so tests that wait on a
+database or a busy CPU take several times longer than in the dry run; the
+slowdown is the 90th percentile of that factor over the passing runs of a
+second or more so far (a mutant that slows its tests down does not move it).
+A process killed on timeout can leave work going on outside it, such as a
+database statement that runs on after its client is gone, and the worker's
+next process trips over it (creating a database that is still being
+created); so a failure right after a kill is run once more. The runtime also exits with code 97
 once the active mutant ran 100 times more often than in the whole dry run
 (at least a million times), which stops infinite loops at once. On timeout
 the whole process group is killed.
