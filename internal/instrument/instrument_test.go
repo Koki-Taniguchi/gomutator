@@ -316,6 +316,69 @@ func G(a, b int) int { return a - b }
 	}
 }
 
+func TestLogOnlyComputation(t *testing.T) {
+	src := `package p
+
+import "log/slog"
+
+func save(x int) bool { return x > 0 }
+
+func Stats(xs []int) {
+	n, sum := 0, 0
+	for _, x := range xs {
+		if x > 10 {
+			n++
+		}
+		sum += x * 2
+	}
+	slog.Info("stats", "n", n, "sum", sum)
+}
+
+func Count(xs []int) int {
+	n := 0
+	for _, x := range xs {
+		if x > 10 {
+			n++
+		}
+	}
+	slog.Info("count", "n", n)
+	return n
+}
+
+func Saved(xs []int) {
+	n := 0
+	for _, x := range xs {
+		if save(x) {
+			n++
+		}
+	}
+	slog.Info("saved", "n", n)
+}
+`
+	got := map[string]map[string]int{}
+	for _, m := range instrumentSrc(t, src, nil).Mutants {
+		if got[m.Func] == nil {
+			got[m.Func] = map[string]int{}
+		}
+		got[m.Func][m.Mutator]++
+	}
+	if len(got["Stats"]) > 0 {
+		t.Errorf("Stats only computes what it logs, but is mutated: %v", got["Stats"])
+	}
+	if got["Count"]["UpdateOperator"] == 0 || got["Count"]["EqualityOperator"] == 0 {
+		t.Errorf("Count returns its counter, mutants = %v", got["Count"])
+	}
+	// The condition calls save, which a mutant could skip; the counter only feeds the log.
+	if got["Saved"]["ConditionalExpression"] == 0 || got["Saved"]["UpdateOperator"] > 0 {
+		t.Errorf("Saved mutants = %v", got["Saved"])
+	}
+	for _, m := range instrumentSrc(t, src, &Options{AridCallees: []string{"example.com/m/p.save"}}).Mutants {
+		if m.Func == "save" {
+			t.Errorf("save is logging (--arid-callee), but mutated: %+v", m)
+		}
+	}
+}
+
 func TestTestFile(t *testing.T) {
 	src := `package p
 

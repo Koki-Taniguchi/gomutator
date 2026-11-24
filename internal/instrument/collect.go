@@ -104,6 +104,8 @@ type collector struct {
 	conds     map[ast.Expr]int
 	parents   []ast.Node
 	names     map[string]int
+
+	feedsLog map[ast.Stmt]bool // statements of the current function that only feed logging
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
@@ -215,11 +217,16 @@ func (c *collector) collect() {
 				continue
 			}
 			c.enterScope(c.uniqueName(funcName(d)), d, true)
+			if fn, ok := c.info.Defs[d.Name].(*types.Func); ok && c.arid.match(fn) {
+				c.scopeOff = true // a logging function (--arid-callee) is not mutated either
+			}
 			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos()}
 			entry.end = entry.start
 			if !c.gen && !c.scopeOff {
+				c.feedsLog = c.logOnly(d.Body)
 				c.walk(d.Body)
 				c.fnValue(d, entry)
+				c.feedsLog = nil
 			}
 			c.sites = append(c.sites, entry)
 		case *ast.GenDecl:

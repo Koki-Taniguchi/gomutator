@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 )
@@ -79,8 +80,17 @@ func (c *collector) isLoggingCall(call *ast.CallExpr) bool {
 	return false
 }
 
-// aridStmt reports whether s only logs.
+// aridStmt reports whether s only logs, or only feeds logging (logOnly).
 func (c *collector) aridStmt(s ast.Stmt) bool {
+	return c.feedsLog[s] || c.logs(s)
+}
+
+func (c *collector) aridBlock(b *ast.BlockStmt) bool {
+	return c.all(b.List, c.aridStmt)
+}
+
+// logs reports whether s only makes logging calls.
+func (c *collector) logs(s ast.Stmt) bool {
 	switch s := s.(type) {
 	case *ast.ExprStmt:
 		call, ok := ast.Unparen(s.X).(*ast.CallExpr)
@@ -90,21 +100,148 @@ func (c *collector) aridStmt(s ast.Stmt) bool {
 	case *ast.GoStmt:
 		return c.isLoggingCall(s.Call)
 	case *ast.IfStmt:
-		return s.Init == nil && c.aridBlock(s.Body) && (s.Else == nil || c.aridStmt(s.Else))
+		return s.Init == nil && c.all(s.Body.List, c.logs) && (s.Else == nil || c.logs(s.Else))
 	case *ast.BlockStmt:
-		return c.aridBlock(s)
+		return c.all(s.List, c.logs)
 	}
 	return false
 }
 
-func (c *collector) aridBlock(b *ast.BlockStmt) bool {
-	if len(b.List) == 0 {
-		return false
-	}
-	for _, s := range b.List {
-		if !c.aridStmt(s) {
+// all reports whether list is not empty and every statement satisfies is.
+func (c *collector) all(list []ast.Stmt, is func(ast.Stmt) bool) bool {
+	for _, s := range list {
+		if !is(s) {
 			return false
 		}
 	}
-	return true
+	return len(list) > 0
+}
+
+// logOnly returns the statements of a function body that only feed logging:
+// besides the logging statements, assignments of side-effect free values to
+// local variables that nothing but such statements reads (counters, sums,
+// timings kept for a log line), and ifs, loops and blocks made only of such
+// statements. A mutant there could only change what is logged.
+func (c *collector) logOnly(body *ast.BlockStmt) map[ast.Stmt]bool {
+	vars := map[*types.Var]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if v, ok := c.info.Defs[id].(*types.Var); ok && !v.IsField() {
+				vars[v] = true
+			}
+		}
+		return true
+	})
+	for {
+		arid := map[ast.Stmt]bool{}
+		memo := map[ast.Stmt]bool{}
+		var is func(s ast.Stmt) bool
+		is = func(s ast.Stmt) bool {
+			if s == nil {
+				return true
+			}
+			if v, ok := memo[s]; ok {
+				return v
+			}
+			memo[s] = c.aridOf(s, vars, is)
+			if memo[s] {
+				arid[s] = true
+			}
+			return memo[s]
+		}
+		ast.Inspect(body, func(n ast.Node) bool {
+			if s, ok := n.(ast.Stmt); ok {
+				is(s)
+			}
+			return true
+		})
+		// A variable read or written anywhere outside those statements matters.
+		changed := false
+		ast.Inspect(body, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			v, ok := c.info.Uses[id].(*types.Var)
+			if !ok || !vars[v] {
+				return true
+			}
+			for s := range arid {
+				if s.Pos() <= id.Pos() && id.End() <= s.End() {
+					return true
+				}
+			}
+			delete(vars, v)
+			changed = true
+			return true
+		})
+		if !changed {
+			return arid
+		}
+	}
+}
+
+// aridOf reports whether s only logs or only sets the variables vars, given
+// is for its inner statements.
+func (c *collector) aridOf(s ast.Stmt, vars map[*types.Var]bool, is func(ast.Stmt) bool) bool {
+	own := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if id.Name == "_" {
+			return true
+		}
+		v, _ := c.info.ObjectOf(id).(*types.Var)
+		return v != nil && vars[v]
+	}
+	free := func(e ast.Expr) bool { return e == nil || c.sideEffectFree(e) }
+	all := func(list []ast.Stmt) bool { return c.all(list, is) }
+	switch s := s.(type) {
+	case *ast.ExprStmt, *ast.DeferStmt, *ast.GoStmt:
+		return c.logs(s)
+	case *ast.AssignStmt:
+		for _, e := range s.Lhs {
+			if !own(e) {
+				return false
+			}
+		}
+		for _, e := range s.Rhs {
+			if !free(e) {
+				return false
+			}
+		}
+		return true
+	case *ast.IncDecStmt:
+		return own(s.X)
+	case *ast.DeclStmt:
+		g, ok := s.Decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.VAR {
+			return false
+		}
+		for _, sp := range g.Specs {
+			vs := sp.(*ast.ValueSpec)
+			for _, n := range vs.Names {
+				if !own(n) {
+					return false
+				}
+			}
+			for _, e := range vs.Values {
+				if !free(e) {
+					return false
+				}
+			}
+		}
+		return true
+	case *ast.IfStmt:
+		// An if around logging calls only is arid whatever its condition.
+		return c.logs(s) || is(s.Init) && free(s.Cond) && all(s.Body.List) && is(s.Else)
+	case *ast.ForStmt:
+		return is(s.Init) && free(s.Cond) && is(s.Post) && all(s.Body.List)
+	case *ast.RangeStmt:
+		return (s.Key == nil || own(s.Key)) && (s.Value == nil || own(s.Value)) && free(s.X) && all(s.Body.List)
+	case *ast.BlockStmt:
+		return all(s.List)
+	}
+	return false
 }
