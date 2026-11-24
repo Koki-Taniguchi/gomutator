@@ -106,6 +106,7 @@ type collector struct {
 	names     map[string]int
 
 	feedsLog map[ast.Stmt]bool // statements of the current function that only feed logging
+	skip     map[ast.Node]bool // expressions not to mutate
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
@@ -119,6 +120,7 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		aliases: map[string]string{},
 		ignored: map[int]bool{},
 		noSite:  map[ast.Node]bool{},
+		skip:    map[ast.Node]bool{},
 		names:   map[string]int{},
 	}
 	for _, spec := range f.AST.Imports {
@@ -353,9 +355,16 @@ func (c *collector) visit(n ast.Node) bool {
 		if c.aridStmt(n) {
 			return false
 		}
+		if s, ok := n.(*ast.IfStmt); ok && c.logsAfterInit(s) {
+			c.skip[s.Cond] = true
+			return true
+		}
 		c.stmt(n)
 		return true
 	case ast.Expr:
+		if c.skip[n] {
+			return false
+		}
 		tv, ok := c.info.Types[n]
 		if !ok {
 			return true

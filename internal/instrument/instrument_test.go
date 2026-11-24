@@ -345,6 +345,15 @@ func Count(xs []int) int {
 	return n
 }
 
+func Step(n int) error {
+	if err := do(n + 2); err != nil {
+		slog.Warn("step failed", "err", err)
+	}
+	return nil
+}
+
+func do(n int) error { return nil }
+
 func Saved(xs []int) {
 	n := 0
 	for _, x := range xs {
@@ -364,6 +373,10 @@ func Saved(xs []int) {
 	}
 	if len(got["Stats"]) > 0 {
 		t.Errorf("Stats only computes what it logs, but is mutated: %v", got["Stats"])
+	}
+	// The error only gets logged; the call that returns it still is mutated.
+	if got["Step"]["ConditionalExpression"] > 0 || got["Step"]["EqualityOperator"] > 0 || got["Step"]["ArithmeticOperator"] == 0 {
+		t.Errorf("Step mutants = %v", got["Step"])
 	}
 	if got["Count"]["UpdateOperator"] == 0 || got["Count"]["EqualityOperator"] == 0 {
 		t.Errorf("Count returns its counter, mutants = %v", got["Count"])

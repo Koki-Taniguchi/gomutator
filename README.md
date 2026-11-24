@@ -109,7 +109,8 @@ blocks that only log, are not mutated: calls into `log`, `log/slog`,
 `fmt.Print*`, `fmt.Fprint*(os.Stderr|os.Stdout, …)`, `print`, `println`.
 Neither is what only feeds a log line: assignments of side-effect free
 values to local variables that nothing but such code reads (counters, sums),
-and the `if`s and loops made only of those. Add your logger with
+the `if`s and loops made only of those, and the condition of
+`if err := f(); err != nil { log… }` (`f(…)` itself is mutated). Add your logger with
 `--arid-callee github.com/you/app/logger.*` (`pkg.Func`, `pkg.Type.Method`
 and `pkg.Type.*` work too); the functions it matches are not mutated either.
 

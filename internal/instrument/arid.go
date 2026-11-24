@@ -89,6 +89,13 @@ func (c *collector) aridBlock(b *ast.BlockStmt) bool {
 	return c.all(b.List, c.aridStmt)
 }
 
+// logsAfterInit reports whether an if only logs once its init statement ran
+// (if err := f(); err != nil { log }): its side-effect free condition and its
+// branches are arid, the init statement is not.
+func (c *collector) logsAfterInit(s *ast.IfStmt) bool {
+	return s.Init != nil && c.aridBlock(s.Body) && (s.Else == nil || c.aridStmt(s.Else)) && c.sideEffectFree(s.Cond)
+}
+
 // logs reports whether s only makes logging calls.
 func (c *collector) logs(s ast.Stmt) bool {
 	switch s := s.(type) {
