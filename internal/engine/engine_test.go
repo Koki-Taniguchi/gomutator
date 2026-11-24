@@ -203,6 +203,69 @@ func TestSinceThenFull(t *testing.T) {
 	sameVerdicts(t, weakened, cold)
 }
 
+// TestSameBinaryNames: two packages whose test binaries have the same file
+// name, built at different times (the dry run of the changed test, then the
+// packages whose mutants run), keep their own binaries.
+func TestSameBinaryNames(t *testing.T) {
+	dir := module(t, map[string]string{
+		"a/foo/foo.go":      "package foo\n\nfunc Add(x, y int) int { return x + y }\n",
+		"a/foo/foo_test.go": "package foo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(Add(1, 2))\n\t}\n}\n",
+		"b/foo/foo.go":      "package foo\n\nfunc Sub(x, y int) int { return x - y }\n",
+		"b/foo/foo_test.go": "package foo\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tif Sub(3, 1) != 2 {\n\t\tt.Fatal(Sub(3, 1))\n\t}\n}\n",
+	})
+	edit(t, filepath.Join(dir, "a", "foo", "foo.go"), "x + y", "y + x")
+	run(t, dir, func(c *Config) { c.Since = "HEAD" })
+	edit(t, filepath.Join(dir, "a", "foo", "foo_test.go"), "t.Fatal(Add(1, 2))", "t.Fatal(Add(1, 2), \"changed\")")
+	full := run(t, dir, nil)
+	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
+	sameVerdicts(t, full, cold)
+	if m := find(t, cold, "Add", "ArithmeticOperator", "y - x"); m.Status != Killed {
+		t.Errorf("Add + -> -: %s", m.Status)
+	}
+}
+
+// TestInitChangeCollectsAgain: a change in what initialization runs is seen
+// by every test of the binary.
+func TestInitChangeCollectsAgain(t *testing.T) {
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nvar Ready bool\n\nfunc init() { setup() }\n\nfunc setup() { Ready = true }\n\nfunc plus(a, b int) int { return a + b }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestReady(t *testing.T) {\n\tif !Ready {\n\t\tt.Fatal(\"not ready\")\n\t}\n}\n",
+	})
+	run(t, dir, nil)
+	edit(t, filepath.Join(dir, "calc", "calc.go"), "Ready = true", "Ready = plus(4, 1) == 5")
+	incr := run(t, dir, nil)
+	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
+	sameVerdicts(t, incr, cold)
+	if m := find(t, incr, "plus", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("plus + -> - after the change: %s", m.Status)
+	}
+}
+
+// module writes files into a new module (the go.mod of testdata/shop) in a
+// temporary git repository.
+func module(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	mod, err := os.ReadFile("../../testdata/shop/go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["go.mod"] = strings.Replace(string(mod), "example.com/shop", "example.com/m", 1)
+	for rel, src := range files {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", "-A")
+	git(t, dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init")
+	return dir
+}
+
 func TestGeneratedTestMainFailsWithoutRecords(t *testing.T) {
 	dir := shop(t)
 	run(t, dir, func(c *Config) { c.Patterns = []string{"./order"} })
@@ -329,6 +392,8 @@ func TestSlowTestNarrowedToSubtests(t *testing.T) {
 		{"Sum", "AssignmentOperator", "t -= q", Killed},
 		{"Pick", "ConditionalExpression", "false", Killed},
 		{"Pick", "EqualityOperator", "i <= len(qs)", Survived},
+		// Only the subtest that does not reach the mutant sees what it did.
+		{"Count", "ArithmeticOperator", "a + b", Killed},
 	} {
 		if m := find(t, res, c.fn, c.mutator, c.replacement); m.Status != c.status {
 			t.Errorf("%s %s: %s, want %s", c.fn, c.replacement, m.Status, c.status)
@@ -372,6 +437,38 @@ if [ -e "$m" ]; then rm "$m"; echo "--- FAIL: TestX (0.00s)"; exit 1; fi
 if [ "$1" = hang ]; then touch "$m"; sleep 10; fi
 exit 0
 `
+
+// TestBinaryThatDoesNotStart: a binary that cannot be started gives no
+// verdict and stops the run with the error.
+func TestBinaryThatDoesNotStart(t *testing.T) {
+	dir := t.TempDir()
+	e := &engine{bins: map[string]string{"p": filepath.Join(dir, "missing.test")}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}},
+		killed: make([]bool, 1), next: &Snapshot{Binaries: map[string]*BinaryState{}}, hits: map[string]int64{}}
+	status, _, _ := e.runMutant(context.Background(), &job{m: instrument.Mutant{Key: "k", File: "f.go"}}, "p", []string{"TestX"}, "^TestX$", 0.1, 0, nil)
+	if status != Pending || e.procErr == nil {
+		t.Errorf("status %s, error %v", status, e.procErr)
+	}
+}
+
+// TestPipeHeldByAnotherGroup: a process left in another process group that
+// keeps the output open does not hold the run up.
+func TestPipeHeldByAnotherGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the test binary")
+	}
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("needs perl to leave a process in another group")
+	}
+	bin := filepath.Join(t.TempDir(), "p.test")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 10' &\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r := runProcess(context.Background(), bin, nil, filepath.Dir(bin), nil, 10*time.Second)
+	if took := time.Since(start); took > 8*time.Second || r.exit != 0 || r.err != nil {
+		t.Errorf("took %s, exit %d, err %v", took, r.exit, r.err)
+	}
+}
 
 func TestFailureAfterKillRunsAgain(t *testing.T) {
 	if runtime.GOOS == "windows" {

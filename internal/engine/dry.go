@@ -65,6 +65,12 @@ func (e *engine) affectedTests() map[string]bool {
 					binChanged = true
 				}
 			}
+			// What initialization runs is credited to every test of the binary.
+			for _, s := range bin.Scopes {
+				if changed[s] || declChanged[scopeDir(s)] {
+					binChanged = true
+				}
+			}
 		}
 		for _, t := range d.tests {
 			id := testID(ip, t.Name)

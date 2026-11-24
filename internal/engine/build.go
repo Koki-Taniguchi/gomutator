@@ -60,7 +60,7 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 		}
 		var output bytes.Buffer
 		for i, batch := range batches {
-			dir := filepath.Join(e.cache, "bin", strconv.Itoa(i))
+			dir := filepath.Join(e.cache, "bin", "tmp", strconv.Itoa(i))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, err
 			}
@@ -78,11 +78,23 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			// Each binary moves to a directory of its own package, so that a
+			// later build of a package with the same binary name (another
+			// batch, a rebuild, the build before the mutant runs) cannot
+			// replace it.
 			for _, ip := range batch {
 				p := filepath.Join(dir, binaryName(ip))
-				if _, err := os.Stat(p); err == nil {
-					bins[ip] = p
+				if _, err := os.Stat(p); err != nil {
+					continue
 				}
+				dst := filepath.Join(e.cache, "bin", hashStrings(ip)[:16], binaryName(ip))
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					return nil, err
+				}
+				if err := os.Rename(p, dst); err != nil {
+					return nil, err
+				}
+				bins[ip] = dst
 			}
 		}
 		var failed []string

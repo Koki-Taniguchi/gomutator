@@ -153,6 +153,7 @@ type engine struct {
 	narrowed                      atomic.Int64            // runs narrowed down to subtests
 	slowdowns                     []float64               // sorted slowdowns of passing runs against the dry run
 	killed                        []bool                  // by worker: its last process was killed on timeout
+	procErr                       error                   // a test binary that did not start; stops the run
 }
 
 // Run runs mutation testing.

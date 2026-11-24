@@ -172,7 +172,11 @@ func (e *engine) fingerprint() {
 	}
 	for _, t := range e.next.Tests {
 		parts := []string{t.Hash}
-		for _, s := range t.Scopes {
+		scopes := t.Scopes
+		if b := e.next.Binaries[t.Pkg]; b != nil {
+			scopes = append(slices.Clone(scopes), b.Scopes...) // what initialization ran
+		}
+		for _, s := range scopes {
 			parts = append(parts, s, e.scopeHash[s])
 		}
 		t.Fingerprint = hashStrings(append(parts, binDirs[t.Pkg]...)...)
@@ -380,7 +384,10 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 		}(w)
 	}
 	for _, j := range jobs {
-		if ctx.Err() != nil {
+		e.mu.Lock()
+		failed := e.procErr != nil
+		e.mu.Unlock()
+		if ctx.Err() != nil || failed {
 			break
 		}
 		queue <- j
@@ -389,6 +396,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	wg.Wait()
 	if n := e.narrowed.Load(); n > 0 {
 		e.logf("%d runs narrowed down to subtests", n)
+	}
+	if e.procErr != nil {
+		return e.procErr
 	}
 	return ctx.Err()
 }
@@ -540,10 +550,13 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 }
 
 // runTests runs the tests of r with mutant j active. A slow test alone is
-// first narrowed down to the subtests that can observe the mutant, provided
-// that they pass on their own without it; a failure of the narrowed test that
-// none of its subtests reports (the test's own code failed, perhaps over what
-// the left-out subtests would have done) is checked with the whole test.
+// first narrowed down to the subtests that reach the mutant, provided that
+// they take at most half the test's time and pass on their own without it,
+// for a cheap chance to kill it. A subtest that does not reach the mutant can
+// still observe it through what an earlier one left behind, so only the whole
+// test tells that the mutant survives; the whole test also decides a failure
+// of the narrowed test that none of its subtests reports (the test's own code
+// failed, perhaps over what the left-out subtests would have done).
 func (e *engine) runTests(ctx context.Context, j *job, r testRun, worker int, lock *sync.Mutex) (string, string) {
 	seconds := 0.0
 	for _, n := range r.names {
@@ -555,12 +568,12 @@ func (e *engine) runTests(ctx context.Context, j *job, r testRun, worker int, lo
 		t := e.next.Tests[testID(r.pkg, r.names[0])]
 		for _, sel := range e.narrowings(t, &j.m) {
 			filter, secs := subFilter(t, sel)
-			if !e.baseline(ctx, r.pkg, r.names, filter, secs, worker, lock) {
+			if secs > t.Duration/2 || !e.baseline(ctx, r.pkg, r.names, filter, secs, worker, lock) {
 				continue
 			}
 			e.narrowed.Add(1)
 			status, killer, own := e.runMutant(ctx, j, r.pkg, r.names, filter, secs, worker, lock)
-			if status == Killed && own {
+			if status == Survived || status == Killed && own {
 				break
 			}
 			return status, killer
@@ -728,6 +741,15 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		r := e.runOn(ctx, worker, pkg, args, env, timeout)
 		switch {
 		case r.err != nil && ctx.Err() != nil:
+			return Pending, "", false
+		case r.err != nil:
+			// The binary did not start or could not be waited for: that says
+			// nothing about the mutant, and the run stops with the error.
+			e.mu.Lock()
+			if e.procErr == nil {
+				e.procErr = fmt.Errorf("running %s: %w", e.bins[pkg], r.err)
+			}
+			e.mu.Unlock()
 			return Pending, "", false
 		case r.timedOut:
 			timeout *= 3

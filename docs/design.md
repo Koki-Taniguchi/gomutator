@@ -98,8 +98,10 @@ skipped code has no calls or receives; otherwise they always run.
 - Test hash: the test function's tokens plus the package's test support code
   (helpers, `TestMain`, `testdata`, embedded test files).
 - Test fingerprint: the test hash plus the hashes of every function the test
-  ran and the declaration hashes (types, constants, variables, embedded files)
-  of the packages in its binary.
+  ran or the binary's initialization ran, and the declaration hashes (types,
+  constants, variables, embedded files) of the packages in its binary. A
+  change in a function initialization runs collects every test of the binary
+  again.
 
 A verdict is reused when the function's hash is unchanged and the
 fingerprints of the tests it depends on are unchanged: the killer for a kill,
@@ -127,7 +129,7 @@ from the snapshot or found earlier in this run), then the tests under a second
 together, then each slower test alone, shortest first. One 40-second test in
 a package no longer runs for a mutant that a 0.1-second test kills.
 
-A slow test with subtests is narrowed down further. The dry run also credits
+A slow test with subtests is first narrowed down, for a quick kill. The dry run also credits
 hits to the running first-level subtests (and to those that left goroutines
 behind), and to `Test/` while the test runs its own code. A mutant that only
 subtests reach runs with `-test.run '^Test$/^(a|b)$'`: the subtests that reach
@@ -139,7 +141,16 @@ own code reaches, or the package initialization, is never narrowed. When the
 narrowed test fails but none of its subtests does, the failure came from the
 test's own code, perhaps an assertion over all subtests, so the whole test
 decides. A subtest that ran without the runtime seeing it (its function is
-not in a test file) disables narrowing for its test.
+not in a test file) disables narrowing for its test. A narrowed run that does
+not kill the mutant is not a verdict: a subtest that never reaches the mutant
+can still see what it did through what an earlier subtest left behind (a
+variable, a database row), so the whole test runs next and decides. A
+selection over half the test's time is not tried, since a surviving mutant
+would pay for it on top of the whole test.
+
+Each package's test binary is moved to a directory of its own
+(`bin/<hash of the import path>/`), so that another package with the same
+binary name, built later in the run, cannot replace it.
 
 The time limit is
 twice the selected tests' dry-run time plus the binary's startup, times the

@@ -87,6 +87,9 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	cmd.Stdout = w
 	cmd.Stderr = w
 	setProcessGroup(cmd)
+	// A process the tests started in another process group can keep the
+	// output pipes open after the binary is gone; do not wait for it.
+	cmd.WaitDelay = 2 * time.Second
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		res.err = err
@@ -119,7 +122,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	}
 	var ee *exec.ExitError
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, exec.ErrWaitDelay): // exited with 0, pipes held open
 	case errors.As(err, &ee):
 		res.exit = ee.ExitCode()
 	default:

@@ -136,9 +136,11 @@ comment it skips the function.
    `-test.failfast`, cheapest chance of a kill first: the previous killer,
    the tests that killed other mutants of the same function, the fast tests
    together, then each test over a second on its own, shortest first. A test
-   over a second with subtests runs only the subtests that reach the mutant
-   (adding the first subtest if they fail without it), once they pass on
-   their own. The time limit comes
+   over a second with subtests first runs only the subtests that reach the
+   mutant (adding the first subtest if they fail without it), when they take
+   at most half its time and pass on their own, for a quick kill; a mutant
+   they do not kill runs the whole test, since a later subtest can see what
+   an earlier one left behind. The time limit comes
    from the dry run's durations, scaled by how much slower the tests have
    been running next to the other workers; a run that exceeds it is retried
    once with 3x the limit, and a failure right after such a kill is run

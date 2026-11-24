@@ -17,3 +17,8 @@ func Pick(qs []int, i int) int {
 	}
 	return -1
 }
+
+// Count returns how many of a are left after b.
+func Count(a, b int) int {
+	return a - b
+}
