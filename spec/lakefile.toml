@@ -1,0 +1,5 @@
+name = "gomutator-spec"
+defaultTargets = ["GomutatorSpec"]
+
+[[lean_lib]]
+name = "GomutatorSpec"

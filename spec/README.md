@@ -1,0 +1,74 @@
+# gomutator in Lean
+
+A Lean 4 model of what gomutator relies on to give a verdict without running
+everything: mutation switching, deciding from the dry run, choosing and
+ordering tests, reusing verdicts, `--since`, and the score. Core Lean only (no
+Mathlib); every theorem is proved, with no `sorry`.
+
+```sh
+cd spec
+lake build                                         # with elan (lean-toolchain)
+mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
+```
+
+## What is proved, and where it lives in the Go code
+
+| file | theorem | Go |
+|---|---|---|
+| `Switching` | `instr_none`, `instr_some`, `instr_outside`: with no mutant active the instrumented code is the source; with local index `b + j` active it is mutant `j` | `instrument.Instrument`, `File.V` |
+| `Switching` | `stale_local_index`: a local index only names a mutant in the instrumentation it came from | `disableFailingSites`, `runJobs` |
+| `Weak` | `exec_of_not_infects`: a mutant the run does not infect leaves the run as it is (final store and timeout) | dry run `I`, "not infected" |
+| `Weak` | `exec_of_not_reaches`: the same for a mutant the run does not reach | `NoCoverage` |
+| `Weak` | `verdict_on_infecting_tests`: running only the tests that infect (reach) a mutant gives the verdict of running all tests | `cands` in `execute` |
+| `Weak` | `negative_zero`: the premise `same x y → x = y` is needed; IEEE `==` breaks it | dry-run `!=` on floats |
+| `Panic` | `PExpr.eval_of_not_infects`: the same with operators that panic, when a panic on one side only counts as infection | `panicGuard` in `render.go` |
+| `Panic` | `div_by_zero`: comparing only when the original succeeds misses `a / b -> a * b` at `b = 0` | (fixed) |
+| `Verdict` | `runPlan_survived`, `verdict_independent_of_plan`: a mutant survives exactly when all its tests pass, however the runs are split and ordered | `runJob`, `-test.failfast` |
+| `Verdict` | `narrowed_survivor_passed_whole`, `narrowed_detects`: narrowing to subtests never makes a survivor | `runTests`, `narrowings` |
+| `Verdict` | `plan_perm`: the plan runs each covering test exactly once | `plan` |
+| `Cache` | `reuse_sound`: a reused verdict is the verdict a run would give now, if the hashes are `Adequate` | `reusable` |
+| `Cache` | `step_inconsistent`: `execute` keeps an out-of-scope `NoCoverage` that coverage no longer supports, which the shortcut then reports | `execute`, `cachedVerdicts` |
+| `Cache` | `stepFixed_consistent`: keeping only run verdicts out of scope keeps the snapshot consistent | (fix) |
+| `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
+| `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed | `gitdiff.Parse`, `Changes.Touches` |
+
+## Assumptions
+
+The model makes these assumptions explicit. The Go code has to make them true.
+
+- **The dry run's comparison is observational** (`hsame` in `Weak`). The dry
+  run calls a mutant infected when the variant's value is `!=` the
+  original's. If `!=` calls two values equal that a test can tell apart, a
+  mutant reported "not infected" can be killed. Go floats are such a case:
+  `-0.0 == 0.0`.
+- **A panic on one side is a difference** (`Panic`). When the original
+  panics at a site and a variant does not (an integer division by zero), or
+  the other way round, the mutant is infected.
+- **The hashes are adequate** (`Adequate` in `Cache`). A test's outcome
+  against a mutant depends only on the mutant's function and on what the
+  test's fingerprint hashes: the test, its support code and testdata, the
+  functions it ran, and the declarations of its binary's packages. What else
+  a test reads (environment, services, files outside testdata) is outside the
+  model; `--cache-key` brings it in.
+
+## What is not modeled
+
+- Go's type checking of the generated code: that every site compiles (sites
+  that do not are left out as `CompileError`).
+- Attribution of hits to the running tests in the runtime (`rt.go`), which
+  the dry run's coverage depends on. The model assumes the coverage of each
+  test is exact.
+- Carrying a test's coverage over to the next run when its functions'
+  hashes are unchanged. This needs the set of mutants in those functions to be
+  unchanged too, which the token hash does not see (a removed
+  `gomutator:ignore` comment).
+- Timeouts beyond fuel running out, the hit limit, retries, and `--serial`.
+- Confirming a failure by running again (a flaky test), and the records of
+  processes the tests start: both only make the outcomes `fails` and the
+  coverage `cov` that the model takes as given closer to the truth.
+- What a test reads besides the module's files and the linked modules: part
+  of the fingerprint, which `Adequate` takes as given.
+- The uninstrumented copies (twins) that run in place of a function without
+  the active mutant: the copy adds a stack frame and has another name, which
+  a test can see (`runtime.Caller`, a logger's source position); a kill is
+  confirmed by running the killer again without the copies.
