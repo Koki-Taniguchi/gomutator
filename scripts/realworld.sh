@@ -7,8 +7,8 @@
 #   scripts/realworld.sh [runs]          # runs: per module, default 3
 #   MODULES="url ..." scripts/realworld.sh   # MODULES=none: gomutator only
 #
-# The modules are cloned (depth 1) into a temporary directory and their tests
-# are run: pick ones you trust.
+# The modules are cloned (depth 1) into a temporary directory, their go line
+# is raised to the Go in use, and their tests are run: pick ones you trust.
 set -euo pipefail
 
 runs=${1:-3}
@@ -57,6 +57,8 @@ for url in $modules; do
 	[ "$url" = none ] && continue
 	dir=$work/$(basename "$url")
 	git clone -q --depth 1 "$url" "$dir"
+	# gomutator takes the go line of the module to be at least its own.
+	(cd "$dir" && go mod edit -go="$(go env GOVERSION | sed 's/^go//')" && go mod tidy)
 	measure "$(basename "$url")@$(git -C "$dir" rev-parse --short HEAD)" "$dir" ./...
 done
 measure "gomutator (gitdiff, report)" "$root" ./internal/gitdiff/... ./internal/report/...
