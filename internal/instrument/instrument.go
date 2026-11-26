@@ -2,7 +2,8 @@
 // at once (mutation switching). The output is plain Go: each mutated
 // expression becomes a function literal that asks the runtime which variant
 // is active, and statement mutants become switches. Line numbers are kept:
-// nothing the instrumenter adds contains a newline.
+// nothing the instrumenter adds contains a newline, except the
+// uninstrumented copies of the functions after the last line (twin.go).
 package instrument
 
 import (
@@ -219,6 +220,7 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 		}
 		n += len(s.mutants)
 	}
+	twins := c.fastPaths(live)
 	sort.SliceStable(res.Mutants, func(i, j int) bool {
 		a, b := res.Mutants[i], res.Mutants[j]
 		if a.Line != b.Line {
@@ -252,6 +254,7 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 		out = append(out, '\n')
 	}
 	out = append(out, "var "+r.file+" = "+r.rt+".Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
+	out = append(out, twins...)
 	res.Out = out
 	res.shift = hdr.Len()
 	res.ranges = r.ranges

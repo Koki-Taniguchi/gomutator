@@ -42,6 +42,26 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   arguments).
 - Nothing added contains a newline, and line breaks a site's text loses are
   written back inside the function literal, so every line keeps its number.
+- Every function with mutants also gets an uninstrumented copy after the
+  file's last line, its body under a `/*line*/` directive so that it keeps its
+  positions. The function's entry calls the copy unless the active mutant is
+  one of its own (`Off(lo, hi)`, one comparison; never in the dry run), so a
+  mutant run executes instrumented code only in the function that holds the
+  mutant: the switches cost 2-30x in tight loops. Functions a test could tell
+  from a copy get none: type parameters, a `//go:` directive, an unnamed or
+  blank parameter, a direct `recover` (it only works in the deferred function
+  itself) and `runtime.Caller` (the copy adds a frame).
+- A copy is still a frame of its own with a name of its own, which a test can
+  see deeper down (the function of a `slog` record's source, a caller a fixed
+  number of frames up). The dry run has no copies, so such a test passes
+  there and would kill every mutant it runs for. A kill's failing test is
+  therefore run once without a mutant: if it fails with the copies and passes
+  without them (`GOMUTATOR_NOTWIN`), its binary runs without the copies from
+  then on and the mutant is decided again.
+- The `/*line*/` directive also maps compiler errors in a copy back to the
+  original lines, where they would disable a site of the instrumented body.
+  A copy is the original's text with the same free identifiers, so it does
+  not fail to compile where the original compiles.
 - A site that does not compile is found from the compiler's line and column,
   left out, and its mutants are reported as `CompileError`; the package is
   instrumented again and rebuilt.
@@ -61,6 +81,15 @@ every function taking a `*testing.T` or `*testing.F`, `Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples, and `m.Run()` in
 `TestMain` replaced by `Run(m)`, which writes the records after the tests.
 A package without `TestMain` gets one through the overlay.
+
+Processes the tests start: every test run gets the overlay in `GOFLAGS`, so
+a command a test builds with `go build` or `go run` contains the mutants and
+inherits `GOMUTATOR_ACTIVE`. In the dry run, the test binary sets
+`GOMUTATOR_CHILD` in its own environment and keeps `GOMUTATOR_CREDIT` at the
+tests running now; a process that finds `GOMUTATOR_CHILD` set (a command, the
+test binary run again) has no end to flush at, so it writes its records as
+they happen to `GOMUTATOR_OUT.child.<pid>`, credited to those tests, and the
+engine merges them.
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind
@@ -85,7 +114,15 @@ One run per binary records, per top-level test: mutants reached (`V` called),
 mutants infected (the mutated value differs, for side-effect free mutations;
 weak mutation), scopes (functions) entered, and per-mutant evaluation counts.
 A mutant that some test reaches but none infects is *not infected* and is
-decided without running. Mutations that skip evaluation (a constant
+decided without running. Infection is decided with `!=`, so weak mutation is
+only used where `==` tells apart what a test can: integer, string and boolean
+results (not floats: `-0.0 == 0.0`, while `1/x` and `fmt` tell them apart).
+A site the dry run leaves by a panic (an integer division by zero, a nil
+dereference in an operand) counts as infecting its weak mutants, since a
+variant need not panic; a deferred probe, registered only in the dry run
+and only at sites that can panic (a closure with a defer is not inlined),
+records it. `spec/` proves in Lean that these rules make "not infected" and
+"not reached" sound. Mutations that skip evaluation (a constant
 condition, swapping `&&`/`||`, dropping a call) only use weak mutation when the
 skipped code has no calls or receives; otherwise they always run.
 
@@ -98,25 +135,50 @@ skipped code has no calls or receives; otherwise they always run.
 - Test hash: the test function's tokens plus the package's test support code
   (helpers, `TestMain`, `testdata`, embedded test files).
 - Test fingerprint: the test hash plus the hashes of every function the test
-  ran or the binary's initialization ran, and the declaration hashes (types,
-  constants, variables, embedded files) of the packages in its binary. A
-  change in a function initialization runs collects every test of the binary
-  again.
+  ran or the binary's initialization ran, the declaration hashes (types,
+  constants, variables, embedded files) of the packages in its binary, what
+  the binary's tests read while they ran (files outside the temporary
+  directories, GOROOT and the module cache, and environment variables, from
+  `-test.testlogfile`; per binary, since the log is per process), and the
+  versions of the modules the binary links. A change in a function
+  initialization runs, in what the tests read or in a linked module collects
+  every test of the binary again.
+
+The module's packages that a run is only given as dependencies are probed
+(entry probes, no mutants), so that a fingerprint hashes the same functions
+whichever packages a run is given; packages that cannot be instrumented
+(cgo) count by their files, in the binaries that link them. The cache key of
+the whole snapshot is only what changes what a mutant does in a test: the Go
+version, the platform, `GOFLAGS`, the build tags, `--cache-key`, and the
+`module`/`go`/`toolchain`/`godebug` lines of go.mod. The packages given and
+the instrumentation options (`--exclude-mutator`, `--arid-callee`) change
+which mutants there are, and key the instrumentation of each package. What
+the snapshot knows of packages a run was not given is kept for a run on them.
 
 A verdict is reused when the function's hash is unchanged and the
 fingerprints of the tests it depends on are unchanged: the killer for a kill,
-all covering tests for a survivor or a timeout. Tests whose fingerprints
+the covering tests for a survivor (any subset of the tests it survived: fewer
+tests kill no more) and the same covering tests for a timeout. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because
 reuse is checked against the stored fingerprints, a `--since` run can leave
 out-of-scope verdicts in the snapshot without them being trusted later.
 
-A run whose inputs (every source, test, embedded and testdata file, go.mod,
-go.sum, the Go version and the options) hash the same as the last run, and
+A run whose inputs (every source, test, embedded and testdata file, what the
+tests read, the linked modules, the Go version and the options) hash the
+same as the last run, and
 whose in-scope verdicts all hold, reports from the snapshot without building
 anything.
 
-Instrumentation is cached per package, keyed by its files and the API (the
-declarations without function bodies) of the module packages it depends on.
+Instrumentation is cached per package, keyed by its files, the API (the
+declarations without function bodies) of the module packages it depends on,
+the versions of the other modules it imports, whether it is only probed, and
+the instrumentation options.
+
+Two revisions decide what a newer gomutator keeps of a snapshot:
+`verdictRev` (what a mutant does in a run changed: every verdict goes) and
+`coverageRev` (the instrumentation or the dry run's records changed: they are
+made again, and the verdicts of mutant runs are kept where the new coverage
+and fingerprints support them).
 
 ## Execution
 
@@ -166,6 +228,15 @@ created); so a failure right after a kill is run once more. The runtime also exi
 once the active mutant ran 100 times more often than in the whole dry run
 (at least a million times), which stops infinite loops at once. On timeout
 the whole process group is killed.
+
+A run that fails is run once more, and only a failure that happens again
+kills the mutant: a flaky test, a port or a database connection another
+worker holds, or a TestMain that could not set up would otherwise count as a
+kill, and the verdict would be cached. A failure that passes the second time
+is reported as a warning. When no test failed either time (the binary failed
+on its own), the same tests run without the mutant; if they fail too, the
+environment broke after the dry run, and the run stops instead of killing
+every mutant.
 
 `--serial` packages never run two mutants at once (tests that share a fixed
 database name); `GOMUTATOR_WORKER` names the worker for tests that can use

@@ -1,0 +1,277 @@
+package instrument
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+)
+
+// Statement mutators: AssignmentStatement removes an assignment,
+// BlockStatement the body of an else, a case or a range loop, LoopControl
+// swaps break and continue, ErrorReturn returns nil for the error, and
+// NumberLiteral moves an integer literal by one.
+
+// terminalStmts returns the statements that must stay terminating: the last
+// statement of a function with results and, through blocks, branches and
+// clauses, the last statements inside it. Wrapping one of their bodies in a
+// switch, or adding a break to such a for, leaves the function without a
+// final return, an error the compiler reports at the closing brace, outside
+// any site.
+func terminalStmts(root ast.Node) map[ast.Stmt]bool {
+	set := map[ast.Stmt]bool{}
+	var mark func(list []ast.Stmt)
+	mark = func(list []ast.Stmt) {
+		if len(list) == 0 {
+			return
+		}
+		s := list[len(list)-1]
+		set[s] = true
+		for l, ok := s.(*ast.LabeledStmt); ok; l, ok = s.(*ast.LabeledStmt) {
+			s = l.Stmt
+			set[s] = true
+		}
+		switch s := s.(type) {
+		case *ast.BlockStmt:
+			mark(s.List)
+		case *ast.IfStmt:
+			mark(s.Body.List)
+			if s.Else != nil {
+				mark([]ast.Stmt{s.Else})
+			}
+		case *ast.SwitchStmt:
+			for _, cl := range s.Body.List {
+				mark(cl.(*ast.CaseClause).Body)
+			}
+		case *ast.TypeSwitchStmt:
+			for _, cl := range s.Body.List {
+				mark(cl.(*ast.CaseClause).Body)
+			}
+		case *ast.SelectStmt:
+			for _, cl := range s.Body.List {
+				mark(cl.(*ast.CommClause).Body)
+			}
+		}
+	}
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch f := n.(type) {
+		case *ast.FuncDecl:
+			if f.Body != nil && f.Type.Results.NumFields() > 0 {
+				mark(f.Body.List)
+			}
+		case *ast.FuncLit:
+			if f.Type.Results.NumFields() > 0 {
+				mark(f.Body.List)
+			}
+		}
+		return true
+	})
+	return set
+}
+
+// assignmentRemoval removes an assignment with =.
+func (c *collector) assignmentRemoval(s *ast.AssignStmt) {
+	if !c.inList() {
+		return
+	}
+	blank := true
+	for _, l := range s.Lhs {
+		if id, ok := ast.Unparen(l).(*ast.Ident); !ok || id.Name != "_" {
+			blank = false
+		}
+	}
+	if blank {
+		return
+	}
+	st := c.newSite(skRemove, s)
+	c.addVariants(st, s, variant{mutator: "AssignmentStatement", display: "(removed)"})
+}
+
+// blockRemoval removes the statements list of node (an else block, a range
+// loop's body, a case clause), whose statement owner must not stay
+// terminating. display is the node without the statements.
+func (c *collector) blockRemoval(list []ast.Stmt, node ast.Node, owner ast.Stmt, display string) {
+	if len(list) == 0 || c.terminal[owner] || c.all(list, c.aridStmt) {
+		return
+	}
+	for _, st := range list {
+		switch st := st.(type) {
+		case *ast.LabeledStmt:
+			return // a goto from outside could not jump into the new block
+		case *ast.BranchStmt:
+			if st.Tok == token.FALLTHROUGH {
+				return // must stay the clause's last statement
+			}
+		}
+	}
+	s := c.newSite(skRemove, node)
+	s.start, s.end = c.fileOff(list[0].Pos()), c.fileOff(list[len(list)-1].End())
+	c.addVariants(s, node, variant{mutator: "BlockStatement", display: display})
+}
+
+// clauseHeader is "case x, y:" or "default:".
+func (c *collector) clauseHeader(colon token.Pos, clause ast.Node) string {
+	return strings.Join(strings.Fields(string(c.file.Src[c.fileOff(clause.Pos()):c.fileOff(colon)+1])), " ")
+}
+
+// loopControl swaps an unlabeled break and continue of the innermost loop.
+func (c *collector) loopControl(s *ast.BranchStmt) {
+	if s.Label != nil || (s.Tok != token.BREAK && s.Tok != token.CONTINUE) || !c.inList() {
+		return
+	}
+	var loop ast.Stmt
+	for i := 0; loop == nil; i++ {
+		switch p := c.parent(i).(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			loop = p.(ast.Stmt)
+		case nil, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
+			return // break leaves a switch or select there
+		}
+	}
+	to := token.CONTINUE
+	if s.Tok == token.CONTINUE {
+		to = token.BREAK
+		if f, ok := loop.(*ast.ForStmt); ok && f.Cond == nil && c.terminal[f] {
+			return // a break would end the function's final for
+		}
+	}
+	st := c.newSite(skBranch, s)
+	st.op, st.orig = to, s.Tok
+	c.addVariants(st, s, variant{mutator: "LoopControl", display: to.String()})
+}
+
+// errorReturn returns nil instead of the error of a return statement.
+func (c *collector) errorReturn(s *ast.ReturnStmt) {
+	if len(s.Results) == 0 || !c.inList() || c.multiline(s) {
+		return
+	}
+	sig := c.fnSig
+	for i := 0; ; i++ {
+		p := c.parent(i)
+		if p == nil {
+			break
+		}
+		if lit, ok := p.(*ast.FuncLit); ok {
+			sig, _ = c.info.TypeOf(lit).(*types.Signature)
+			break
+		}
+	}
+	if sig == nil || sig.Results().Len() != len(s.Results) {
+		return
+	}
+	res := sig.Results()
+	last := s.Results[len(s.Results)-1]
+	if !types.Identical(res.At(res.Len()-1).Type(), types.Universe.Lookup("error").Type()) || c.info.Types[last].IsNil() {
+		return
+	}
+	st := c.newSite(skReturn, s)
+	var parts []string
+	for _, r := range s.Results[:len(s.Results)-1] {
+		st.ops = append(st.ops, c.operand(r))
+		parts = append(parts, c.text(r))
+	}
+	c.addVariants(st, s, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", ")})
+}
+
+// numberVariants moves an integer literal by one, within its type, except
+// where the number is a size hint (the capacity of make) or must stay
+// constant (an array literal's index).
+func (c *collector) numberVariants(e ast.Expr, tv types.TypeAndValue) []variant {
+	switch p := c.parent(0).(type) {
+	case *ast.CallExpr:
+		if id, ok := ast.Unparen(p.Fun).(*ast.Ident); ok && len(p.Args) > 1 {
+			if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "make" {
+				_, isMap := c.info.TypeOf(p.Args[0]).Underlying().(*types.Map)
+				if isMap || len(p.Args) == 3 && p.Args[2] == e {
+					return nil
+				}
+			}
+		}
+	case *ast.KeyValueExpr:
+		if p.Key == e {
+			return nil
+		}
+	}
+	var vs []variant
+	for _, d := range []int64{1, -1} {
+		v := constant.BinaryOp(tv.Value, token.ADD, constant.MakeInt64(d))
+		if fits(v, tv.Type) {
+			vs = append(vs, variant{mutator: "NumberLiteral", display: v.ExactString(), text: v.ExactString()})
+		}
+	}
+	return vs
+}
+
+// notOtherCase drops the variants of a literal in a switch's case list that
+// equal another case: the mutant would not be a valid program (a duplicate
+// case).
+func (c *collector) notOtherCase(e ast.Expr, vs []variant) []variant {
+	cl, ok := c.parent(0).(*ast.CaseClause)
+	if !ok || !slices.Contains(cl.List, e) {
+		return vs
+	}
+	sw, ok := c.parent(2).(*ast.SwitchStmt)
+	if !ok {
+		return vs
+	}
+	var cases []constant.Value
+	for _, s := range sw.Body.List {
+		for _, x := range s.(*ast.CaseClause).List {
+			if v := c.info.Types[x].Value; v != nil {
+				cases = append(cases, v)
+			}
+		}
+	}
+	var out []variant
+	for _, v := range vs {
+		x := constant.MakeFromLiteral(strings.TrimPrefix(v.text, "-"), token.INT, 0)
+		if strings.HasPrefix(v.text, "-") {
+			x = constant.UnaryOp(token.SUB, x, 0)
+		}
+		if strings.HasPrefix(v.text, `"`) {
+			x = constant.MakeFromLiteral(v.text, token.STRING, 0)
+		} else if v.text == "true" || v.text == "false" {
+			x = constant.MakeBool(v.text == "true")
+		}
+		if !slices.ContainsFunc(cases, func(y constant.Value) bool {
+			return x.Kind() != constant.Unknown && y.Kind() == x.Kind() && constant.Compare(x, token.EQL, y)
+		}) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// fits reports whether the integer v is a value of type t.
+func fits(v constant.Value, t types.Type) bool {
+	b := underBasic(t)
+	if b == nil {
+		return false
+	}
+	if b.Info()&types.IsUntyped != 0 {
+		b, _ = types.Default(b).(*types.Basic)
+	}
+	switch {
+	case b.Info()&(types.IsFloat|types.IsComplex) != 0:
+		return true
+	case b.Info()&types.IsInteger == 0:
+		return false
+	}
+	bits := uint(64)
+	switch b.Kind() {
+	case types.Int8, types.Uint8:
+		bits = 8
+	case types.Int16, types.Uint16:
+		bits = 16
+	case types.Int32, types.Uint32:
+		bits = 32
+	}
+	lo, hi := constant.MakeInt64(0), constant.Shift(constant.MakeInt64(1), token.SHL, bits)
+	if b.Info()&types.IsUnsigned == 0 {
+		hi = constant.Shift(constant.MakeInt64(1), token.SHL, bits-1)
+		lo = constant.UnaryOp(token.SUB, hi, 0)
+	}
+	return constant.Compare(v, token.GEQ, lo) && constant.Compare(v, token.LSS, hi)
+}

@@ -52,6 +52,7 @@ type Counts struct {
 	NotReached   int     `json:"notReached"`
 	CompileError int     `json:"compileError"`
 	Pending      int     `json:"pending"`
+	Ignored      int     `json:"ignored"`  // accepted as equivalent
 	Score        float64 `json:"score"`    // detected / valid, percent
 	Reach        float64 `json:"reach"`    // reached / valid, percent
 	Strength     float64 `json:"strength"` // detected / reached, percent
@@ -74,6 +75,8 @@ func Count(r *engine.Result) Counts {
 			c.CompileError++
 		case engine.Pending:
 			c.Pending++
+		case engine.Ignored:
+			c.Ignored++
 		}
 		switch Gap(m) {
 		case NotDetected:
@@ -99,7 +102,8 @@ func Count(r *engine.Result) Counts {
 func pct(a, b int) float64 { return float64(int(float64(a)*1000/float64(b)+0.5)) / 10 }
 
 // Text writes the summary.
-func Text(w io.Writer, r *engine.Result) {
+func Text(out io.Writer, r *engine.Result) error {
+	w := new(strings.Builder)
 	c := Count(r)
 	scope := ""
 	switch {
@@ -113,6 +117,9 @@ func Text(w io.Writer, r *engine.Result) {
 		c.Killed, c.Timeout, c.NotDetected, c.NotInfected, c.NotReached, c.CompileError)
 	if c.Pending > 0 {
 		fmt.Fprintf(w, ", pending %d", c.Pending)
+	}
+	if c.Ignored > 0 {
+		fmt.Fprintf(w, ", accepted %d", c.Ignored)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "  score %.1f%% = reach %.1f%% x strength %.1f%%\n", c.Score, c.Reach, c.Strength)
@@ -137,6 +144,8 @@ func Text(w io.Writer, r *engine.Result) {
 			fmt.Fprintf(w, "  %s:%d:%d  %s  %s: %s -> %s  [%s]\n", m.File, m.Line, m.Col, m.Func, m.Mutator, short(m.Original), short(m.Replacement), m.Key)
 		}
 	}
+	_, err := io.WriteString(out, w.String())
+	return err
 }
 
 func short(s string) string {

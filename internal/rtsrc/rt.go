@@ -11,6 +11,12 @@
 //	GOMUTATOR_OUT=<file>    where the dry run writes its records
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
+//
+// In the dry run, a process the tests start (a command built with go build or
+// go run under the overlay, a test binary run again) finds
+// GOMUTATOR_CHILD set: it writes its records as they happen to a file of its
+// own (GOMUTATOR_OUT.child.<pid>), credited to the tests that were running
+// in its parent when it started (GOMUTATOR_CREDIT).
 package rtsrc
 
 import (
@@ -38,6 +44,9 @@ var (
 	activeLocal = -1
 	hitLimit    int64
 	actHits     atomic.Int64
+	// noTwin turns the uninstrumented copies of the functions off, for tests
+	// that see them (GOMUTATOR_NOTWIN).
+	noTwin = os.Getenv("GOMUTATOR_NOTWIN") != ""
 
 	mu    sync.Mutex
 	files []*File
@@ -60,7 +69,12 @@ var (
 	example string
 	credit  []string
 	hadSub  = map[string]bool{} // top-level tests that started a subtest
+
+	child *os.File // a process the tests started: where its records go
 )
+
+// creditSep separates the tests of GOMUTATOR_CREDIT.
+const creditSep = "\x1f"
 
 type tstate struct {
 	name   string
@@ -91,6 +105,11 @@ func init() {
 		epoch.Store(1)
 		order = append(order, "")
 		recs[""] = nil
+		if os.Getenv("GOMUTATOR_CHILD") != "" {
+			startChild()
+		} else {
+			_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
+		}
 	}
 	if a := os.Getenv("GOMUTATOR_ACTIVE"); a != "" {
 		if i := strings.LastIndexByte(a, '#'); i >= 0 {
@@ -100,6 +119,20 @@ func init() {
 		}
 	}
 	hitLimit, _ = strconv.ParseInt(os.Getenv("GOMUTATOR_HITLIMIT"), 10, 64)
+}
+
+// startChild opens the records file of a process the tests started. If it
+// cannot, or a write to it fails, the records are lost: what only the process
+// reaches looks not reached.
+func startChild() {
+	f, err := os.OpenFile(os.Getenv("GOMUTATOR_OUT")+".child."+strconv.Itoa(os.Getpid()), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return
+	}
+	child = f
+	for name := range strings.SplitSeq(os.Getenv("GOMUTATOR_CREDIT"), creditSep) {
+		_, _ = child.WriteString("T " + name + "\n")
+	}
 }
 
 // File is the per-file state of an instrumented source file.
@@ -127,6 +160,9 @@ func Register(key string, mutants, scopes int) *File {
 		f.idx = int32(len(files))
 		files = append(files, f)
 		keys = append(keys, key)
+		if child != nil {
+			_, _ = child.WriteString("F " + strconv.Itoa(int(f.idx)) + " " + key + "\n")
+		}
 		mu.Unlock()
 	}
 	return f
@@ -142,6 +178,12 @@ func (f *File) V(b, n int) int {
 		return act(d + 1)
 	}
 	return 0
+}
+
+// Off reports whether no mutant in lo..hi-1 can be active, so that the
+// function holding them runs its uninstrumented copy. Never in the dry run.
+func (f *File) Off(lo, hi int) bool {
+	return !Dry && !noTwin && (f.active < lo || f.active >= hi)
 }
 
 // I records that the current test infected mutant i (its value differs from
@@ -184,6 +226,12 @@ func (f *File) hit(b, n int) {
 func add(kind byte, file int32, local, n int) {
 	e := entry{kind: kind, file: file, local: int32(local), n: int32(n)}
 	mu.Lock()
+	if child != nil {
+		// No flush at the end of a command: write as it happens.
+		_, _ = child.WriteString(string(kind) + " " + strconv.Itoa(int(file)) + " " + strconv.Itoa(local) + " " + strconv.Itoa(n) + "\n")
+		mu.Unlock()
+		return
+	}
 	if len(credit) == 0 {
 		recs[""] = append(recs[""], e)
 	}
@@ -195,7 +243,7 @@ func add(kind byte, file int32, local, n int) {
 
 func act(k int) int {
 	if hitLimit > 0 && actHits.Add(1) > hitLimit {
-		os.Stderr.WriteString("gomutator: hit limit exceeded\n")
+		_, _ = os.Stderr.WriteString("gomutator: hit limit exceeded\n") // the exit code tells the same
 		os.Exit(HitLimitExit)
 	}
 	return k
@@ -204,7 +252,7 @@ func act(k int) int {
 // Enter marks the start (or the resumption after t.Parallel) of the test t,
 // a *testing.T or *testing.F. Hits are attributed to t's top-level test.
 func Enter(t any) {
-	if !Dry {
+	if !Dry || child != nil {
 		return
 	}
 	n, ok := t.(interface{ Name() string })
@@ -240,7 +288,7 @@ func Enter(t any) {
 // Pause is called right before t.Parallel(): the test stops running until
 // the testing package resumes it.
 func Pause(t any) {
-	if !Dry {
+	if !Dry || child != nil {
 		return
 	}
 	mu.Lock()
@@ -286,7 +334,7 @@ func pruneLeakers(now int) {
 // EnterName is Enter for examples, which have no *testing.T and run one at a
 // time after the tests.
 func EnterName(name string) {
-	if !Dry {
+	if !Dry || child != nil {
 		return
 	}
 	mu.Lock()
@@ -300,8 +348,8 @@ func EnterName(name string) {
 }
 
 func topName(name string) string {
-	if i := strings.IndexByte(name, '/'); i >= 0 {
-		return name[:i]
+	if before, _, ok := strings.Cut(name, "/"); ok {
+		return before
 	}
 	return name
 }
@@ -325,8 +373,8 @@ func recompute() {
 	for name, n := range running {
 		if n > 0 {
 			c = append(c, name)
-			if i := strings.IndexByte(name, '/'); i >= 0 {
-				inSub[name[:i]] = true
+			if before, _, ok := strings.Cut(name, "/"); ok {
+				inSub[before] = true
 			}
 		}
 	}
@@ -349,14 +397,17 @@ func recompute() {
 	}
 	credit = c
 	epoch.Add(1)
+	// The processes a test starts credit their records to it.
+	// Setenv fails only for a NUL, which go test escapes in test names.
+	_ = os.Setenv("GOMUTATOR_CREDIT", strings.Join(c, creditSep))
 }
 
 // Run replaces m.Run() in TestMain: it runs the tests and writes the dry run's records.
 func Run(m interface{ Run() int }) int {
 	code := m.Run()
-	if Dry {
+	if Dry && child == nil {
 		if err := flush(os.Getenv("GOMUTATOR_OUT")); err != nil {
-			os.Stderr.WriteString("gomutator: " + err.Error() + "\n")
+			_, _ = os.Stderr.WriteString("gomutator: " + err.Error() + "\n") // the exit code tells the same
 			if code == 0 {
 				code = 1
 			}
@@ -375,31 +426,31 @@ func flush(path string) error {
 	if err != nil {
 		return err
 	}
+	// w keeps its first error, which Flush returns.
 	w := bufio.NewWriter(out)
 	for i, k := range keys {
-		w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
+		_, _ = w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
 	}
 	for _, name := range order {
 		if top, ok := strings.CutSuffix(name, "/"); ok && !hadSub[top] {
 			continue
 		}
-		w.WriteString("T " + name + "\n")
+		_, _ = w.WriteString("T " + name + "\n")
 		for _, e := range recs[name] {
-			w.WriteByte(e.kind)
-			w.WriteString(" " + strconv.Itoa(int(e.file)) + " " + strconv.Itoa(int(e.local)) + " " + strconv.Itoa(int(e.n)) + "\n")
+			_ = w.WriteByte(e.kind)
+			_, _ = w.WriteString(" " + strconv.Itoa(int(e.file)) + " " + strconv.Itoa(int(e.local)) + " " + strconv.Itoa(int(e.n)) + "\n")
 		}
 	}
 	for i, f := range files {
 		for j := range f.counts {
 			if c := f.counts[j].Load(); c > 0 {
-				w.WriteString("C " + strconv.Itoa(i) + " " + strconv.Itoa(j) + " " + strconv.FormatInt(c, 10) + "\n")
+				_, _ = w.WriteString("C " + strconv.Itoa(i) + " " + strconv.Itoa(j) + " " + strconv.FormatInt(c, 10) + "\n")
 			}
 		}
 	}
-	w.WriteString("E\n")
+	_, _ = w.WriteString("E\n")
 	if err := w.Flush(); err != nil {
-		out.Close()
-		return err
+		return errors.Join(err, out.Close())
 	}
 	return out.Close()
 }

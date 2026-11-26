@@ -174,10 +174,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		b.Write(src[pos:in.at])
 		b.WriteString(in.text)
-		pos = in.at
-		if in.end > in.at {
-			pos = in.end
-		}
+		pos = max(in.end, in.at)
 	}
 	b.Write(src[pos:])
 	res.Out = []byte(b.String())

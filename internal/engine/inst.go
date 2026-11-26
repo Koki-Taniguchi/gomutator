@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
@@ -56,6 +57,9 @@ func (e *engine) instrument(ctx context.Context) error {
 				parts = append(parts, dep, e.apiHash(dep, api))
 			}
 		}
+		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
+		parts = append(parts, "probes only", strconv.FormatBool(d.probeOnly),
+			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","))
 		d.inputHash = hashStrings(parts...)
 		if old := e.snap.Packages[ip]; old != nil && old.InputHash == d.inputHash && e.overlaysExist(old) {
 			d.files = old.Files
@@ -289,15 +293,16 @@ const generatedMain = "zz_gomutator_main_test.go"
 // instrumentTests instruments the test files of every tested package and
 // computes the tests' hashes.
 func (e *engine) instrumentTests() error {
-	var extParts []string
+	// Packages of the module that cannot be instrumented (cgo) count by
+	// their files, in the binaries that link them.
+	extFiles := map[string][]string{}
 	for _, ip := range e.external {
 		d := e.pkgs[ip]
 		for _, n := range append(append([]string(nil), d.list.GoFiles...), d.list.EmbedFiles...) {
 			r := e.rel(filepath.Join(d.list.Dir, n))
-			extParts = append(extParts, r, e.next.Hashes[r].Hash)
+			extFiles[ip] = append(extFiles[ip], r, e.next.Hashes[r].Hash)
 		}
 	}
-	extHash := hashStrings(extParts...)
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.tested() {
@@ -359,7 +364,11 @@ func (e *engine) instrumentTests() error {
 			r := e.rel(filepath.Join(d.list.Dir, n))
 			support = append(support, r, e.next.Hashes[r].Hash)
 		}
-		supportHash := hashStrings(append(append(support, td...), extHash)...)
+		var ext []string
+		for _, dep := range e.testDeps[ip] {
+			ext = append(ext, extFiles[dep]...)
+		}
+		supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)
 		d.tests = nil
 		for _, r := range d.testFiles {
 			for _, tf := range r.Tests {

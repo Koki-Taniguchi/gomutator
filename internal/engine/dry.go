@@ -3,7 +3,10 @@ package engine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,6 +36,25 @@ func (e *engine) affectedTests() map[string]bool {
 			changed[k] = true
 		}
 	}
+	// A function with mutants it did not have (a removed gomutator:ignore
+	// comment) has the same hash; its tests' coverage lacks them.
+	oldKeys := map[string]bool{}
+	for _, ps := range e.snap.Packages {
+		for _, f := range ps.Files {
+			for _, m := range f.Mutants {
+				oldKeys[m.Key] = true
+			}
+		}
+	}
+	for _, ip := range e.order {
+		for _, f := range e.pkgs[ip].files {
+			for _, m := range f.Mutants {
+				if !oldKeys[m.Key] {
+					changed[m.Scope] = true
+				}
+			}
+		}
+	}
 	declChanged := map[string]bool{} // package directories, relative
 	for ip, d := range e.pkgs {
 		if !d.target {
@@ -50,8 +72,8 @@ func (e *engine) affectedTests() map[string]bool {
 		}
 	}
 	scopeDir := func(key string) string {
-		if i := strings.IndexByte(key, '#'); i >= 0 {
-			return path.Dir(key[:i])
+		if before, _, ok := strings.Cut(key, "#"); ok {
+			return path.Dir(before)
 		}
 		return ""
 	}
@@ -60,6 +82,10 @@ func (e *engine) affectedTests() map[string]bool {
 		bin := e.snap.Binaries[ip]
 		binChanged := bin == nil
 		if bin != nil {
+			// What the tests read besides the module, and the modules linked.
+			if bin.Modules != e.binModules(ip) || e.readsChanged(bin.Reads) {
+				binChanged = true
+			}
 			for _, f := range bin.Files {
 				if declChanged[path.Dir(f)] {
 					binChanged = true
@@ -102,6 +128,7 @@ type dryResult struct {
 	counts    map[string]int64
 	durations map[string]float64
 	wall      float64
+	reads     map[string]bool // what the tests read (testLogReads)
 }
 
 // dryRun collects coverage for the affected tests and carries over the
@@ -209,8 +236,15 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return nil, err
 	}
-	os.Remove(out)
-	args := []string{"-test.count=1", "-test.parallel=1", "-test.v=test2json", "-test.timeout=1h"}
+	// Records left from an earlier run would be read as this run's.
+	old, _ := filepath.Glob(out + ".child.*")
+	for _, f := range append(old, out) {
+		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	testLog := strings.TrimSuffix(out, ".txt") + ".log"
+	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.v=test2json", "-test.timeout=1h", "-test.testlogfile=" + testLog}
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
@@ -235,6 +269,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	dr.durations = r.durations
 	dr.subDurs = r.subDurs
 	dr.wall = wall
+	dr.reads = e.testLogReads(testLog, d.list.Dir)
 	return dr, nil
 }
 
@@ -243,7 +278,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dry run wrote no records (does a TestMain exit before m.Run returns?): %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only
 	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
@@ -262,25 +297,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			parts := strings.SplitN(line, " ", 3)
 			rel := parts[2]
 			dr.files = append(dr.files, rel)
-			var ks, ss []string
-			if fs := e.fileByRel[rel]; fs != nil {
-				for _, m := range fs.Mutants {
-					if m.Local >= 0 {
-						for len(ks) <= m.Local {
-							ks = append(ks, "")
-						}
-						ks[m.Local] = m.Key
-					}
-				}
-				for _, s := range fs.Scopes {
-					if s.Probe >= 0 {
-						for len(ss) <= s.Probe {
-							ss = append(ss, "")
-						}
-						ss[s.Probe] = s.Key
-					}
-				}
-			}
+			ks, ss := e.localKeys(rel)
 			keys = append(keys, ks)
 			scopes = append(scopes, ss)
 		case 'T':
@@ -337,7 +354,105 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	if !ended {
 		return nil, fmt.Errorf("dry run records are incomplete")
 	}
+	children, err := filepath.Glob(path + ".child.*")
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range children {
+		if err := e.mergeChild(c, dr); err != nil {
+			return nil, err
+		}
+	}
 	return dr, nil
+}
+
+// localKeys maps an instrumented file's local indices to mutant keys and its
+// probes to scope keys.
+func (e *engine) localKeys(rel string) (keys, scopes []string) {
+	fs := e.fileByRel[rel]
+	if fs == nil {
+		return nil, nil
+	}
+	for _, m := range fs.Mutants {
+		if m.Local >= 0 {
+			for len(keys) <= m.Local {
+				keys = append(keys, "")
+			}
+			keys[m.Local] = m.Key
+		}
+	}
+	for _, s := range fs.Scopes {
+		if s.Probe >= 0 {
+			for len(scopes) <= s.Probe {
+				scopes = append(scopes, "")
+			}
+			scopes[s.Probe] = s.Key
+		}
+	}
+	return keys, scopes
+}
+
+// mergeChild adds the records of a process the tests started (see rt.go) to
+// the tests that were running when it started.
+func (e *engine) mergeChild(path string, dr *dryResult) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }() // read only
+	var cur []*dryTest
+	var keys [][]string   // the child's file index -> local -> mutant key
+	var scopes [][]string // the child's file index -> probe -> scope key
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		kind, rest, _ := strings.Cut(line, " ")
+		switch kind {
+		case "T":
+			dt := dr.tests[rest]
+			if dt == nil {
+				dt = &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+				dr.tests[rest] = dt
+				dr.order = append(dr.order, rest)
+			}
+			cur = append(cur, dt)
+		case "F":
+			_, rel, _ := strings.Cut(rest, " ")
+			ks, ss := e.localKeys(rel)
+			keys, scopes = append(keys, ks), append(scopes, ss)
+		case "H", "I", "S":
+			p := strings.Fields(rest)
+			if len(p) != 3 {
+				continue
+			}
+			fi, _ := strconv.Atoi(p[0])
+			l, _ := strconv.Atoi(p[1])
+			n, _ := strconv.Atoi(p[2])
+			if fi < 0 || fi >= len(keys) {
+				continue
+			}
+			for _, dt := range cur {
+				switch kind {
+				case "H":
+					for i := l; i < l+n && i < len(keys[fi]); i++ {
+						if k := keys[fi][i]; k != "" {
+							dt.reached[k] = true
+						}
+					}
+				case "I":
+					if l < len(keys[fi]) && keys[fi][l] != "" {
+						dt.infected[keys[fi][l]] = true
+					}
+				case "S":
+					if l < len(scopes[fi]) && scopes[fi][l] != "" {
+						dt.scopes[scopes[fi][l]] = true
+					}
+				}
+			}
+		}
+	}
+	return sc.Err()
 }
 
 func keysOf(m map[string]bool) []string {
@@ -373,7 +488,17 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	if startup < 0 {
 		startup = 0
 	}
-	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup}
+	reads := map[string]string{}
+	if old := e.snap.Binaries[ip]; old != nil && len(names) < len(d.tests) {
+		// The tests that did not run read what they read before: unchanged,
+		// or they would have run (affectedTests).
+		maps.Copy(reads, old.Reads)
+	}
+	for k := range dr.reads {
+		reads[k] = e.readHash(k)
+	}
+	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
+		Reads: reads, Modules: e.binModules(ip)}
 	for k, c := range dr.counts {
 		if c > e.hits[k] {
 			e.hits[k] = c

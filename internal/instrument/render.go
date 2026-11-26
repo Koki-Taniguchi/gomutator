@@ -143,6 +143,7 @@ func (r *renderer) render(s *site, i int) {
 	switch s.kind {
 	case skBinary, skUnary, skCond, skCall:
 		r.w("func() %s { "+r.p+"k := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
+		guarded := r.panicGuard(s)
 		for j, v := range s.vars {
 			if v.early != "" {
 				r.w("if "+r.p+"k == %d { return %s }; ", j+1, v.early)
@@ -175,13 +176,14 @@ func (r *renderer) render(s *site, i int) {
 			}
 			r.w("if %s(%s) != "+r.p+"o { %s.I(%d) }; ", guard, r.variantExpr(s, v, refs), r.file, s.first+j)
 		}
-		r.w("return %so }; ", r.p)
+		r.dryReturn(guarded)
 		r.lateSwitch(s, refs)
 		r.w("return %s", orig)
 		r.pad(s, begin)
 		r.w(" }()")
 	case skLogical:
 		r.w("func() %s { "+r.p+"k := %s.V(%d, %d); ", s.typ, r.file, s.first, n)
+		guarded := r.panicGuard(s)
 		for j, v := range s.vars {
 			if v.early != "" {
 				r.w("if "+r.p+"k == %d { return %s }; ", j+1, v.early)
@@ -210,13 +212,27 @@ func (r *renderer) render(s *site, i int) {
 			r.w("} else { %s}; ", infect)
 		}
 		r.earlyProbes(s)
-		r.w("return %so }; ", r.p)
+		r.dryReturn(guarded)
 		r.lateSwitch(s, refs)
 		r.w("return %s %s %s", refs[0], s.op, refs[1])
 		r.pad(s, begin)
 		r.w(" }()")
 	case skLiteral:
-		r.w("func() %s { if %s.V(%d, 1) == 1 { return %s }; return %s }()", s.typ, r.file, s.first, s.vars[0].text, r.src[s.start:s.end])
+		r.w("func() %s { switch %s.V(%d, %d) { ", s.typ, r.file, s.first, n)
+		for j, v := range s.vars {
+			r.w("case %d: return %s; ", j+1, v.text)
+		}
+		r.w("}; return %s }()", r.src[s.start:s.end])
+	case skBranch:
+		r.w("if %s.V(%d, 1) == 1 { %s }; %s", r.file, s.first, s.op, s.orig)
+	case skReturn:
+		r.w("if %s.V(%d, 1) == 1 { return ", r.file, s.first)
+		for _, op := range s.ops {
+			r.emit(op.a, op.b, i+1)
+			r.w(", ")
+		}
+		r.w("nil }; ")
+		r.emit(s.start, s.end, i+1)
 	case skRemove:
 		r.w("if %s.V(%d, 1) == 0 { ", r.file, s.first)
 		r.emit(s.start, s.end, i+1)
@@ -241,6 +257,9 @@ func (r *renderer) render(s *site, i int) {
 		r.w("%s }", s.orig)
 	case skEntry:
 		r.w("%s.S(%d); ", r.file, s.probe)
+		if s.twinCall != "" {
+			r.w("if %s.Off(%d, %d) { %s }; ", r.file, s.lo, s.hi, s.twinCall)
+		}
 		if n == 0 {
 			return
 		}
@@ -254,6 +273,36 @@ func (r *renderer) render(s *site, i int) {
 		}
 		r.w("}; ")
 	}
+}
+
+// panicGuard makes the dry run count the site's weak variants as infected
+// when it leaves the site by a panic: the original failed (an integer
+// division by zero, a nil dereference in an operand) and a variant need not,
+// or does not evaluate what failed. The dry run runs no mutant (k is 0);
+// dryReturn sets k to -1 on the way out. Only sites that can panic get it:
+// a closure with a defer is not inlined.
+func (r *renderer) panicGuard(s *site) bool {
+	if !s.mayPanic {
+		return false
+	}
+	var marks strings.Builder
+	for j, v := range s.vars {
+		if v.weak {
+			fmt.Fprintf(&marks, "%s.I(%d); ", r.file, s.first+j)
+		}
+	}
+	if marks.Len() == 0 {
+		return false
+	}
+	r.w("if %s.Dry { defer func() { if %sk == 0 { %s} }() }; ", r.rt, r.p, marks.String())
+	return true
+}
+
+func (r *renderer) dryReturn(guarded bool) {
+	if guarded {
+		r.w("%sk = -1; ", r.p)
+	}
+	r.w("return %so }; ", r.p)
 }
 
 func (r *renderer) lateSwitch(s *site, refs []string) {

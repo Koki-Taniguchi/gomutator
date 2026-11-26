@@ -8,12 +8,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,8 +28,18 @@ import (
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
-// Version is the tool version; it is part of the cache key.
-const Version = "0.1.0"
+// Version is the tool version.
+const Version = "0.1.1"
+
+// What a newer gomutator keeps of a snapshot. Bump verdictRev when what a
+// mutant does in a run changes: every cached verdict goes. Bump coverageRev
+// when the instrumentation or the dry run's records change: instrumentation
+// and coverage are made again, and the verdicts of mutant runs are kept, to be
+// reused only where the new coverage and fingerprints still support them.
+const (
+	verdictRev  = "0.1.0" // the version in the cache key until 0.1.0
+	coverageRev = 1
+)
 
 // Config is the configuration of a run.
 type Config struct {
@@ -66,6 +79,7 @@ const (
 	Timeout      = "Timeout"
 	CompileError = "CompileError"
 	Pending      = "Pending"
+	Ignored      = "Ignored" // accepted as equivalent (AcceptedFile)
 )
 
 // ReasonNotInfected marks survivors no test reached with a value they change.
@@ -107,7 +121,8 @@ type Timing struct {
 type pkgData struct {
 	list      *listPkg
 	target    bool
-	probeOnly bool
+	probeOnly bool // instrumented with entry probes only, not mutated
+	shared    bool // a --serial-on package
 	files     []*FileState
 	testFiles []*instrument.TestFileResult
 	tests     []*TestState
@@ -132,12 +147,17 @@ type engine struct {
 	order     []string            // sorted import paths of pkgs
 	external  []string            // main-module packages that are neither targets nor tested
 	disabled  map[string]bool     // mutant keys that failed to compile
+	accepted  map[string]string   // mutant key -> why it is accepted as equivalent
 	overlay   map[string]string
 	result    *Result
 	log       io.Writer
 	scopeHash map[string]string // scope key -> hash
 	scopes    map[string]instrument.Scope
 	testWords map[string]map[string]bool // import path -> identifiers in its test files
+	modOf     map[string]string          // import path of a non-main package -> its module (moduleOf)
+	testDeps  map[string][]string        // import path -> the packages linked into its test binary
+	goroot    string
+	modCache  string
 	fileByRel map[string]*FileState
 	affected  map[string]bool   // test ids whose coverage was re-collected
 	bins      map[string]string // import path -> test binary
@@ -150,7 +170,10 @@ type engine struct {
 	sharedDirs                    map[string]bool            // package dirs of SerialOn packages
 	hashesChanged                 bool
 	baselines                     map[string]*baselineRun // package and filter -> run without a mutant
+	twinChecks                    map[string]*twinCheck   // package and test -> did the copies fail it
+	noTwin                        map[string]bool         // binaries that run without the copies
 	narrowed                      atomic.Int64            // runs narrowed down to subtests
+	unconfirmed                   atomic.Int64            // failing runs that passed when run again
 	slowdowns                     []float64               // sorted slowdowns of passing runs against the dry run
 	killed                        []bool                  // by worker: its last process was killed on timeout
 	procErr                       error                   // a test binary that did not start; stops the run
@@ -168,7 +191,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	e := &engine{cfg: cfg, log: cfg.Log, env: os.Environ(), overlay: map[string]string{}, disabled: map[string]bool{},
+	// The runtime's variables are set for each run; inherited ones (gomutator
+	// run by a test under gomutator) would reach every test binary.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") })
+	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
 		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{}}
 	res, err := e.run(ctx)
 	if res != nil {
@@ -178,7 +204,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 }
 
 func (e *engine) logf(format string, args ...any) {
-	fmt.Fprintf(e.log, "gomutator: "+format+"\n", args...)
+	_, _ = fmt.Fprintf(e.log, "gomutator: "+format+"\n", args...) // progress only
 }
 
 func (e *engine) run(ctx context.Context) (*Result, error) {
@@ -232,6 +258,7 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	if err := e.dryRun(ctx, affected); err != nil {
 		return nil, err
 	}
+	e.carryOver()
 	if err := e.execute(ctx, changes); err != nil {
 		if ctx.Err() != nil {
 			// Keep the verdicts reached so far; the next run does the rest.
@@ -268,7 +295,7 @@ func (e *engine) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		f := strings.Fields(line)
 		if len(f) >= 2 && f[0] == "module" {
 			e.modPath = strings.Trim(f[1], `"`)
@@ -281,12 +308,20 @@ func (e *engine) discover(ctx context.Context) error {
 		return fmt.Errorf("no module path in %s", gomod)
 	}
 	e.rtImport = e.modPath + "/" + rtsrc.PackageName
+	if e.accepted, err = readAccepted(filepath.Join(e.root, AcceptedFile)); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(e.root, rtsrc.PackageName)); err == nil {
 		return fmt.Errorf("%s already exists in the module; gomutator needs that directory name for its runtime", rtsrc.PackageName)
 	}
 	if e.goVersion, err = e.goOutput(ctx, "env", "GOVERSION"); err != nil {
 		return err
 	}
+	dirs, err := e.goOutput(ctx, "env", "GOROOT", "GOMODCACHE")
+	if err != nil {
+		return err
+	}
+	e.goroot, e.modCache, _ = strings.Cut(dirs, "\n")
 	e.cache = e.cfg.CacheDir
 	if e.cache == "" {
 		e.cache = filepath.Join(e.root, ".gomutator")
@@ -303,8 +338,26 @@ func (e *engine) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.pkgs = map[string]*pkgData{}
+	// A Go file that is embedded must keep its content: the overlay would
+	// change what is embedded too. Its package is left as it is, like a cgo
+	// package.
+	embedded := map[string]bool{}
 	for _, p := range list {
+		for _, names := range [][]string{p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles} {
+			for _, n := range names {
+				embedded[filepath.Join(p.Dir, n)] = true
+			}
+		}
+	}
+	e.pkgs = map[string]*pkgData{}
+	e.modOf, e.testDeps = map[string]string{}, map[string][]string{}
+	for _, p := range list {
+		if m := moduleOf(p); m != "" && p.ForTest == "" {
+			e.modOf[p.ImportPath] = m
+		}
+		if base, ok := strings.CutSuffix(p.ImportPath, ".test"); ok && p.Module != nil && p.Module.Main {
+			e.testDeps[base] = p.Deps
+		}
 		if !p.main() {
 			continue
 		}
@@ -312,13 +365,15 @@ func (e *engine) discover(ctx context.Context) error {
 			continue
 		}
 		d := &pkgData{list: p}
-		ok := p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0
-		if !p.DepOnly && ok {
-			d.target = true
-		}
+		ok := p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0 &&
+			!slices.ContainsFunc(p.GoFiles, func(n string) bool { return embedded[filepath.Join(p.Dir, n)] })
+		// A package of the module that is only a dependency of the packages
+		// given is probed, not mutated: the fingerprints of the tests that
+		// run it hash its functions, whichever packages a run was given.
+		d.target, d.probeOnly = ok, ok && p.DepOnly
 		for _, pat := range e.cfg.SerialOn {
-			if ok && !d.target && matchPkg(pat, p.ImportPath, e.modPath) {
-				d.target, d.probeOnly = true, true
+			if ok && matchPkg(pat, p.ImportPath, e.modPath) {
+				d.probeOnly, d.shared = true, true
 			}
 		}
 		e.pkgs[p.ImportPath] = d
@@ -333,17 +388,21 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	h := sha256.New()
-	for _, s := range []string{Version, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.SerialOn, ","),
-		strings.Join(e.cfg.AridCallees, ","), strings.Join(e.cfg.ExcludeMutators, ","), strings.Join(e.cfg.Patterns, ",")} {
+	// The packages given and the instrumentation options are not here: they
+	// change which mutants there are, not what a mutant does in a test.
+	for _, s := range []string{verdictRev, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
-	for _, f := range []string{"go.mod", "go.sum", "go.work", "go.work.sum"} {
-		if b, err := os.ReadFile(filepath.Join(e.root, f)); err == nil {
-			h.Write(b)
-		}
-		h.Write([]byte{0})
+	// Requirements count by binary (inputs.go), the rest of go.mod for all.
+	if b, err := os.ReadFile(filepath.Join(e.root, "go.mod")); err == nil {
+		h.Write([]byte(goModHeader(b)))
 	}
+	h.Write([]byte{0})
+	if b, err := os.ReadFile(filepath.Join(e.root, "go.work")); err == nil {
+		h.Write(b)
+	}
+	h.Write([]byte{0})
 	e.envHash = hex.EncodeToString(h.Sum(nil)[:8])
 
 	e.snap = newSnapshot()
@@ -351,11 +410,33 @@ func (e *engine) discover(ctx context.Context) error {
 		e.snap = loadSnapshot(filepath.Join(e.cache, "snapshot.json"))
 		if e.snap.Env != e.envHash {
 			e.snap = newSnapshot()
+		} else if e.snap.CoverageRev != coverageRev {
+			e.snap = e.snap.runVerdicts()
 		}
 	}
 	e.next = newSnapshot()
 	e.next.Env = e.envHash
 	return nil
+}
+
+// AcceptedFile, at the module root, lists the mutants accepted as
+// equivalent: a JSON object from mutant key to the reason. They are not run,
+// and count neither for the score nor for the gate.
+const AcceptedFile = "gomutator.accepted.json"
+
+func readAccepted(path string) (map[string]string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var acc map[string]string
+	if err := json.Unmarshal(b, &acc); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	return acc, nil
 }
 
 func (d *pkgData) tested() bool {
@@ -391,7 +472,14 @@ func (e *engine) hashInputs() (string, error) {
 				}
 			}
 		}
+		lines = append(lines, "modules "+ip+" "+e.modulesHash(p.Deps))
 		if d.tested() {
+			lines = append(lines, "binary modules "+ip+" "+e.binModules(ip))
+			if b := e.snap.Binaries[ip]; b != nil {
+				for k := range b.Reads {
+					lines = append(lines, "read "+ip+" "+k+" "+e.readHash(k))
+				}
+			}
 			td := filepath.Join(p.Dir, "testdata")
 			_ = filepath.WalkDir(td, func(path string, de os.DirEntry, err error) error {
 				if err != nil || de.IsDir() {

@@ -6,9 +6,11 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type siteKind int
@@ -24,6 +26,8 @@ const (
 	skAssignOp
 	skIncDec
 	skEntry
+	skBranch // break <-> continue
+	skReturn // return ..., nil
 )
 
 const (
@@ -49,6 +53,14 @@ type site struct {
 	ellipsis   bool
 	probe      int // entry: scope probe index
 	dropped    bool
+	// entry: the function, and the call of its uninstrumented copy taken
+	// when no mutant in lo..hi-1 is active ("" for none); see fastPaths.
+	fn       *ast.FuncDecl
+	lo, hi   int
+	twinCall string
+	// mayPanic: the original can panic where a weak variant does not (an
+	// integer division, or an operand a variant skips); see panicGuard.
+	mayPanic bool
 }
 
 type operand struct {
@@ -93,8 +105,8 @@ type collector struct {
 	aliasOrder []string
 	needs      []string
 
-	ignored   map[int]bool
-	ignoredFn []ast.Node
+	ignored   map[int][]string // line -> the mutators it ignores (none: all)
+	ignoredFn []ignoredFunc
 	noSite    map[ast.Node]bool
 
 	scopeName string
@@ -107,6 +119,8 @@ type collector struct {
 
 	feedsLog map[ast.Stmt]bool // statements of the current function that only feed logging
 	skip     map[ast.Node]bool // expressions not to mutate
+	terminal map[ast.Stmt]bool // statements that must stay terminating (terminalStmts)
+	fnSig    *types.Signature  // the function being walked, nil in a variable's initializer
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
@@ -118,7 +132,7 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		gen:     opts.ProbesOnly || ast.IsGenerated(f.AST),
 		imports: map[string]string{},
 		aliases: map[string]string{},
-		ignored: map[int]bool{},
+		ignored: map[int][]string{},
 		noSite:  map[ast.Node]bool{},
 		skip:    map[ast.Node]bool{},
 		names:   map[string]int{},
@@ -170,18 +184,56 @@ func (c *collector) fileOff(p token.Pos) int { return c.tf.Offset(p) }
 
 func (c *collector) line(p token.Pos) int { return c.tf.Line(p) }
 
+// Mutators are the names of the mutators.
+var Mutators = []string{
+	"ArithmeticOperator", "BitwiseOperator", "EqualityOperator", "LogicalOperator", "ConditionalExpression",
+	"UnaryOperator", "BooleanLiteral", "StringLiteral", "MethodExpression", "AssignmentOperator",
+	"UpdateOperator", "CallStatement", "FnValue", "AssignmentStatement", "BlockStatement", "LoopControl",
+	"ErrorReturn", "NumberLiteral",
+}
+
+type ignoredFunc struct {
+	fd       *ast.FuncDecl
+	mutators []string // none: all
+}
+
+// ignoreDirective parses a "gomutator:ignore" comment. Mutator names after
+// it limit it to those mutators; other words (a reason) are left alone.
+func ignoreDirective(text string) ([]string, bool) {
+	_, rest, ok := strings.Cut(text, "gomutator:ignore")
+	if !ok {
+		return nil, false
+	}
+	var ms []string
+	for _, w := range strings.FieldsFunc(rest, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if slices.Contains(Mutators, w) {
+			ms = append(ms, w)
+		}
+	}
+	return ms, true
+}
+
 // readIgnores reads "gomutator:ignore" comments: a trailing comment ignores
 // its line, a comment on its own line ignores the next one, and a function's
 // doc comment ignores the function.
 func (c *collector) readIgnores() {
 	for _, d := range c.file.AST.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Doc != nil && strings.Contains(fd.Doc.Text(), "gomutator:ignore") {
-			c.ignoredFn = append(c.ignoredFn, fd)
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Doc == nil {
+			continue
+		}
+		// Not Doc.Text(): it drops "//gomutator:ignore" as a directive.
+		for _, cm := range fd.Doc.List {
+			if ms, ok := ignoreDirective(cm.Text); ok {
+				c.ignoredFn = append(c.ignoredFn, ignoredFunc{fd, ms})
+				break
+			}
 		}
 	}
 	for _, g := range c.file.AST.Comments {
 		for _, cm := range g.List {
-			if !strings.Contains(cm.Text, "gomutator:ignore") {
+			ms, ok := ignoreDirective(cm.Text)
+			if !ok {
 				continue
 			}
 			off := c.fileOff(cm.Pos())
@@ -191,20 +243,27 @@ func (c *collector) readIgnores() {
 			}
 			l := c.line(cm.Pos())
 			if strings.TrimSpace(string(c.file.Src[ls:off])) != "" {
-				c.ignored[l] = true
+				c.ignored[l] = ms
 			} else {
-				c.ignored[l+1] = true
+				c.ignored[l+1] = ms
 			}
 		}
 	}
 }
 
+// isIgnored reports whether n is ignored for every mutator.
 func (c *collector) isIgnored(n ast.Node) bool {
-	if c.ignored[c.line(n.Pos())] {
+	return c.ignores(n, "")
+}
+
+// ignores reports whether n is ignored for mutator m ("": for every one).
+func (c *collector) ignores(n ast.Node, m string) bool {
+	covers := func(ms []string) bool { return len(ms) == 0 || m != "" && slices.Contains(ms, m) }
+	if ms, ok := c.ignored[c.line(n.Pos())]; ok && covers(ms) {
 		return true
 	}
-	for _, fn := range c.ignoredFn {
-		if fn.Pos() <= n.Pos() && n.End() <= fn.End() {
+	for _, f := range c.ignoredFn {
+		if f.fd.Pos() <= n.Pos() && n.End() <= f.fd.End() && covers(f.mutators) {
 			return true
 		}
 	}
@@ -222,10 +281,15 @@ func (c *collector) collect() {
 			if fn, ok := c.info.Defs[d.Name].(*types.Func); ok && c.arid.match(fn) {
 				c.scopeOff = true // a logging function (--arid-callee) is not mutated either
 			}
-			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos()}
+			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos(), fn: d}
 			entry.end = entry.start
 			if !c.gen && !c.scopeOff {
 				c.feedsLog = c.logOnly(d.Body)
+				c.terminal = terminalStmts(d)
+				c.fnSig = nil
+				if fn, ok := c.info.Defs[d.Name].(*types.Func); ok {
+					c.fnSig = fn.Signature()
+				}
 				c.walk(d.Body)
 				c.fnValue(d, entry)
 				c.feedsLog = nil
@@ -242,6 +306,7 @@ func (c *collector) collect() {
 				}
 				c.enterScope(c.uniqueName("var:"+vs.Names[0].Name), vs, false)
 				if !c.gen && !c.scopeOff {
+					c.terminal, c.fnSig = terminalStmts(vs), nil
 					for _, v := range vs.Values {
 						c.walk(v)
 					}
@@ -396,6 +461,24 @@ func (c *collector) stmt(s ast.Stmt) {
 	switch s := s.(type) {
 	case *ast.IfStmt:
 		c.conds[ast.Unparen(s.Cond)] = condIf
+		// The if's own body: its condition set to false does the same.
+		if b, ok := s.Else.(*ast.BlockStmt); ok {
+			c.blockRemoval(b.List, b, s, "{}")
+		}
+	case *ast.RangeStmt:
+		c.blockRemoval(s.Body.List, s.Body, s, "{}")
+	case *ast.CaseClause:
+		if owner, ok := c.parent(1).(ast.Stmt); ok {
+			c.blockRemoval(s.Body, s, owner, c.clauseHeader(s.Colon, s))
+		}
+	case *ast.CommClause:
+		if owner, ok := c.parent(1).(ast.Stmt); ok {
+			c.blockRemoval(s.Body, s, owner, c.clauseHeader(s.Colon, s))
+		}
+	case *ast.BranchStmt:
+		c.loopControl(s)
+	case *ast.ReturnStmt:
+		c.errorReturn(s)
 	case *ast.ForStmt:
 		if s.Cond != nil {
 			c.conds[ast.Unparen(s.Cond)] = condFor
@@ -414,6 +497,10 @@ func (c *collector) stmt(s ast.Stmt) {
 		st := c.newSite(skRemove, s)
 		c.addVariants(st, s, variant{mutator: "CallStatement", display: "(removed)"})
 	case *ast.AssignStmt:
+		if s.Tok == token.ASSIGN {
+			c.assignmentRemoval(s)
+			return
+		}
 		if len(s.Lhs) != 1 || len(s.Rhs) != 1 || !c.inList() {
 			return
 		}
@@ -469,12 +556,12 @@ func (c *collector) operand(e ast.Expr) *operand {
 // addVariants turns variants into mutants and registers the site.
 func (c *collector) addVariants(s *site, n ast.Node, vs ...variant) {
 	defer func() { c.needs = nil }()
-	if len(vs) == 0 || c.isIgnored(n) {
+	if len(vs) == 0 {
 		return
 	}
 	var kept []variant
 	for _, v := range vs {
-		if !c.opts.ExcludeMutators[v.mutator] {
+		if !c.opts.ExcludeMutators[v.mutator] && !c.ignores(n, v.mutator) {
 			kept = append(kept, v)
 		}
 	}
@@ -543,6 +630,14 @@ func underBasic(t types.Type) *types.Basic {
 	return b
 }
 
+// observable reports whether == on values of type t tells apart whatever a
+// test can: the dry run decides infection with !=. Floats are not (-0.0 ==
+// 0.0, while 1/x and fmt tell them apart), nor are types without ==.
+func observable(t types.Type) bool {
+	b := underBasic(t)
+	return b != nil && b.Info()&(types.IsInteger|types.IsString|types.IsBoolean) != 0
+}
+
 func isNumeric(t types.Type) bool {
 	b := underBasic(t)
 	return b != nil && b.Info()&types.IsNumeric != 0
@@ -592,6 +687,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			s = c.newSite(skLogical, x)
 			s.op = x.Op
 			s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
+			s.mayPanic = !c.panicFree(x.Y)
 			// Swapping the operator changes whether the right operand is
 			// evaluated: equal values decide nothing if it has side effects.
 			vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: c.sideEffectFree(x.Y)})
@@ -621,6 +717,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		s.op = x.Op
 		s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
 		intDiv := isInteger(c.info.TypeOf(x))
+		s.mayPanic = intDiv && (x.Op == token.QUO || x.Op == token.REM)
 		for _, to := range tos {
 			if to == token.QUO && isZero(c.info.Types[x.Y]) {
 				continue
@@ -649,6 +746,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			s = c.newSite(skCond, e)
 			s.ops = []*operand{c.operand(e)}
 		}
+		s.mayPanic = s.mayPanic || !c.panicFree(e)
 		// A constant condition skips evaluating the expression: equal values
 		// decide nothing if it has side effects.
 		weak := c.sideEffectFree(e)
@@ -659,6 +757,11 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 	}
 	if s == nil || len(vs) == 0 {
 		return
+	}
+	if !observable(tv.Type) {
+		for i := range vs {
+			vs[i].weak = false
+		}
 	}
 	typ, ok := c.typeExpr(tv.Type, e.Pos())
 	if !ok {
@@ -703,6 +806,44 @@ func (c *collector) sideEffectFree(e ast.Expr) bool {
 	return free
 }
 
+// panicFree reports whether evaluating e cannot panic: no index, dereference,
+// type assertion, call, integer division, shift or comparison of values that
+// are not basic. It errs on the side of false.
+func (c *collector) panicFree(e ast.Expr) bool {
+	if tv, ok := c.info.Types[e]; ok && (tv.Value != nil || tv.IsNil()) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.ParenExpr:
+		return c.panicFree(e.X)
+	case *ast.UnaryExpr:
+		return e.Op != token.ARROW && c.panicFree(e.X)
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.QUO, token.REM:
+			if !isNumeric(c.info.TypeOf(e)) || isInteger(c.info.TypeOf(e)) {
+				return false
+			}
+		case token.SHL, token.SHR:
+			return false
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			if underBasic(c.info.TypeOf(e.X)) == nil || underBasic(c.info.TypeOf(e.Y)) == nil {
+				return false
+			}
+		}
+		return c.panicFree(e.X) && c.panicFree(e.Y)
+	case *ast.SelectorExpr:
+		if sel := c.info.Selections[e]; sel != nil {
+			return sel.Kind() == types.FieldVal && !sel.Indirect() && c.panicFree(e.X)
+		}
+		_, ok := c.info.Uses[e.Sel].(*types.Var)
+		return ok
+	}
+	return false
+}
+
 // multiline reports whether n spans more than one line.
 func (c *collector) multiline(n ast.Node) bool {
 	return c.line(n.Pos()) != c.line(n.End())
@@ -741,6 +882,7 @@ var (
 
 func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	var vs []variant
+	mayPanic := false
 	args := func() string {
 		var parts []string
 		for _, a := range x.Args {
@@ -787,6 +929,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			weak := full != "strings.TrimFunc"
 			for _, a := range x.Args[1:] {
 				weak = weak && c.sideEffectFree(a)
+				mayPanic = mayPanic || !c.panicFree(a)
 			}
 			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), drop: true, weak: weak})
 		}
@@ -797,6 +940,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		return nil, nil
 	}
 	s := c.newSite(skCall, x)
+	s.mayPanic = mayPanic
 	s.fun = c.text(x.Fun)
 	s.ellipsis = x.Ellipsis.IsValid()
 	for _, a := range x.Args {
@@ -809,19 +953,20 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 // non-constant context.
 func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	c.needs = nil
-	var v variant
+	var vs []variant
 	switch x := e.(type) {
 	case *ast.BasicLit:
-		if x.Kind != token.STRING {
+		switch {
+		case x.Kind == token.INT:
+			if vs = c.numberVariants(e, tv); len(vs) == 0 {
+				return
+			}
+		case x.Kind != token.STRING || c.messageArg():
 			return
-		}
-		if constant.StringVal(tv.Value) == "" {
-			v = variant{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}
-		} else {
-			v = variant{mutator: "StringLiteral", display: `""`, text: `""`}
-		}
-		if c.messageArg() {
-			return
+		case constant.StringVal(tv.Value) == "":
+			vs = []variant{{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}}
+		default:
+			vs = []variant{{mutator: "StringLiteral", display: `""`, text: `""`}}
 		}
 	case *ast.Ident:
 		obj, ok := c.info.Uses[x].(*types.Const)
@@ -832,8 +977,11 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 		if x.Name == "true" {
 			to = "false"
 		}
-		v = variant{mutator: "BooleanLiteral", display: to, text: to}
+		vs = []variant{{mutator: "BooleanLiteral", display: to, text: to}}
 	default:
+		return
+	}
+	if vs = c.notOtherCase(e, vs); len(vs) == 0 {
 		return
 	}
 	for i := 0; ; i++ {
@@ -855,7 +1003,7 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	}
 	s := c.newSite(skLiteral, e)
 	s.typ = typ
-	c.addVariants(s, e, v)
+	c.addVariants(s, e, vs...)
 }
 
 // messageArg reports whether the literal being visited is an argument of
@@ -1085,8 +1233,9 @@ func (c *collector) finalize() {
 	sort.SliceStable(order, func(i, j int) bool { return order[i].depth > order[j].depth })
 	for _, s := range order {
 		for k, op := range s.ops {
-			// Left sides of assignments are written out as they are.
-			if s.kind == skIncDec || (s.kind == skAssignOp && k == 0) {
+			// Left sides of assignments and returned values are written
+			// out as they are.
+			if s.kind == skIncDec || s.kind == skReturn || (s.kind == skAssignOp && k == 0) {
 				continue
 			}
 			// An inlined operand is written several times: it must have no

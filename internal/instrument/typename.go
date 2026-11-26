@@ -43,8 +43,8 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 			return false
 		}
 		if args := t.TypeArgs(); args != nil {
-			for i := 0; i < args.Len(); i++ {
-				if !c.nameable(args.At(i), pos, seen) {
+			for t := range args.Types() {
+				if !c.nameable(t, pos, seen) {
 					return false
 				}
 			}
@@ -55,8 +55,8 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 			return false
 		}
 		if args := t.TypeArgs(); args != nil {
-			for i := 0; i < args.Len(); i++ {
-				if !c.nameable(args.At(i), pos, seen) {
+			for t := range args.Types() {
+				if !c.nameable(t, pos, seen) {
 					return false
 				}
 			}
@@ -77,16 +77,15 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 		return c.nameable(t.Key(), pos, seen) && c.nameable(t.Elem(), pos, seen)
 	case *types.Signature:
 		for _, tup := range []*types.Tuple{t.Params(), t.Results()} {
-			for i := 0; i < tup.Len(); i++ {
-				if !c.nameable(tup.At(i).Type(), pos, seen) {
+			for v := range tup.Variables() {
+				if !c.nameable(v.Type(), pos, seen) {
 					return false
 				}
 			}
 		}
 		return true
 	case *types.Struct:
-		for i := 0; i < t.NumFields(); i++ {
-			f := t.Field(i)
+		for f := range t.Fields() {
 			if !f.Exported() && f.Pkg() != c.pkg.Types {
 				return false
 			}
@@ -96,8 +95,7 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 		}
 		return true
 	case *types.Interface:
-		for i := 0; i < t.NumExplicitMethods(); i++ {
-			m := t.ExplicitMethod(i)
+		for m := range t.ExplicitMethods() {
 			if !m.Exported() && m.Pkg() != c.pkg.Types {
 				return false
 			}
@@ -105,8 +103,8 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 				return false
 			}
 		}
-		for i := 0; i < t.NumEmbeddeds(); i++ {
-			if !c.nameable(t.EmbeddedType(i), pos, seen) {
+		for etyp := range t.EmbeddedTypes() {
+			if !c.nameable(etyp, pos, seen) {
 				return false
 			}
 		}

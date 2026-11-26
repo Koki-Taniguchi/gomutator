@@ -49,7 +49,7 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 	cmd = exec.CommandContext(ctx, "git", "ls-files", "--others", "--exclude-standard")
 	cmd.Dir = dir
 	if out, err := cmd.Output(); err == nil {
-		for _, l := range strings.Split(string(out), "\n") {
+		for l := range strings.SplitSeq(string(out), "\n") {
 			if l = strings.TrimSpace(l); l != "" {
 				c.Whole[l] = true
 			}

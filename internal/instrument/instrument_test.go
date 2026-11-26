@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"sort"
 	"strings"
 	"testing"
 
@@ -79,7 +80,11 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{f2}, nil); err != nil {
 		t.Fatalf("instrumented output does not type-check: %v\n%s", err, res.Out)
 	}
-	if got, want := strings.Count(string(res.Out), "\n"), strings.Count(src, "\n")+1; got != want {
+	// The uninstrumented copies of the functions follow the registration line.
+	out := string(res.Out)
+	reg := strings.Index(out, ".Register(\"")
+	end := reg + strings.IndexByte(out[reg:], '\n') + 1
+	if got, want := strings.Count(out[:end], "\n"), strings.Count(src, "\n")+1; got != want {
 		t.Errorf("line count = %d, want %d (lines must be kept)", got, want)
 	}
 	return res
@@ -461,9 +466,9 @@ func Marker() {}
 `
 	res := instrumentSrc(t, src, nil)
 	out := string(res.Out)
-	for _, bad := range []string{"defer func()", "go func()"} {
-		if strings.Contains(out, bad) {
-			t.Errorf("deferred or go call wrapped: %q in\n%s", bad, out)
+	for _, kept := range []string{"defer strings.ToUpper(next())", "go strings.ToLower(next())"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("deferred or go call wrapped: no %q in\n%s", kept, out)
 		}
 	}
 	// The dropped call returns s before next() is evaluated.
@@ -546,5 +551,332 @@ func Size() int { return size }
 	}
 	if f := scopes["Get"]; f.Local || f.Readers != nil {
 		t.Errorf("function scope: %+v", f)
+	}
+}
+
+// TestWeakOnlyWhereEqualityObserves: the dry run decides infection with !=,
+// so a site is weak only for types whose == tells apart what a test can:
+// not []byte (no ==), not floats (-0.0 == 0.0).
+func TestWeakOnlyWhereEqualityObserves(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "bytes"
+
+func Clean(b []byte) []byte { return bytes.TrimSpace(b) }
+
+func Neg(x float64) float64 { return -x }
+
+func Less(x, y float64) bool { return x < y }
+
+func Inc(n int) int { return n + 1 }
+`, nil)
+	weak := map[string]bool{}
+	for _, m := range res.Mutants {
+		if m.Mutator != "FnValue" {
+			weak[m.Func+" "+m.Replacement] = m.Weak
+		}
+	}
+	for k, want := range map[string]bool{"Clean b": false, "Neg x": false, "Less x <= y": true, "Inc n - 1": true} {
+		if got, ok := weak[k]; !ok || got != want {
+			t.Errorf("%s: weak %v (found %v), want %v", k, got, ok, want)
+		}
+	}
+}
+
+// TestIgnoreDirectiveInDocComment: "//gomutator:ignore" without a space is a
+// directive to go/ast, which Doc.Text() drops.
+func TestIgnoreDirectiveInDocComment(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+//gomutator:ignore
+// Add adds.
+func Add(a, b int) int {
+	return a + b
+}
+`, nil)
+	if len(res.Mutants) != 0 {
+		t.Errorf("%d mutants in an ignored function", len(res.Mutants))
+	}
+}
+
+// TestReceiveIsNotWeak: a variant that skips a receive changes what the
+// program does even when the values agree, so it is never decided from the
+// dry run (found surviving by running gomutator on itself).
+func TestReceiveIsNotWeak(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func And(on bool, ch chan bool) bool { return on && <-ch }
+`, nil)
+	for _, m := range res.Mutants {
+		if m.Mutator == "LogicalOperator" && m.Weak {
+			t.Errorf("%s %s -> %s is weak", m.Func, m.Original, m.Replacement)
+		}
+	}
+}
+
+// TestPanicGuardOnlyWherePanics: the dry run's deferred probe (panicGuard)
+// goes only where the original can panic and a weak variant need not; a
+// closure with a defer is not inlined.
+func TestPanicGuardOnlyWherePanics(t *testing.T) {
+	src := `package p
+
+import "strings"
+
+type pair struct{ n int }
+
+func Add(a, b int) int { return a + b }
+func Div(a, b int) int { return a / b }
+func Rem(a, b int) int { return a % b }
+func FloatDiv(p bool, x, y float64) bool { return p && x/y > 0 }
+func Neg(p bool, a int) bool { return p && -a > 0 }
+func Field(p bool, s pair) bool { return p && s.n > 0 }
+func Ptr(p bool, s *pair) bool { return p && s.n > 0 }
+func Deref(p bool, q *int) bool { return p && *q > 0 }
+func Index(p bool, xs []int) bool { return p && xs[0] > 0 }
+func Iface(p bool, a, b any) bool { return p && a == b }
+func Shift(p bool, a int) bool { return p && a<<1 > 0 }
+func IntDiv(p bool, a, b int) bool { return p && a/b > 0 }
+func Trim(s, u string) string { return strings.TrimPrefix(s, u) }
+func TrimIndex(s string, xs []string) string { return strings.TrimPrefix(s, xs[0]) }
+func Cond(a, b int) int {
+	if a > b { return 1 }
+	if a/b > 0 { return 2 }
+	return 0
+}
+`
+	res := instrumentSrc(t, src, nil)
+	out := strings.Split(string(res.Out), "\n")
+	guarded := map[string]bool{
+		"Add": false, "Div": true, "Rem": true, "FloatDiv": false, "Neg": false, "Field": false,
+		"Ptr": true, "Deref": true, "Index": true, "Iface": true, "Shift": true, "IntDiv": true,
+		"Trim": false, "TrimIndex": true, "a > b": false, "a/b > 0": true,
+	}
+	for i, l := range strings.Split(src, "\n") {
+		for name, want := range guarded {
+			if strings.HasPrefix(l, "func "+name+"(") || strings.HasPrefix(strings.TrimSpace(l), "if "+name+" {") {
+				if got := strings.Contains(out[i], "defer"); got != want {
+					t.Errorf("%s: guarded %v, want %v:\n%s", name, got, want, out[i])
+				}
+			}
+		}
+	}
+}
+
+// TestIgnoreMutatorNames: mutator names after gomutator:ignore limit it to
+// those mutators; other words are a reason, and it ignores every mutator.
+func TestIgnoreMutatorNames(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func F(a, b int) bool {
+	return a+b > 0 // gomutator:ignore ArithmeticOperator
+}
+
+func G(a, b int) bool {
+	return a+b > 0 // gomutator:ignore only logs
+}
+
+// gomutator:ignore EqualityOperator, FnValue
+func H(a, b int) bool {
+	return a+b > 0
+}
+`, nil)
+	got := map[string]int{}
+	for _, m := range res.Mutants {
+		got[m.Func+" "+m.Mutator]++
+	}
+	for k, want := range map[string]int{
+		"F ArithmeticOperator": 0, "F EqualityOperator": 2,
+		"G ArithmeticOperator": 0, "G EqualityOperator": 0,
+		"H ArithmeticOperator": 1, "H EqualityOperator": 0, "H FnValue": 0,
+	} {
+		if got[k] != want {
+			t.Errorf("%s: %d mutants, want %d (%v)", k, got[k], want, got)
+		}
+	}
+}
+
+// TestStatementMutators: where the statement and number mutators apply, and
+// where they must not (the output would not compile, or a final return
+// would be lost).
+func TestStatementMutators(t *testing.T) {
+	src := `package p
+
+import "errors"
+
+var errOdd = errors.New("odd")
+
+func Assign(x int) int {
+	y := x
+	y = y + 1
+	_ = y
+	return y
+}
+
+func Else(x int) int {
+	n := 0
+	if x > 0 {
+		n = 1
+	} else {
+		n = 2
+	}
+	return n
+}
+
+func Range(xs []int) int {
+	n := 0
+	for _, x := range xs {
+		n += x
+	}
+	return n
+}
+
+func Cases(x int) int {
+	n := 0
+	switch x {
+	case 1:
+		n = 1
+		fallthrough
+	case 2:
+		n = 2
+	}
+	return n
+}
+
+func Final(x int) int {
+	switch x {
+	case 1:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func Loops(xs []int) int {
+	n := 0
+	for _, x := range xs {
+		if x < 0 {
+			continue
+		}
+		switch x {
+		case 9:
+			break
+		}
+		if x > 5 {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+func Forever(c chan int) int {
+	for {
+		if <-c > 0 {
+			continue
+		}
+		return 1
+	}
+}
+
+func Check(x int) (int, error) {
+	if x%2 == 1 {
+		return 0, errOdd
+	}
+	return x, nil
+}
+
+func Numbers(b uint8, xs []int) int {
+	m := make([]int, 0, 8)
+	a := [3]int{1: 7}
+	if b == 255 {
+		return len(m) + a[2]
+	}
+	return xs[3] + 3
+}
+`
+	res := instrumentSrc(t, src, nil)
+	got := map[string]bool{}
+	for _, m := range res.Mutants {
+		got[m.Func+" "+m.Mutator+" "+m.Original+" -> "+m.Replacement] = true
+	}
+	for k, want := range map[string]bool{
+		"Assign AssignmentStatement y = y + 1 -> (removed)":         true,
+		"Assign AssignmentStatement _ = y -> (removed)":             false,
+		"Else BlockStatement { n = 2 } -> {}":                       true,
+		"Range BlockStatement { n += x } -> {}":                     true,
+		"Cases BlockStatement case 2: n = 2 -> case 2:":             true,
+		"Cases BlockStatement case 1: n = 1 fallthrough -> case 1:": false,
+		"Final BlockStatement case 1: return 1 -> case 1:":          false, // the switch ends the function
+		"Loops LoopControl continue -> break":                       true,
+		"Loops LoopControl break -> continue":                       true,  // the loop's break
+		"Forever LoopControl continue -> break":                     false, // the for ends the function
+		"Check ErrorReturn return 0, errOdd -> return 0, nil":       true,
+		"Check ErrorReturn return x, nil -> return x, nil":          false,
+		"Numbers NumberLiteral 255 -> 254":                          true,
+		"Numbers NumberLiteral 255 -> 256":                          false, // not a uint8
+		"Numbers NumberLiteral 8 -> 9":                              false, // a capacity
+		"Numbers NumberLiteral 1 -> 2":                              false, // an array index
+		"Numbers NumberLiteral 3 -> 4":                              true,
+	} {
+		if got[k] != want {
+			t.Errorf("%s: %v, want %v", k, got[k], want)
+		}
+	}
+	breaks := 0
+	for _, m := range res.Mutants {
+		if m.Func == "Loops" && m.Mutator == "LoopControl" && m.Original == "break" {
+			breaks++
+		}
+	}
+	if breaks != 1 {
+		t.Errorf("Loops: %d breaks swapped, want 1 (not the switch's)", breaks)
+	}
+}
+
+// TestCaseLiteralsStayDistinct: a literal in a case list is not mutated into
+// the value of another case (a duplicate case is not a valid program).
+func TestCaseLiteralsStayDistinct(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func Num(x int) int {
+	switch x {
+	case -1:
+		return 1
+	case 0:
+		return 2
+	case 5:
+		return 3
+	}
+	return 0
+}
+
+func Str(s string) int {
+	switch s {
+	case "":
+		return 1
+	case "a":
+		return 2
+	}
+	return 0
+}
+`, nil)
+	byLine := map[int][]string{}
+	for _, m := range res.Mutants {
+		if m.Mutator == "NumberLiteral" || m.Mutator == "StringLiteral" {
+			byLine[m.Line] = append(byLine[m.Line], m.Replacement)
+		}
+	}
+	for line, want := range map[int][]string{
+		5:  nil,             // case -1: a constant expression
+		7:  {"1"},           // case 0: not -1
+		9:  {"4", "6"},      // case 5
+		17: {`"gomutator"`}, // case ""
+		19: nil,             // case "a": not ""
+	} {
+		got := byLine[line]
+		sort.Strings(got)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("line %d: %q, want %q", line, got, want)
+		}
 	}
 }

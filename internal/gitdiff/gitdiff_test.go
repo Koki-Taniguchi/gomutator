@@ -1,6 +1,16 @@
 package gitdiff
 
-import "testing"
+import (
+	"cmp"
+	"fmt"
+	mrand "math/rand"
+	"math/rand/v2"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/quick"
+)
 
 func TestParse(t *testing.T) {
 	diff := `diff --git a.go a.go
@@ -31,4 +41,60 @@ diff --git old.go old.go
 	if len(c.Ranges["old.go"]) != 0 || len(c.Ranges["/dev/null"]) != 0 {
 		t.Errorf("deleted file has ranges: %v", c.Ranges)
 	}
+}
+
+// TestTouchesIsLineOverlap: lines start..end are touched exactly when one of
+// them is a changed line (spec/GomutatorSpec/Diff.lean: touches_iff). A hunk
+// that only removes lines changes the lines around the gap.
+func TestTouchesIsLineOverlap(t *testing.T) {
+	f := func(seed uint64) bool {
+		r := rand.New(rand.NewPCG(seed, 0))
+		var b strings.Builder
+		b.WriteString("diff --git f.go f.go\n--- f.go\n+++ f.go\n")
+		changed := map[int]bool{}
+		next := 1
+		for range r.IntN(4) {
+			start := next + r.IntN(5)
+			count := r.IntN(3)
+			fmt.Fprintf(&b, "@@ -%d,1 +%d,%d @@\n-old\n", start, start, count)
+			for i := range count {
+				b.WriteString("+new\n")
+				changed[start+i] = true
+			}
+			if count == 0 {
+				changed[start], changed[start+1] = true, true
+			}
+			next = start + count + 2
+		}
+		c := Parse([]byte(b.String()))
+		for start := 1; start <= 25; start++ {
+			for end := start; end <= 25; end++ {
+				want := false
+				for l := start; l <= end; l++ {
+					want = want || changed[l]
+				}
+				if got := c.Touches("f.go", start, end); got != want {
+					t.Logf("seed %d: Touches(%d, %d) = %v, want %v\n%s", seed, start, end, got, want, b.String())
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if err := quick.Check(f, quickConfig(t, quick.Config{})); err != nil {
+		t.Error(err)
+	}
+}
+
+// quickConfig makes quick.Check try the same inputs on every run: mutation
+// testing and the reuse of its verdicts take a test's result to depend only
+// on the code. PBT_SEED (an integer) picks other inputs.
+func quickConfig(t *testing.T, c quick.Config) *quick.Config {
+	t.Helper()
+	seed, err := strconv.ParseInt(cmp.Or(os.Getenv("PBT_SEED"), "0"), 10, 64)
+	if err != nil {
+		t.Fatalf("PBT_SEED: %v", err)
+	}
+	c.Rand = mrand.New(mrand.NewSource(seed))
+	return &c
 }

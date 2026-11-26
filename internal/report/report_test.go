@@ -2,11 +2,16 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"math"
+	mrand "math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/quick"
 	"unicode/utf8"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/engine"
@@ -21,7 +26,7 @@ func result(t *testing.T) *engine.Result {
 	}
 	m := func(key, status, reason string, in bool) *engine.MutantResult {
 		return &engine.MutantResult{
-			Mutant: instrument.Mutant{Key: key, File: "a.go", Scope: "a.go#F", Func: "F", Mutator: "EqualityOperator", Original: "x > 0", Replacement: "x >= 0", Line: 4, Col: 9, EndLine: 4, EndCol: 14},
+			Key: key, File: "a.go", Scope: "a.go#F", Func: "F", Mutator: "EqualityOperator", Original: "x > 0", Replacement: "x >= 0", Line: 4, Col: 9, EndLine: 4, EndCol: 14,
 			Status: status, Reason: reason, InScope: in, CoveredBy: []string{"m#TestF"},
 		}
 	}
@@ -52,7 +57,9 @@ func TestCount(t *testing.T) {
 
 func TestText(t *testing.T) {
 	var b bytes.Buffer
-	Text(&b, result(t))
+	if err := Text(&b, result(t)); err != nil {
+		t.Fatal(err)
+	}
 	out := b.String()
 	for _, want := range []string{"not detected (1)", "not infected (1)", "not reached (1)", "a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k2]"} {
 		if !strings.Contains(out, want) {
@@ -123,4 +130,50 @@ func TestShortKeepsUTF8(t *testing.T) {
 	if short("abc") != "abc" {
 		t.Error("short text changed")
 	}
+}
+
+// TestScoreIsReachTimesStrength: score = reach x strength, each a percentage,
+// up to the rounding of each to 0.1 (spec/GomutatorSpec/Score.lean).
+func TestScoreIsReachTimesStrength(t *testing.T) {
+	f := func(killed, timeout, notDetected, notInfected, notReached, other uint8) bool {
+		res := &engine.Result{}
+		add := func(n uint8, status, reason string, in bool) {
+			for range n {
+				res.Mutants = append(res.Mutants, &engine.MutantResult{Status: status, Reason: reason, InScope: in})
+			}
+		}
+		add(killed, engine.Killed, "", true)
+		add(timeout, engine.Timeout, "", true)
+		add(notDetected, engine.Survived, "", true)
+		add(notInfected, engine.Survived, engine.ReasonNotInfected, true)
+		add(notReached, engine.NoCoverage, "", true)
+		add(other, engine.CompileError, "", true) // not valid
+		add(other, engine.Ignored, "accepted: x", true)
+		add(other, engine.Killed, "", false) // out of scope
+		c := Count(res)
+		pctOK := func(x float64) bool { return 0 <= x && x <= 100 }
+		if !pctOK(c.Score) || !pctOK(c.Reach) || !pctOK(c.Strength) {
+			return false
+		}
+		if c.Killed+c.Timeout+c.NotDetected+c.NotInfected+c.NotReached+c.CompileError+c.Ignored != c.Mutants {
+			return false
+		}
+		return math.Abs(c.Score-c.Reach*c.Strength/100) <= 0.151
+	}
+	if err := quick.Check(f, quickConfig(t, quick.Config{})); err != nil {
+		t.Error(err)
+	}
+}
+
+// quickConfig makes quick.Check try the same inputs on every run: mutation
+// testing and the reuse of its verdicts take a test's result to depend only
+// on the code. PBT_SEED (an integer) picks other inputs.
+func quickConfig(t *testing.T, c quick.Config) *quick.Config {
+	t.Helper()
+	seed, err := strconv.ParseInt(cmp.Or(os.Getenv("PBT_SEED"), "0"), 10, 64)
+	if err != nil {
+		t.Fatalf("PBT_SEED: %v", err)
+	}
+	c.Rand = mrand.New(mrand.NewSource(seed))
+	return &c
 }

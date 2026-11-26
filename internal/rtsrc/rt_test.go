@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +18,8 @@ type fakeT struct {
 func (t *fakeT) Name() string     { return t.name }
 func (t *fakeT) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
 func (t *fakeT) finish() {
-	for i := len(t.cleanups) - 1; i >= 0; i-- {
-		t.cleanups[i]()
+	for _, v := range slices.Backward(t.cleanups) {
+		v()
 	}
 }
 func newT(name string) *fakeT { return &fakeT{name: name} }

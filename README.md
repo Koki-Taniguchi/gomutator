@@ -17,7 +17,7 @@ Fast, diff-driven mutation testing for Go, after the design of
 - **Three kinds of gaps** – undetected mutants are split into *not detected*,
   *not infected* and *not reached*, each calling for a different fix.
 
-Requires Go 1.27 or later, and the same Go version for building gomutator and
+Requires Go 1.27.4 or later, and the same Go version for building gomutator and
 the module under test (it reads the compiler's export data).
 
 ## Install
@@ -54,11 +54,12 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--arid-callee pattern` | treat calls as logging (see below) |
 | `--exclude-mutator name` | skip a mutator |
 | `--no-cache` | ignore cached results |
-| `--cache-key s` | mixed into the cache key: name what tests depend on besides files, such as `--cache-key "db=$TEST_DATABASE_URL"` |
-| `--fail-on-survived` | exit 2 when a mutant in scope is not detected |
+| `--cache-key s` | mixed into the cache key: name what tests depend on besides the files and environment variables they read (those are tracked), such as `--cache-key "schema=$(git rev-parse HEAD:db)"` for a database the tests use |
+| `--fail-on-survived` | exit 2 when a mutant in scope is not detected (accepted mutants aside) |
+| `--min-score pct` | exit 2 when the score of the mutants in scope is below `pct` |
 | `-q` | no progress on stderr |
 
-Exit codes: `0` ok, `1` error, `2` `--fail-on-survived` gate, `4` tests fail
+Exit codes: `0` ok, `1` error, `2` `--fail-on-survived`/`--min-score` gate, `4` tests fail
 without mutants.
 
 ### Reports
@@ -99,10 +100,17 @@ with `--only <id>` after writing a test.
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
 | FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style) |
+| AssignmentStatement | an assignment with `=` is removed (`u.Status = Active`, `m[k] = v`, `xs = append(xs, x)`) |
+| BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
+| LoopControl | `break`↔`continue` of the innermost loop |
+| ErrorReturn | `return …, err`→`return …, nil` |
+| NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, nor a value another `case` has) |
 
 Constant expressions are not mutated (a constant context cannot hold a
 switch), nor are the calls of `defer` and `go` statements themselves (their
-arguments are evaluated where the statement runs).
+arguments are evaluated where the statement runs). Bodies that must end a
+function (the final `switch` of a function with results) are not removed,
+nor is a `continue` of a final `for {}` swapped.
 
 **Logging is skipped (arid code).** Statements that only log, and `if`s or
 blocks that only log, are not mutated: calls into `log`, `log/slog`,
@@ -116,7 +124,23 @@ and `pkg.Type.*` work too); the functions it matches are not mutated either.
 
 **Ignoring code.** A `// gomutator:ignore` comment at the end of a line skips
 that line, on its own line it skips the next line, and in a function's doc
-comment it skips the function.
+comment it skips the function. Mutator names after it skip only those
+mutators (`// gomutator:ignore StringLiteral, FnValue`); other words are free
+text.
+
+**Accepting equivalent mutants.** A mutant that no test can tell apart from
+the original (an equivalent mutant) is accepted in `gomutator.accepted.json`
+at the module root, a JSON object from the mutant's id (the `[...]` of the
+text report) to the reason:
+
+```json
+{"3b8e90fa25604366": "capacity hint: the result is the same"}
+```
+
+Accepted mutants are not run, are reported as `Ignored`, and count neither for
+the score nor for `--fail-on-survived`/`--min-score`. An id whose mutant is
+gone (its code changed) is reported, so that the new mutant is looked at
+again. `--only` runs an accepted mutant anyway.
 
 ## How it works
 
@@ -148,9 +172,15 @@ comment it skips the function.
    the binary at once (infinite loops).
 6. Verdicts are kept with the hash of the mutant's function and the
    fingerprints of the tests that ran: a test's fingerprint hashes its own
-   code, the test helpers and `testdata`, and every function it ran. A changed
-   function only re-runs the tests that ran it, and only the mutants those
-   tests cover.
+   code, the test helpers and `testdata`, every function it ran, what its
+   binary's tests read while they ran (other files, such as
+   `../migrations/*.sql`, and environment variables, recorded with
+   `-test.testlogfile` as `go test` does) and the versions of the modules its
+   binary links. A changed function only re-runs the tests that ran it, and
+   only the mutants those tests cover; an updated dependency only the tests
+   whose binaries link it. Runs on different packages keep each other's
+   verdicts: the module's packages a run is not given are probed, not
+   mutated, and a survivor holds for any of the tests it survived.
 
 Hits are credited to every test that is running at the time (between entering
 the test and its cleanup, excluding the time a parallel test waits) and to
@@ -182,6 +212,34 @@ at the same time, and `--worker-env` passes it under a name of your choice:
 gomutator --worker-env 'TEST_DB_SUFFIX=_w{worker}' ./...
 ```
 
+## In CI
+
+Keep `.gomutator/snapshot.json` between runs; it is all a later run needs
+(paths in it are relative to the module root, and the instrumentation is
+made again when missing). A pull request restores the cache of its branch,
+or else the one of the main branch:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0 # --since needs the base
+- uses: actions/cache@v4
+  with:
+    path: .gomutator/snapshot.json
+    key: gomutator-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+    restore-keys: |
+      gomutator-${{ github.head_ref || github.ref_name }}-
+      gomutator-main-
+- run: gomutator --since "$(git merge-base origin/main HEAD)" --fail-on-survived
+```
+
+Without a snapshot, `--since` still instruments, builds and runs the dry run
+for every package given, and only runs fewer mutants; give it the packages
+the change is in (and those whose tests reach them) to save that, or let the
+main branch's cache provide the coverage. Pass the merge base rather than
+`origin/main` itself, so that changes made on main since the branch started
+are not in scope.
+
 ## Dependencies
 
 Only the standard library. Type information comes from `go/types` with the
@@ -191,9 +249,13 @@ what `golang.org/x/tools/go/packages` does internally.
 ## Limitations
 
 - The tested binary and gomutator must use the same Go toolchain version.
-- Packages with cgo files are not mutated.
-- A test that runs sources in a child process (`go run`, a built command)
-  does not see the mutants.
+- Packages with cgo files are not mutated, nor are packages with a Go file
+  that is embedded (`//go:embed`): the overlay would change what is embedded.
+- A command the tests build from the module with `go build` or `go run`
+  contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
+  counts for the test that started it. A binary built otherwise (a Makefile,
+  a container image) does not see them. Tests that run `go vet` or `go list`
+  on the module see the instrumented code too.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
 - `//line` directives are not followed.

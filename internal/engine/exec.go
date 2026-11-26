@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -31,6 +33,9 @@ func (e *engine) coverageIndex() *coverage {
 	sort.Strings(ids)
 	for _, id := range ids {
 		t := e.next.Tests[id]
+		if !e.current(t.Pkg) {
+			continue // kept for a run on other packages (carryOver)
+		}
 		c.testsOf[t.Pkg] = append(c.testsOf[t.Pkg], id)
 		for _, k := range t.Reached {
 			c.reached[k] = append(c.reached[k], id)
@@ -50,6 +55,9 @@ func (e *engine) coverageIndex() *coverage {
 	}
 	for _, b := range bins {
 		bs := e.next.Binaries[b]
+		if !e.current(b) {
+			continue
+		}
 		for _, k := range bs.Reached {
 			c.reached[k] = union(c.reached[k], e.staticTests(mutants[k], b, c.testsOf[b]))
 		}
@@ -58,6 +66,42 @@ func (e *engine) coverageIndex() *coverage {
 		}
 	}
 	return c
+}
+
+// current reports whether pkg is a tested package of this run; the snapshot
+// also keeps the tests of packages other runs were given (carryOver).
+func (e *engine) current(pkg string) bool {
+	d := e.pkgs[pkg]
+	return d != nil && d.tested()
+}
+
+// carryOver keeps what the snapshot knows of the packages this run was not
+// given, so that a run on them finds it again. It never takes part in this
+// run's coverage (current).
+func (e *engine) carryOver() {
+	for ip, ps := range e.snap.Packages {
+		if e.pkgs[ip] != nil || e.next.Packages[ip] != nil {
+			continue
+		}
+		e.next.Packages[ip] = ps
+		for _, f := range ps.Files {
+			for _, m := range f.Mutants {
+				if st := e.snap.Mutants[m.Key]; st != nil && e.next.Mutants[m.Key] == nil {
+					e.next.Mutants[m.Key] = st
+				}
+			}
+		}
+	}
+	for id, t := range e.snap.Tests {
+		if e.pkgs[t.Pkg] == nil && e.next.Tests[id] == nil {
+			e.next.Tests[id] = t
+		}
+	}
+	for ip, b := range e.snap.Binaries {
+		if e.pkgs[ip] == nil && e.next.Binaries[ip] == nil {
+			e.next.Binaries[ip] = b
+		}
+	}
 }
 
 func union(a, b []string) []string {
@@ -134,9 +178,10 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 		t := e.next.Tests[k]
 		return t != nil && t.Fingerprint == old.Covering[k]
 	case old.Status == Killed, old.Status == Survived, old.Status == Timeout:
-		// A kill without a failing test (a crash outside any test) holds
-		// while all the tests run are unchanged, like a survivor.
-		if old.Reason != "" || len(cands) != len(old.Covering) {
+		// A survivor holds while its tests are among the unchanged tests it
+		// survived: fewer tests kill no more. A kill without a failing test
+		// (a crash outside any test) and a timeout need the same tests.
+		if old.Reason != "" || old.Status != Survived && len(cands) != len(old.Covering) {
 			return false
 		}
 		for _, id := range cands {
@@ -168,9 +213,13 @@ func (e *engine) fingerprint() {
 				binDirs[ip] = append(binDirs[ip], d, decl[d])
 			}
 		}
+		binDirs[ip] = append(binDirs[ip], "modules "+b.Modules, "reads "+readsHash(b.Reads))
 		sort.Strings(binDirs[ip])
 	}
 	for _, t := range e.next.Tests {
+		if !e.current(t.Pkg) {
+			continue
+		}
 		parts := []string{t.Hash}
 		scopes := t.Scopes
 		if b := e.next.Binaries[t.Pkg]; b != nil {
@@ -189,7 +238,7 @@ func (e *engine) cachedVerdicts(changes *gitdiff.Changes) bool {
 	e.fingerprint()
 	cov := e.coverageIndex()
 	for _, m := range e.allMutants() {
-		if m.CompileError || !inScope(&m, changes, nil) {
+		if _, ok := e.accepted[m.Key]; ok || m.CompileError || !inScope(&m, changes, nil) {
 			continue
 		}
 		st := e.next.Mutants[m.Key]
@@ -211,12 +260,7 @@ func (e *engine) cachedVerdicts(changes *gitdiff.Changes) bool {
 }
 
 func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(xs, x)
 }
 
 type job struct {
@@ -256,12 +300,19 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 			continue
 		}
 		in := inScope(&m, changes, only)
+		old := e.snap.Mutants[k]
+		if _, ok := e.accepted[k]; ok && !only[k] {
+			// Accepted as equivalent: not run, like a mutant out of scope.
+			if old != nil && old.Status != NoCoverage && old.Reason != ReasonNotInfected {
+				e.next.Mutants[k] = old
+			}
+			continue
+		}
 		reached, infected := cov.reached[k], cov.infected[k]
 		cands := reached
 		if m.Weak {
 			cands = infected
 		}
-		old := e.snap.Mutants[k]
 		switch {
 		case len(reached) == 0:
 			e.next.Mutants[k] = &MutantState{Status: NoCoverage, ScopeHash: sh}
@@ -275,7 +326,9 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 			e.next.Mutants[k] = &c
 			e.reusedSet[k] = true
 		case !in:
-			if old != nil {
+			// A verdict decided from coverage only holds for the coverage it
+			// was decided on, which may have changed since.
+			if old != nil && old.Status != NoCoverage && old.Reason != ReasonNotInfected {
 				e.next.Mutants[k] = old
 			}
 		default:
@@ -321,13 +374,16 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 		if err != nil {
 			return err
 		}
-		for ip, b := range bins {
-			e.bins[ip] = b
+		maps.Copy(e.bins, bins)
+		// Sites that did not compile were left out, which renumbers the
+		// mutants after them in their files.
+		cur := map[string]instrument.Mutant{}
+		for _, m := range e.allMutants() {
+			cur[m.Key] = m
 		}
-		// Sites that did not compile changed the mutant set of their files.
 		for _, j := range jobs {
-			if e.disabled[j.m.Key] {
-				j.m.CompileError = true
+			if m, ok := cur[j.m.Key]; ok {
+				j.m = m
 			}
 		}
 	}
@@ -344,9 +400,10 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	}
 	e.sharedDirs = map[string]bool{}
 	e.baselines = map[string]*baselineRun{}
+	e.twinChecks, e.noTwin = map[string]*twinCheck{}, map[string]bool{}
 	e.killed = make([]bool, e.cfg.Jobs)
 	for _, d := range e.pkgs {
-		if d.probeOnly {
+		if d.shared {
 			e.sharedDirs[e.rel(d.list.Dir)] = true
 		}
 	}
@@ -397,6 +454,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	if n := e.narrowed.Load(); n > 0 {
 		e.logf("%d runs narrowed down to subtests", n)
 	}
+	if n := e.unconfirmed.Load(); n > 0 {
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%d failing runs passed when run again and killed nothing (flaky tests?)", n))
+	}
 	if e.procErr != nil {
 		return e.procErr
 	}
@@ -404,9 +464,18 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 }
 
 // workerEnv is the environment of a test binary run by worker w: the
-// configured --worker-env variables with {worker} replaced, and GOMUTATOR_WORKER.
+// configured --worker-env variables with {worker} replaced, GOMUTATOR_WORKER,
+// and the overlay in GOFLAGS, so that a command the tests build with go build
+// or go run contains the mutants too.
 func (e *engine) workerEnv(w int) []string {
 	env := append([]string(nil), e.env...)
+	flags := "-overlay=" + filepath.Join(e.cache, "overlay.json")
+	for _, kv := range e.env {
+		if old, ok := strings.CutPrefix(kv, "GOFLAGS="); ok && old != "" {
+			flags = old + " " + flags
+		}
+	}
+	env = append(env, "GOFLAGS="+flags)
 	n := strconv.Itoa(w)
 	for _, kv := range e.cfg.WorkerEnv {
 		env = append(env, strings.ReplaceAll(kv, "{worker}", n))
@@ -660,7 +729,7 @@ func (e *engine) baseline(ctx context.Context, pkg string, names []string, filte
 			lock.Lock()
 			defer lock.Unlock()
 		}
-		r := e.runOn(ctx, worker, pkg, []string{"-test.count=1", "-test.run=" + filter}, e.workerEnv(worker), 3*e.timeout(pkg, secs))
+		r := e.runOn(ctx, worker, pkg, []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + filter}, e.workerEnv(worker), 3*e.timeout(pkg, secs))
 		b.ok = r.err == nil && !r.timedOut && r.exit == 0
 		if b.ok {
 			e.observe(pkg, secs, r.elapsed)
@@ -711,6 +780,11 @@ func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
 // (create what is still being created): a failure right after a kill is run
 // again.
 func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration) *procResult {
+	e.mu.Lock()
+	if e.noTwin[pkg] {
+		env = append(slices.Clip(env), "GOMUTATOR_NOTWIN=1")
+	}
+	e.mu.Unlock()
 	run := func() *procResult { return runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
 	r := run()
 	if e.killed[w] && !r.timedOut && r.exit != 0 && ctx.Err() == nil {
@@ -725,11 +799,8 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 // time. own reports a failure that no subtest reported.
 func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) (status, killer string, own bool) {
 	timeout := e.timeout(pkg, secs)
-	limit := e.hits[j.m.Key] * 100
-	if limit < 1_000_000 {
-		limit = 1_000_000
-	}
-	args := []string{"-test.count=1", "-test.failfast", "-test.run=" + filter}
+	limit := max(e.hits[j.m.Key]*100, 1_000_000)
+	args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + filter}
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
@@ -737,7 +808,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		lock.Lock()
 		defer lock.Unlock()
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for range 2 {
 		r := e.runOn(ctx, worker, pkg, args, env, timeout)
 		switch {
 		case r.err != nil && ctx.Err() != nil:
@@ -760,13 +831,100 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			e.observe(pkg, secs, r.elapsed)
 			return Survived, "", false
 		default:
-			if len(r.failed) > 0 {
-				killer = r.failed[0]
+			status, killer, own := e.confirmKill(ctx, r, pkg, args, env, timeout, worker)
+			if status == Killed && killer != "" && e.twinCaused(ctx, pkg, killer, worker, timeout) {
+				// The copies failed the test, not the mutant: decide again
+				// without them (the lock, if any, is held).
+				return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
 			}
-			return Killed, killer, len(r.failed) > 0 && len(r.subFailed) == 0
+			return status, killer, own
 		}
 	}
 	return Timeout, "", false
+}
+
+type twinCheck struct {
+	once   sync.Once
+	caused bool
+}
+
+// twinCaused reports whether test fails in pkg's binary without a mutant
+// because the functions run their uninstrumented copies (twin.go): a copy is
+// a frame of its own with a name of its own, which a test can see (the
+// function of a log record's source, a caller a fixed number of frames up).
+// The dry run has no copies, so such a test passes there and fails in every
+// mutant run. The binary then runs without the copies from now on. Each test
+// is tried once per run.
+func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, timeout time.Duration) bool {
+	key := pkg + "\x00" + test
+	e.mu.Lock()
+	if e.noTwin[pkg] {
+		e.mu.Unlock()
+		return false
+	}
+	c := e.twinChecks[key]
+	if c == nil {
+		c = &twinCheck{}
+		e.twinChecks[key] = c
+	}
+	e.mu.Unlock()
+	c.once.Do(func() {
+		args := []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + runFilter([]string{test})}
+		if r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout); r.err != nil || r.timedOut || r.exit == 0 {
+			return
+		}
+		r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout)
+		c.caused = r.err == nil && !r.timedOut && r.exit == 0
+	})
+	if c.caused {
+		e.mu.Lock()
+		e.noTwin[pkg] = true
+		e.mu.Unlock()
+	}
+	return c.caused
+}
+
+// confirmKill decides a run of a mutant that failed. A failure can come from
+// outside the mutant: a flaky test, a port or a database connection another
+// worker holds, a TestMain that could not set up. So the run is repeated, and
+// only a failure that happens again kills the mutant. When no test failed
+// either time, the binary failed on its own; the tests then run without the
+// mutant, and if they fail too, the environment broke: the run stops instead
+// of killing every mutant.
+func (e *engine) confirmKill(ctx context.Context, r *procResult, pkg string, args, env []string, timeout time.Duration, worker int) (status, killer string, own bool) {
+	stop := func(err error) (string, string, bool) {
+		e.mu.Lock()
+		if e.procErr == nil {
+			e.procErr = err
+		}
+		e.mu.Unlock()
+		return Pending, "", false
+	}
+	again := e.runOn(ctx, worker, pkg, args, env, timeout)
+	switch {
+	case again.err != nil && ctx.Err() != nil:
+		return Pending, "", false
+	case again.err != nil:
+		return stop(fmt.Errorf("running %s: %w", e.bins[pkg], again.err))
+	case !again.timedOut && again.exit == 0:
+		e.unconfirmed.Add(1)
+		return Survived, "", false
+	}
+	failed := r
+	if len(failed.failed) == 0 {
+		failed = again
+	}
+	if len(failed.failed) == 0 {
+		base := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
+		if ctx.Err() != nil {
+			return Pending, "", false
+		}
+		if base.err != nil || base.timedOut || base.exit != 0 {
+			return stop(fmt.Errorf("%s: %w now, outside any test (exit %d)\n%s", pkg, ErrBaseline, base.exit, base.tail()))
+		}
+		return Killed, "", false
+	}
+	return Killed, failed.failed[0], len(failed.subFailed) == 0
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.
@@ -781,12 +939,17 @@ func (e *engine) restoreFromSnapshot() {
 
 func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) {
 	cov := e.coverageIndex()
+	present := map[string]bool{}
 	for _, m := range e.allMutants() {
+		present[m.Key] = true
 		mr := &MutantResult{Mutant: m, InScope: inScope(&m, changes, only), CoveredBy: cov.reached[m.Key]}
 		st := e.next.Mutants[m.Key]
+		reason, accepted := e.accepted[m.Key]
 		switch {
 		case m.CompileError:
 			mr.Status = CompileError
+		case accepted && !only[m.Key]:
+			mr.Status, mr.Reason = Ignored, "accepted: "+reason
 		case !mr.InScope || st == nil:
 			mr.Status = Pending
 		default:
@@ -795,7 +958,7 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 				mr.KilledBy = []string{st.Killer}
 			}
 		}
-		if mr.InScope {
+		if mr.InScope && mr.Status != Ignored {
 			switch {
 			case e.ranSet[m.Key]:
 				e.result.Ran++
@@ -807,6 +970,16 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 			}
 		}
 		e.result.Mutants = append(e.result.Mutants, mr)
+	}
+	var gone []string
+	for k := range e.accepted {
+		if !present[k] {
+			gone = append(gone, k)
+		}
+	}
+	sort.Strings(gone)
+	for _, k := range gone {
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: accepted mutant %s is gone (its code changed; accept the new one again if it is still equivalent): %s", AcceptedFile, k, e.accepted[k]))
 	}
 	sort.SliceStable(e.result.Mutants, func(a, b int) bool {
 		x, y := e.result.Mutants[a], e.result.Mutants[b]
@@ -821,7 +994,12 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 		}
 		return x.Key < y.Key
 	})
-	e.result.Tests = e.next.Tests
+	e.result.Tests = map[string]*TestState{}
+	for id, t := range e.next.Tests {
+		if e.current(t.Pkg) {
+			e.result.Tests[id] = t
+		}
+	}
 	e.result.Scopes = map[string]instrument.Scope{}
 	for _, f := range e.fileByRel {
 		for _, sc := range f.Scopes {

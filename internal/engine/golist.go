@@ -13,6 +13,8 @@ import (
 
 type listModule struct {
 	Path      string
+	Version   string
+	Replace   *listModule
 	Dir       string
 	GoVersion string
 	Main      bool

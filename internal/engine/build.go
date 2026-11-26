@@ -3,7 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -65,7 +67,9 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 				return nil, err
 			}
 			for _, ip := range batch {
-				os.Remove(filepath.Join(dir, binaryName(ip)))
+				if err := os.Remove(filepath.Join(dir, binaryName(ip))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return nil, err
+				}
 			}
 			args := []string{"test", "-c", "-vet=off", "-overlay=" + filepath.Join(e.cache, "overlay.json"), "-o", dir + string(filepath.Separator)}
 			if e.cfg.Tags != "" {
@@ -122,7 +126,7 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	touched := map[string]*pkgData{}
 	found := false
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		m := errLine.FindStringSubmatch(strings.TrimSpace(line))
 		if m == nil {
 			continue
@@ -132,6 +136,10 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 			file = filepath.Join(e.root, file)
 		}
 		rel := e.rel(file)
+		// The compiler names an overlaid file by its replacement.
+		if r, ok := strings.CutPrefix(file, filepath.Join(e.cache, "overlay")+string(filepath.Separator)); ok {
+			rel = filepath.ToSlash(r)
+		}
 		fs := e.fileByRel[rel]
 		if fs == nil {
 			continue

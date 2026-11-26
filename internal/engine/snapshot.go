@@ -15,6 +15,9 @@ const snapshotVersion = 1
 type Snapshot struct {
 	Version int    `json:"version"`
 	Env     string `json:"env"`
+	// CoverageRev is coverageRev when the snapshot was written (0 before
+	// gomutator 0.1.1).
+	CoverageRev int `json:"coverageRev"`
 	// Inputs hashes every input of a run; equal inputs mean nothing to do.
 	Inputs   string                  `json:"inputs"`
 	Hashes   map[string]FileHash     `json:"fileHashes"`
@@ -88,6 +91,11 @@ type BinaryState struct {
 	// nil in snapshots written before it was recorded.
 	Scopes  []string `json:"scopes"`
 	Startup float64  `json:"startup"` // seconds spent outside tests
+	// Reads are what its tests read besides the module's files (files,
+	// environment variables) with their hashes, and Modules the hash of
+	// the modules it links (inputs.go).
+	Reads   map[string]string `json:"reads,omitempty"`
+	Modules string            `json:"modules"`
 }
 
 // MutantState is a mutant's last verdict.
@@ -103,12 +111,13 @@ type MutantState struct {
 
 func newSnapshot() *Snapshot {
 	return &Snapshot{
-		Version:  snapshotVersion,
-		Hashes:   map[string]FileHash{},
-		Packages: map[string]*PkgState{},
-		Tests:    map[string]*TestState{},
-		Binaries: map[string]*BinaryState{},
-		Mutants:  map[string]*MutantState{},
+		Version:     snapshotVersion,
+		CoverageRev: coverageRev,
+		Hashes:      map[string]FileHash{},
+		Packages:    map[string]*PkgState{},
+		Tests:       map[string]*TestState{},
+		Binaries:    map[string]*BinaryState{},
+		Mutants:     map[string]*MutantState{},
 	}
 }
 
@@ -118,6 +127,7 @@ func loadSnapshot(path string) *Snapshot {
 		return newSnapshot()
 	}
 	s := newSnapshot()
+	s.CoverageRev = 0 // absent from snapshots before gomutator 0.1.1
 	if json.Unmarshal(b, s) != nil || s.Version != snapshotVersion {
 		return newSnapshot()
 	}
@@ -137,6 +147,22 @@ func loadSnapshot(path string) *Snapshot {
 		s.Mutants = map[string]*MutantState{}
 	}
 	return s
+}
+
+// runVerdicts keeps of an older snapshot the file hashes and the verdicts
+// that came from running mutants; its instrumentation and coverage are out of
+// date (coverageRev). A kept verdict is reused only where the new coverage and
+// fingerprints support it (reusable). Decided verdicts (not reached, not
+// infected) go: they hold only for the coverage they were decided on.
+func (s *Snapshot) runVerdicts() *Snapshot {
+	n := newSnapshot()
+	n.Hashes = s.Hashes
+	for k, m := range s.Mutants {
+		if m.Status == Killed || m.Status == Timeout || m.Status == Survived && m.Reason == "" {
+			n.Mutants[k] = m
+		}
+	}
+	return n
 }
 
 // save writes the snapshot atomically.
