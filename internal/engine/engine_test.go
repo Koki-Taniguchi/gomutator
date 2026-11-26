@@ -891,6 +891,22 @@ func TestChildProcessCoverage(t *testing.T) {
 	}
 }
 
+// TestNamedConstantOfAnotherPackage: the use of a constant another package
+// of the module declares is mutated.
+func TestNamedConstantOfAnotherPackage(t *testing.T) {
+	dir := module(t, map[string]string{
+		"limit/limit.go":    "package limit\n\nconst Max = 3\n",
+		"cart/cart.go":      "package cart\n\nimport \"example.com/m/limit\"\n\nfunc Full(n int) bool { return n >= limit.Max }\n",
+		"cart/cart_test.go": "package cart\n\nimport \"testing\"\n\nfunc TestFull(t *testing.T) {\n\tif Full(2) || !Full(3) {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, repl := range []string{"2", "4"} {
+		if m := find(t, res, "Full", "NamedConstant", repl); m.Status != Killed {
+			t.Errorf("limit.Max -> %s: %s/%s, want Killed", repl, m.Status, m.Reason)
+		}
+	}
+}
+
 // A package whose Go source is embedded is left uninstrumented: the overlay
 // would change what is embedded too, so its tests would fail without any
 // mutant.

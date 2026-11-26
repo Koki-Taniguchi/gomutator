@@ -6,13 +6,15 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // Statement mutators: AssignmentStatement removes an assignment,
 // BlockStatement the body of an else, a case or a range loop, LoopControl
-// swaps break and continue, ErrorReturn returns nil for the error, and
-// NumberLiteral moves an integer literal by one.
+// swaps break and continue, ErrorReturn returns nil for the error,
+// NumberLiteral moves an integer literal by one, and NamedConstant replaces
+// the use of a constant with a literal.
 
 // terminalStmts returns the statements that must stay terminating: the last
 // statement of a function with results and, through blocks, branches and
@@ -200,6 +202,38 @@ func (c *collector) numberVariants(e ast.Expr, tv types.TypeAndValue) []variant 
 		if fits(v, tv.Type) {
 			vs = append(vs, variant{mutator: "NumberLiteral", display: v.ExactString(), text: v.ExactString()})
 		}
+	}
+	return vs
+}
+
+// namedConstant replaces the use of a constant the module declares as
+// NumberLiteral, StringLiteral or BooleanLiteral would replace its value
+// written as a literal. Constants of other modules (time.Second,
+// http.StatusOK) are left as they are.
+func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAndValue) []variant {
+	mod := c.opts.Module
+	if obj.Pkg() == nil || mod == "" || obj.Pkg().Path() != mod && !strings.HasPrefix(obj.Pkg().Path(), mod+"/") {
+		return nil
+	}
+	var vs []variant
+	switch tv.Value.Kind() {
+	case constant.Int:
+		vs = c.numberVariants(e, tv)
+	case constant.String:
+		if c.messageArg() {
+			return nil
+		}
+		to := `""`
+		if constant.StringVal(tv.Value) == "" {
+			to = `"gomutator"`
+		}
+		vs = []variant{{display: to, text: to}}
+	case constant.Bool:
+		to := strconv.FormatBool(!constant.BoolVal(tv.Value))
+		vs = []variant{{display: to, text: to}}
+	}
+	for i := range vs {
+		vs[i].mutator = "NamedConstant"
 	}
 	return vs
 }

@@ -68,6 +68,9 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 		opts = &Options{}
 	}
 	opts.RTImport = rtImport
+	if opts.Module == "" {
+		opts.Module = "example.com/m"
+	}
 	res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)[0]
 
 	fset2 := token.NewFileSet()
@@ -830,6 +833,91 @@ func Numbers(b uint8, xs []int) int {
 	}
 	if breaks != 1 {
 		t.Errorf("Loops: %d breaks swapped, want 1 (not the switch's)", breaks)
+	}
+}
+
+// TestNamedConstants: the use of a constant the module declares is mutated
+// as its value written as a literal would be; constants of other modules, a
+// constant expression, an array literal's index and a capacity are not.
+func TestNamedConstants(t *testing.T) {
+	src := `package p
+
+import (
+	"errors"
+	"time"
+)
+
+type Status int
+
+const (
+	Active Status = iota + 1
+	Closed
+)
+
+const (
+	limit  = 3
+	prefix = "id-"
+	debug  = false
+	twice  = limit * 2
+)
+
+var names = [...]string{Active: "active", Closed: "closed"}
+
+func Over(n int) bool { return n > limit }
+
+func Name(s Status) string {
+	switch s {
+	case Active:
+		return "a"
+	case Closed:
+		return prefix
+	}
+	return ""
+}
+
+func First() string { return names[Active] }
+
+func Wait() time.Duration {
+	if debug {
+		return 0
+	}
+	return time.Second
+}
+
+func Double() int { return twice + 1 }
+
+func Buf() []int { return make([]int, 0, limit) }
+
+func Fail() error { return errors.New(prefix) }
+`
+	res := instrumentSrc(t, src, nil)
+	got := map[string]bool{}
+	for _, m := range res.Mutants {
+		if m.Mutator != "NamedConstant" {
+			continue
+		}
+		got[m.Func+" "+m.Original+" -> "+m.Replacement] = true
+		if m.Line == 22 || m.Original == "time.Second" {
+			t.Errorf("%s %s -> %s mutated", m.Func, m.Original, m.Replacement)
+		}
+	}
+	for k, want := range map[string]bool{
+		"Over limit -> 4":    true,
+		"Over limit -> 2":    true,
+		"Name Active -> 0":   true,
+		"Name Active -> 2":   false, // the other case
+		"Name Closed -> 3":   true,
+		"Name Closed -> 1":   false, // the other case
+		`Name prefix -> ""`:  true,
+		"First Active -> 2":  true,
+		"Wait debug -> true": true,
+		"Double twice -> 7":  false, // a constant expression
+		"Buf limit -> 4":     false, // a capacity
+		`Fail prefix -> ""`:  false, // an error message
+	} {
+		if got[k] != want {
+			t.Errorf("%s: %v, want %v", k, got[k], want)
+		}
 	}
 }
 

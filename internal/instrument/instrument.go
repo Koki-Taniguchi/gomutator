@@ -20,6 +20,9 @@ import (
 type Options struct {
 	// RTImport is the import path of the runtime package.
 	RTImport string
+	// Module is the path of the module: the uses of the constants its
+	// packages declare are mutated (NamedConstant).
+	Module string
 	// AridCallees are extra callee patterns treated as logging, in addition to
 	// the built-in ones: "pkg/path.Func", "pkg/path.Type.Method", "pkg/path.*",
 	// "pkg/path.Type.*".

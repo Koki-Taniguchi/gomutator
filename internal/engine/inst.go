@@ -26,7 +26,7 @@ func (e *engine) instOptions() *instrument.Options {
 	for _, m := range e.cfg.ExcludeMutators {
 		excl[m] = true
 	}
-	return &instrument.Options{RTImport: e.rtImport, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl}
+	return &instrument.Options{RTImport: e.rtImport, Module: e.modPath, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl}
 }
 
 // instrument instruments the target packages whose inputs changed, reusing the

@@ -189,7 +189,7 @@ var Mutators = []string{
 	"ArithmeticOperator", "BitwiseOperator", "EqualityOperator", "LogicalOperator", "ConditionalExpression",
 	"UnaryOperator", "BooleanLiteral", "StringLiteral", "MethodExpression", "AssignmentOperator",
 	"UpdateOperator", "CallStatement", "FnValue", "AssignmentStatement", "BlockStatement", "LoopControl",
-	"ErrorReturn", "NumberLiteral",
+	"ErrorReturn", "NumberLiteral", "NamedConstant",
 }
 
 type ignoredFunc struct {
@@ -949,7 +949,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	return s, vs
 }
 
-// literal handles constant nodes: string and boolean literals used in a
+// literal handles constant nodes: literals and named constants used in a
 // non-constant context.
 func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	c.needs = nil
@@ -970,7 +970,13 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 		}
 	case *ast.Ident:
 		obj, ok := c.info.Uses[x].(*types.Const)
-		if !ok || obj.Parent() != types.Universe || (x.Name != "true" && x.Name != "false") {
+		if ok && obj.Parent() != types.Universe {
+			if vs = c.namedConstant(e, obj, tv); len(vs) == 0 {
+				return
+			}
+			break
+		}
+		if !ok || (x.Name != "true" && x.Name != "false") {
 			return
 		}
 		to := "true"
@@ -978,6 +984,14 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 			to = "false"
 		}
 		vs = []variant{{mutator: "BooleanLiteral", display: to, text: to}}
+	case *ast.SelectorExpr:
+		obj, ok := c.info.Uses[x.Sel].(*types.Const)
+		if !ok {
+			return
+		}
+		if vs = c.namedConstant(e, obj, tv); len(vs) == 0 {
+			return
+		}
 	default:
 		return
 	}

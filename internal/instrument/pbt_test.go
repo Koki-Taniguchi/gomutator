@@ -57,7 +57,8 @@ func TestTokenHashIgnoresLayout(t *testing.T) {
 }
 
 // progGen writes random Go functions over the parameters
-// (a, b, c int, s, u string, p, q bool, x, y float64).
+// (a, b, c int, s, u string, p, q bool, x, y float64) and the constants
+// k1, k2 and k3.
 type progGen struct {
 	r     *rand.Rand
 	multi bool // break lines inside expressions
@@ -85,7 +86,7 @@ func (g *progGen) expr(typ string, depth int) string {
 	switch typ {
 	case "int":
 		if leaf {
-			return g.pick("a", "b", "c", "1", "3")
+			return g.pick("a", "b", "c", "1", "3", "k1")
 		}
 		switch g.r.IntN(7) {
 		case 0:
@@ -105,7 +106,7 @@ func (g *progGen) expr(typ string, depth int) string {
 		}
 	case "bool":
 		if leaf {
-			return g.pick("p", "q", "true", "false")
+			return g.pick("p", "q", "true", "false", "k3")
 		}
 		switch g.r.IntN(6) {
 		case 0:
@@ -123,7 +124,7 @@ func (g *progGen) expr(typ string, depth int) string {
 		}
 	case "string":
 		if leaf {
-			return g.pick("s", "u", `"ab"`, `""`)
+			return g.pick("s", "u", `"ab"`, `""`, "k2")
 		}
 		switch g.r.IntN(4) {
 		case 0:
@@ -163,7 +164,7 @@ type genFunc struct {
 // loop with assignments, an else, a switch, continue and break.
 func (g *progGen) program(n int) (string, []genFunc) {
 	var b strings.Builder
-	b.WriteString("package p\n\nimport (\n\t\"bytes\"\n\t\"math\"\n\t\"strings\"\n)\n\nvar _, _, _ = bytes.Equal, math.Abs, strings.Count\n")
+	b.WriteString("package p\n\nimport (\n\t\"bytes\"\n\t\"math\"\n\t\"strings\"\n)\n\nvar _, _, _ = bytes.Equal, math.Abs, strings.Count\n\nconst (\n\tk1 = 2\n\tk2 = \"b\"\n\tk3 = true\n)\n")
 	var fs []genFunc
 	for i := range n {
 		f := genFunc{name: fmt.Sprintf("F%d", i), typ: resultTypes[g.r.IntN(len(resultTypes))]}
