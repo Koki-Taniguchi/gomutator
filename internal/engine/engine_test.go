@@ -907,6 +907,26 @@ func TestTestsThatReachNoMutantDoNotRun(t *testing.T) {
 	}
 }
 
+// TestUnsavedCacheKeepsResults: when the cache cannot be written (a full
+// disk), the run still reports its verdicts, with a warning.
+func TestUnsavedCacheKeepsResults(t *testing.T) {
+	dir := module(t, map[string]string{
+		"add/add.go":      "package add\n\nfunc Add(a, b int) int { return a + b }\n",
+		"add/add_test.go": "package add\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	// The snapshot's place is taken by a directory that is not empty.
+	if err := os.MkdirAll(filepath.Join(dir, ".gomutator", "snapshot.json", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := run(t, dir, nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("a + b -> a - b: %s", m.Status)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[len(res.Warnings)-1], "cache") {
+		t.Errorf("warnings %q, want one about the cache", res.Warnings)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {

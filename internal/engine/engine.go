@@ -238,9 +238,7 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 			e.collectResults(changes, nil)
 			if e.hashesChanged {
 				e.next.Hashes = hashes
-				if err := e.next.save(filepath.Join(e.cache, "snapshot.json")); err != nil {
-					return nil, err
-				}
+				e.saveSnapshot()
 			}
 			return e.result, nil
 		}
@@ -267,10 +265,16 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 		}
 		return nil, err
 	}
-	if err := e.next.save(filepath.Join(e.cache, "snapshot.json")); err != nil {
-		return nil, err
-	}
+	e.saveSnapshot()
 	return e.result, nil
+}
+
+// saveSnapshot writes the cache. One that cannot be written (a full disk)
+// costs the next run its reuse, not this run its verdicts: a warning.
+func (e *engine) saveSnapshot() {
+	if err := e.next.save(filepath.Join(e.cache, "snapshot.json")); err != nil {
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("the cache was not saved, the next run starts over: %v", err))
+	}
 }
 
 // discover finds the module and the packages to mutate and test.
