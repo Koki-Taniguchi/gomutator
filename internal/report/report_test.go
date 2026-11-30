@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/engine"
@@ -176,4 +177,163 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 	}
 	c.Rand = mrand.New(mrand.NewSource(seed))
 	return &c
+}
+
+// TestTextWhole: the whole summary: the scope of the run, the pending and
+// accepted mutants when there are any, the timing, the warnings, and every
+// undetected mutant under its gap.
+func TestTextWhole(t *testing.T) {
+	r := result(t)
+	r.Mutants[4].InScope = true
+	r.Mutants = append(r.Mutants, &engine.MutantResult{Key: "k6", File: "a.go", Func: "F", Status: engine.Ignored, InScope: true})
+	r.Since = "main"
+	r.Ran, r.Reused, r.Decided = 3, 2, 1
+	r.Timing = engine.Timing{Total: 1500 * time.Millisecond, List: 100 * time.Millisecond, Instrument: 200 * time.Millisecond,
+		Build: 300 * time.Millisecond, DryRun: 400 * time.Millisecond, Mutants: 500 * time.Millisecond}
+	r.Warnings = []string{"w1", "w2"}
+	want := "gomutator " + engine.Version + ": 6 mutants (in git diff main)\n" +
+		"  killed 1, timeout 0, not detected 1, not infected 1, not reached 1, compile error 0, pending 1, accepted 1\n" +
+		"  score 25.0% = reach 75.0% x strength 33.3%\n" +
+		"  ran 3, reused 2, decided without running 1; 1.50s (list 0.10s, instrument 0.20s, build 0.30s, dry run 0.40s, mutants 0.50s)\n" +
+		"  warning: w1\n  warning: w2\n" +
+		"\nnot detected (1) - " + fixes[NotDetected] + ":\n  a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k2]\n" +
+		"\nnot infected (1) - " + fixes[NotInfected] + ":\n  a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k3]\n" +
+		"\nnot reached (1) - " + fixes[NotReached] + ":\n  a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k4]\n"
+	var b bytes.Buffer
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != want {
+		t.Errorf("summary:\n%s\nwant:\n%s", b.String(), want)
+	}
+	if !strings.HasPrefix(fixes[NotDetected], "tests run it but none fails") || !strings.HasPrefix(fixes[NotInfected], "tests run it but never") ||
+		!strings.HasPrefix(fixes[NotReached], "no test runs it") {
+		t.Errorf("fixes %q", fixes)
+	}
+
+	r = result(t)
+	r.Only = true
+	r.Since = "main"
+	b.Reset()
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(b.String(), "\n")
+	second := strings.Split(b.String(), "\n")[1]
+	if first != "gomutator "+engine.Version+": 4 mutants (--only)" || strings.Contains(second, "pending") || strings.Contains(second, "accepted") {
+		t.Errorf("--only summary:\n%s", b.String())
+	}
+	r.Only, r.Since = false, ""
+	b.Reset()
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(b.String(), "\n"); first != "gomutator "+engine.Version+": 4 mutants" {
+		t.Errorf("first line %q", first)
+	}
+}
+
+// TestCountWithoutMutants: no percentage without mutants to divide by.
+func TestCountWithoutMutants(t *testing.T) {
+	if c := Count(&engine.Result{}); c != (Counts{}) {
+		t.Errorf("no mutants: %+v", c)
+	}
+	c := Count(&engine.Result{Mutants: []*engine.MutantResult{{Status: engine.NoCoverage, InScope: true}}})
+	if c.Score != 0 || c.Reach != 0 || c.Strength != 0 || c.NotReached != 1 {
+		t.Errorf("none reached: %+v", c)
+	}
+}
+
+// TestShortBoundary: 60 bytes stay; longer is cut to 57 and "...", not
+// inside a character.
+func TestShortBoundary(t *testing.T) {
+	s60 := strings.Repeat("a", 60)
+	if short(s60) != s60 {
+		t.Error("60 bytes cut")
+	}
+	if got := short(s60 + "b"); got != strings.Repeat("a", 57)+"..." {
+		t.Errorf("61 bytes: %q", got)
+	}
+	if got := short(strings.Repeat("a", 56) + "あいう"); got != strings.Repeat("a", 56)+"..." {
+		t.Errorf("cut inside a character: %q", got)
+	}
+}
+
+// TestMTEWhole: the thresholds, the framework, each mutant's location,
+// duration and reason, and the tests by file in the order of their ids.
+func TestMTEWhole(t *testing.T) {
+	r := result(t)
+	r.Mutants[0].Duration = 1.5
+	r.Mutants[0].KilledBy = []string{"m#TestF"}
+	r.Tests["m#TestB"] = &engine.TestState{Name: "TestB", File: "b_test.go", Line: 7}
+	r.Tests["m#TestA"] = &engine.TestState{Name: "TestA", File: "a_test.go", Line: 9}
+	path, err := MTE(filepath.Join(t.TempDir(), "new", "dir"), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep mteReport
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Thresholds["high"] != 80 || rep.Thresholds["low"] != 60 || rep.Framework["name"] != "gomutator" ||
+		rep.Framework["version"] != engine.Version || rep.ProjectRoot != r.Root {
+		t.Errorf("report: %s", b)
+	}
+	ms := rep.Files["a.go"].Mutants
+	if m := ms[0]; m.Duration != 1500 || m.MutatorName != "EqualityOperator" || m.Replacement != "x >= 0" ||
+		m.Location.Start != (mtePos{4, 9}) || *m.Location.End != (mtePos{4, 14}) || len(m.KilledBy) != 1 || m.StatusReason != "" {
+		t.Errorf("killed mutant: %+v", m)
+	}
+	for i, m := range ms {
+		if (m.StatusReason != "") != (i == 2) {
+			t.Errorf("mutant %d: reason %q", i, m.StatusReason)
+		}
+	}
+	var tests []string
+	for _, f := range []string{"a_test.go", "b_test.go"} {
+		for _, tt := range rep.TestFiles[f].Tests {
+			tests = append(tests, f+" "+tt.ID+" "+tt.Name+" "+strconv.Itoa(tt.Location.Start.Line)+":"+strconv.Itoa(tt.Location.Start.Column))
+		}
+	}
+	if strings.Join(tests, ", ") != "a_test.go m#TestA TestA 9:1, a_test.go m#TestF TestF 3:1, b_test.go m#TestB TestB 7:1" {
+		t.Errorf("tests: %v", tests)
+	}
+}
+
+// TestAgentWhole: each gap with its fix and the source of its function,
+// indented JSON; no source when the scope's lines are not in the file.
+func TestAgentWhole(t *testing.T) {
+	r := result(t)
+	var b bytes.Buffer
+	if err := Agent(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(b.String(), "{\n  \"summary\": {") {
+		t.Errorf("not indented: %.40q", b.String())
+	}
+	var out struct {
+		Gaps []AgentGap `json:"gaps"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range out.Gaps {
+		if g.FunctionSource != "func F(x int) bool {\n\treturn x > 0\n}" || g.Fix != fixes[g.Gap] {
+			t.Errorf("gap %s: source %q, fix %q", g.ID, g.FunctionSource, g.Fix)
+		}
+	}
+	for _, sc := range []instrument.Scope{{Key: "a.go#F", Line: 0, EndLine: 2}, {Key: "a.go#F", Line: 3, EndLine: 9}} {
+		r.Scopes["a.go#F"] = sc
+		b.Reset()
+		if err := Agent(&b, r); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), "functionSource") {
+			t.Errorf("lines %d-%d: a source", sc.Line, sc.EndLine)
+		}
+	}
 }
