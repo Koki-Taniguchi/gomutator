@@ -116,13 +116,17 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 				cwd = p
 				continue
 			}
-			if under(p, skipDirs) {
+			// The module's files count even where the module is under a
+			// directory skipped (a module in the temporary directory).
+			if r, err := filepath.Rel(e.root, p); err == nil && !strings.HasPrefix(r, "..") {
+				if !under(p, []string{e.cache}) {
+					reads["file:"+filepath.ToSlash(r)] = true
+				}
 				continue
 			}
-			if r, err := filepath.Rel(e.root, p); err == nil && !strings.HasPrefix(r, "..") {
-				p = filepath.ToSlash(r)
+			if !under(p, skipDirs) {
+				reads["file:"+p] = true
 			}
-			reads["file:"+p] = true
 		}
 	}
 	return reads

@@ -137,6 +137,18 @@ func TestTestLogReads(t *testing.T) {
 	if e.testLogReads(missing, root) != nil {
 		t.Error("reads from a missing log")
 	}
+	// A module in the temporary directory keeps its files, not its cache.
+	tmpRoot := filepath.Join(os.TempDir(), "m")
+	e = &engine{root: tmpRoot, cache: filepath.Join(tmpRoot, ".gomutator")}
+	if err := os.WriteFile(path, []byte("open "+tmpRoot+"/data.txt\nopen "+tmpRoot+"/.gomutator/x\nopen "+os.TempDir()+"/other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.testLogReads(path, tmpRoot); len(got) != 1 || !got["file:data.txt"] {
+		t.Errorf("module in the temporary directory: %v", got)
+	}
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Directories not known (empty) skip nothing.
 	t.Setenv("GOTMPDIR", "")
 	e = &engine{root: root}

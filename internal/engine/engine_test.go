@@ -947,6 +947,57 @@ func TestMissingOverlaysInstrumentAgain(t *testing.T) {
 	}
 }
 
+// TestDiscoverErrors: a run outside a module, in a go.mod without a module
+// path, or in a module that has a directory named like the runtime stops
+// with an error before building anything.
+func TestDiscoverErrors(t *testing.T) {
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"outside a module": {map[string]string{"a.go": "package a\n"}, "not inside a Go module"},
+		"no module path":   {map[string]string{"go.mod": "go 1.27.4\n", "a.go": "package a\n"}, "no module path"},
+		"runtime's name":   {map[string]string{"go.mod": "module example.com/m\n\ngo 1.27.4\n", "gomutatorrt/x.go": "package x\n"}, "already exists"},
+	} {
+		dir := t.TempDir()
+		for rel, src := range c.files {
+			p := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator")})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// TestTagsAndDefaults: --tags builds the files behind a build constraint;
+// without --dir and --cache-dir the run is in the working directory, its
+// cache in .gomutator at the module root.
+func TestTagsAndDefaults(t *testing.T) {
+	dir := module(t, map[string]string{
+		"x/x.go":      "//go:build extra\n\npackage x\n\nfunc Twice(n int) int { return 2 * n }\n",
+		"x/plain.go":  "package x\n",
+		"x/x_test.go": "//go:build extra\n\npackage x\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {\n\tif Twice(3) != 6 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	t.Chdir(filepath.Join(dir, "x"))
+	res, err := Run(context.Background(), Config{Tags: "extra", Jobs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, res, "Twice", "ArithmeticOperator", "2 / n"); m.Status != Killed {
+		t.Errorf("2 * n -> 2 / n: %s", m.Status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gomutator", "snapshot.json")); err != nil {
+		t.Error(err)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {

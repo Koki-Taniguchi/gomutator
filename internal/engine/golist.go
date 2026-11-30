@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -49,8 +50,17 @@ func (p *listPkg) main() bool {
 func (e *engine) goCmd(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = e.root
-	cmd.Env = e.env
+	cmd.Env = withPWD(e.env, e.root)
 	return cmd
+}
+
+// withPWD sets PWD to dir, as os/exec does only when a command's Env is nil.
+// The go command takes its working directory from PWD when it names the
+// directory it runs in; an inherited PWD that names another makes it resolve
+// the symbolic links on the way (/var to /private/var on macOS), and report
+// paths that are not under the module root found before.
+func withPWD(env []string, dir string) []string {
+	return append(slices.Clip(env), "PWD="+dir)
 }
 
 func (e *engine) goList(ctx context.Context, args ...string) ([]*listPkg, error) {

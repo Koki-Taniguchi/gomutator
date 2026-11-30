@@ -82,7 +82,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
-	cmd.Env = env
+	cmd.Env = withPWD(env, dir)
 	w := &lineWriter{res: res}
 	cmd.Stdout = w
 	cmd.Stderr = w

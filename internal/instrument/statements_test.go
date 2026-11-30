@@ -2,8 +2,10 @@ package instrument
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"slices"
 	"sort"
 	"strings"
@@ -116,6 +118,84 @@ func TestMParam(t *testing.T) {
 		}
 		if got := mParam(f.Decls[0].(*ast.FuncDecl).Type, c.testing); got != c.want {
 			t.Errorf("TestMain(%s) with testing as %s: %q, want %q", c.params, c.testing, got, c.want)
+		}
+	}
+}
+
+// TestFits: whether an integer constant is a value of a type.
+func TestFits(t *testing.T) {
+	big := func(s string) constant.Value { return constant.MakeFromLiteral(s, token.INT, 0) }
+	for _, c := range []struct {
+		v    string
+		t    types.Type
+		want bool
+	}{
+		{"127", types.Typ[types.Int8], true},
+		{"128", types.Typ[types.Int8], false},
+		{"-128", types.Typ[types.Int8], true},
+		{"-129", types.Typ[types.Int8], false},
+		{"255", types.Typ[types.Uint8], true},
+		{"256", types.Typ[types.Uint8], false},
+		{"-1", types.Typ[types.Uint8], false},
+		{"32767", types.Typ[types.Int16], true},
+		{"32768", types.Typ[types.Int16], false},
+		{"65535", types.Typ[types.Uint16], true},
+		{"65536", types.Typ[types.Uint16], false},
+		{"2147483647", types.Typ[types.Int32], true},
+		{"2147483648", types.Typ[types.Int32], false},
+		{"4294967295", types.Typ[types.Uint32], true},
+		{"4294967296", types.Typ[types.Uint32], false},
+		{"9223372036854775807", types.Typ[types.Int], true},
+		{"9223372036854775808", types.Typ[types.Int64], false},
+		{"18446744073709551615", types.Typ[types.Uint64], true},
+		{"18446744073709551616", types.Typ[types.Uint], false},
+		{"9223372036854775808", types.Typ[types.UntypedInt], false}, // as int
+		{"1", types.Typ[types.Float64], true},
+		{"1", types.Typ[types.Complex128], true},
+		{"1", types.Typ[types.String], false},
+		{"1", types.NewSlice(types.Typ[types.Int]), false},
+	} {
+		v := big(strings.TrimPrefix(c.v, "-"))
+		if strings.HasPrefix(c.v, "-") {
+			v = constant.UnaryOp(token.SUB, v, 0)
+		}
+		if got := fits(v, c.t); got != c.want {
+			t.Errorf("fits(%s, %s) = %v, want %v", c.v, c.t, got, c.want)
+		}
+	}
+}
+
+// TestMoreStatementMutators: the other assignment operators, -- and the
+// clauses of a select.
+func TestMoreStatementMutators(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func Ops(x int, c chan int, d chan string) int {
+	n := 10
+	n -= x
+	n *= x
+	n /= x
+	n--
+	select {
+	case v := <-c:
+		n += v
+	case s := <-d:
+		n += len(s)
+	default:
+	}
+	return n
+}
+`, nil))
+	for _, k := range []string{
+		"Ops|AssignmentOperator|n -= x|n += x",
+		"Ops|AssignmentOperator|n *= x|n /= x",
+		"Ops|AssignmentOperator|n /= x|n *= x",
+		"Ops|UpdateOperator|n--|n++",
+		"Ops|BlockStatement|case v := <-c: n += v|case v := <-c:",
+		"Ops|BlockStatement|case s := <-d: n += len(s)|case s := <-d:",
+	} {
+		if !got[k] {
+			t.Errorf("no %s", k)
 		}
 	}
 }
