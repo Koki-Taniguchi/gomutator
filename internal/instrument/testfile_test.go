@@ -1,0 +1,142 @@
+package instrument
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+)
+
+// TestTestKind: which functions are tests, fuzz targets, benchmarks and
+// examples, the way go test finds them.
+func TestTestKind(t *testing.T) {
+	for _, c := range []struct{ decl, testing, want string }{
+		{"func TestA(t *testing.T) {}", "testing", "test"},
+		{"func Test(t *testing.T) {}", "testing", "test"},
+		{"func Test_a(t *testing.T) {}", "testing", "test"},
+		{"func Testa(t *testing.T) {}", "testing", ""},
+		{"func TestA(t *tt.T) {}", "tt", "test"},
+		{"func TestA(t *tt.T) {}", "testing", ""},
+		{"func TestA(t *testing.B) {}", "testing", ""},
+		{"func TestA(t testing.T) {}", "testing", ""},
+		{"func TestA(t *T) {}", "testing", ""},
+		{"func TestA(t *testing.T) error { return nil }", "testing", ""},
+		{"func TestA(t *testing.T, x int) {}", "testing", ""},
+		{"func (s S) TestA(t *testing.T) {}", "testing", ""},
+		{"func TestMain(m *testing.M) {}", "testing", ""},
+		{"func FuzzA(f *testing.F) {}", "testing", "fuzz"},
+		{"func FuzzA(t *testing.T) {}", "testing", ""},
+		{"func BenchmarkA(b *testing.B) {}", "testing", "bench"},
+		{"func ExampleA() {}", "testing", "example"},
+		{"func Example() {}", "testing", "example"},
+		{"func Examplea() {}", "testing", ""},
+		{"func ExampleA() int { return 0 }", "testing", ""},
+		{"func ExampleA(x int) {}", "testing", ""},
+		{"func Helper() {}", "testing", ""},
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\n"+c.decl+"\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := testKind(f.Decls[0].(*ast.FuncDecl), c.testing); got != c.want {
+			t.Errorf("%s (testing as %s): %q, want %q", c.decl, c.testing, got, c.want)
+		}
+	}
+}
+
+func instrumentTest(t *testing.T, src string) *TestFileResult {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/p_test.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+}
+
+// TestTestFileOutput: the whole rewritten file: Enter at the start of each
+// function taking a *testing.T (named), Pause and Enter around t.Parallel(),
+// EnterName in examples, Run(m) for m.Run() in TestMain.
+func TestTestFileOutput(t *testing.T) {
+	res := instrumentTest(t, `package p
+
+import tt "testing"
+
+func TestA(t *tt.T) {
+	t.Parallel()
+	t.Run("x", func(u *tt.T) {})
+	t.Run("y", func(_ *tt.T) {})
+	t.Cleanup(func() {})
+}
+
+func ExampleA() {}
+
+func TestMain(m *tt.M) { m.Run(); m.Run(1) }
+`)
+	want := "package p; import _gmrt \"example.com/m/gomutatorrt\"\n\n" +
+		"import tt \"testing\"\n\n" +
+		"func TestA(t *tt.T) {_gmrt.Enter(t); \n" +
+		"\t_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)\n" +
+		"\tt.Run(\"x\", func(u *tt.T) {_gmrt.Enter(u); })\n" +
+		"\tt.Run(\"y\", func(_ *tt.T) {})\n" +
+		"\tt.Cleanup(func() {})\n" +
+		"}\n\n" +
+		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
+		"func TestMain(m *tt.M) { _gmrt.Run(m); m.Run(1) }\n"
+	if string(res.Out) != want {
+		t.Errorf("output:\n%s\nwant:\n%s", res.Out, want)
+	}
+	var names []string
+	for _, tf := range res.Tests {
+		names = append(names, tf.Name+":"+tf.File+":"+itoa(tf.Line))
+	}
+	if strings.Join(names, ",") != "TestA:p/p_test.go:5,ExampleA:p/p_test.go:12" || !res.HasTestMain || res.Package != "p" {
+		t.Errorf("tests %v, TestMain %v, package %s", names, res.HasTestMain, res.Package)
+	}
+}
+
+// TestTestFileWithoutTesting: under _ or . or without the testing import,
+// no parameter is taken for a *testing.T; a file without anything to add is
+// left as it is.
+func TestTestFileWithoutTesting(t *testing.T) {
+	for _, imp := range []string{`import _ "testing"`, `import . "testing"`, ``} {
+		res := instrumentTest(t, "package p\n\n"+imp+"\n\nfunc helper(t *testing.T) {}\n")
+		if res.Out != nil {
+			t.Errorf("%q: changed:\n%s", imp, res.Out)
+		}
+	}
+}
+
+// TestSupportHash: what is not a test (helpers, types, variables, TestMain)
+// counts for every test; a test's own function and benchmarks do not.
+func TestSupportHash(t *testing.T) {
+	base := `package p
+
+import "testing"
+
+var x = 1
+
+func helper() int { return 1 }
+
+func TestA(t *testing.T) { _ = helper() }
+
+func BenchmarkA(b *testing.B) {}
+`
+	h := instrumentTest(t, base).SupportHash
+	if len(h) != 16 {
+		t.Errorf("hash %q", h)
+	}
+	for change, same := range map[string]bool{
+		strings.Replace(base, "_ = helper()", "_ = helper() + 1", 1):                                     true, // a test's own function
+		strings.Replace(base, "BenchmarkA(b *testing.B) {}", "BenchmarkA(b *testing.B) { b.Skip() }", 1): true,
+		strings.Replace(base, "return 1", "return 2", 1):                                                 false, // a helper
+		strings.Replace(base, "var x = 1", "var x = 2", 1):                                               false,
+		strings.Replace(base, "package p", "package p_test", 1):                                          false,
+		base + "\nfunc TestMain(m *testing.M) { m.Run() }\n":                                             false,
+	} {
+		if got := instrumentTest(t, change).SupportHash; (got == h) != same {
+			t.Errorf("same hash %v, want %v, after:\n%s", got == h, same, change)
+		}
+	}
+}

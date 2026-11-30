@@ -255,3 +255,103 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 		t.Errorf("FnValue:\n%s\nwant:\n%s", strings.Join(fn, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestAridStatements: a function that only logs, or only computes what it
+// logs, has no mutants; one that does anything else has. Logging is print,
+// println, fmt.Print*, fmt.Fprint* to os.Stdout or os.Stderr, the log and
+// log/slog packages, and the --arid-callee patterns.
+func TestAridStatements(t *testing.T) {
+	src := `package p
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"os"
+)
+
+type logger struct{}
+
+func (l *logger) Logf(string)    {}
+func (l logger) Other(string)    {}
+func helper() int                { return 1 }
+
+func Print()               { print("x") }
+func Println()             { println("x") }
+func FmtPrint()            { fmt.Print("x") }
+func FmtPrintf()           { fmt.Printf("x") }
+func FmtPrintln()          { fmt.Println("x") }
+func Log()                 { log.Print("x") }
+func Slog()                { slog.Info("x") }
+func Stderr()              { fmt.Fprintln(os.Stderr, "x") }
+func Stdout()              { fmt.Fprintf(os.Stdout, "x") }
+func Writer(w io.Writer)   { fmt.Fprintln(w, "x") }
+func Stdin()               { fmt.Fprintln(os.Stdin, "x") }
+func Deferred()            { defer fmt.Println("x") }
+func Go()                  { go fmt.Println("x") }
+func Block()               { { fmt.Println("x") } }
+func LogIf(ok bool)        { if ok { fmt.Println("a") } else { fmt.Println("b") } }
+func MixedIf(ok bool)      { if ok { fmt.Println("a") } else { helper() } }
+func Custom(l *logger)     { l.Logf("x") }
+func NotCustom(l *logger)  { l.Other("x") }
+func Iface(l interface{ Log(string) }) { l.Log("x") }
+
+func Counts(xs []int) {
+	var n int
+	var m = 0
+	for _, x := range xs {
+		n += x
+		m++
+	}
+	for i := 0; i < len(xs); i++ {
+		m += i
+	}
+	{
+		n++
+	}
+	_ = m
+	log.Println(n, m)
+}
+
+func Kept(xs []int) int {
+	n := 0
+	for _, x := range xs {
+		n += x
+	}
+	log.Println(n)
+	return n
+}
+
+func Init(f func() error) error {
+	if err := f(); err != nil {
+		return err
+	}
+	return nil
+}
+`
+	res := instrumentSrc(t, src, &Options{AridCallees: []string{"example.com/m/p.logger.Logf", "example.com/m/p.?.Log"}})
+	has := map[string]bool{}
+	conds := map[string]bool{}
+	for _, m := range res.Mutants {
+		if m.Mutator != "FnValue" {
+			has[m.Func] = true
+		}
+		if m.Func == "Init" && m.Mutator == "ConditionalExpression" {
+			conds[m.Original] = true
+		}
+	}
+	for fn, want := range map[string]bool{
+		"Print": false, "Println": false, "FmtPrint": false, "FmtPrintf": false, "FmtPrintln": false,
+		"Log": false, "Slog": false, "Stderr": false, "Stdout": false, "Writer": true, "Stdin": true,
+		"Deferred": false, "Go": false, "Block": false, "LogIf": false, "MixedIf": true,
+		"Custom": false, "NotCustom": true, "Iface": false, "Counts": false, "Kept": true,
+	} {
+		if has[fn] != want {
+			t.Errorf("%s: mutants %v, want %v", fn, has[fn], want)
+		}
+	}
+	if !conds["err != nil"] {
+		t.Error("Init: the condition of an if that does not only log is not mutated")
+	}
+}
