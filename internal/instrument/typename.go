@@ -12,12 +12,7 @@ import (
 // not imported under a usable name get an alias import; their paths are
 // appended to c.needs.
 func (c *collector) typeExpr(t types.Type, pos token.Pos) (string, bool) {
-	if b, ok := t.(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
-		if b.Kind() == types.UntypedNil {
-			return "", false
-		}
-		t = types.Default(t)
-	}
+	t = types.Default(t) // an untyped nil stays untyped: not nameable
 	if !c.nameable(t, pos, map[types.Type]bool{}) {
 		return "", false
 	}

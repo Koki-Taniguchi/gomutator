@@ -140,9 +140,11 @@ func (g *progGen) expr(typ string, depth int) string {
 		if leaf {
 			return g.pick("x", "y", "1.5", "2.0")
 		}
-		switch g.r.IntN(4) {
+		switch g.r.IntN(5) {
 		case 0:
-			return "(" + g.expr("float64", d) + " " + g.pick("+", "-", "*", "/") + " " + g.br() + g.expr("float64", d) + ")"
+			return "(" + g.expr("float64", d) + " " + g.pick("+", "-", "*") + " " + g.br() + g.expr("float64", d) + ")"
+		case 4:
+			return "(" + g.expr("float64", d) + " / " + g.pick("x", "y") + ")"
 		case 1:
 			return "math." + g.pick("Max", "Min") + "(" + g.expr("float64", d) + ", " + g.expr("float64", d) + ")"
 		case 2:
@@ -161,7 +163,8 @@ type genFunc struct {
 
 // program writes n functions F0..Fn-1: "return <expr>", an if whose
 // condition decides between two returns, or (for int and bool results) a
-// loop with assignments, an else, a switch, continue and break.
+// loop with assignments, a call, an if with an init statement, an else, a
+// switch, continue and break.
 func (g *progGen) program(n int) (string, []genFunc) {
 	var b strings.Builder
 	b.WriteString("package p\n\nimport (\n\t\"bytes\"\n\t\"math\"\n\t\"strings\"\n)\n\nvar _, _, _ = bytes.Equal, math.Abs, strings.Count\n\nconst (\n\tk1 = 2\n\tk2 = \"b\"\n\tk3 = true\n)\n")
@@ -192,7 +195,13 @@ func (g *progGen) loop(typ string) []string {
 	}
 	return []string{
 		"\tn := 0",
+		"\tinc := func(d int) { n += d }",
 		"\tfor i, v := range []int{a, b, c} {",
+		"\t\tn += " + g.expr("int", 2),
+		"\t\tinc(" + g.expr("int", 2) + ")",
+		"\t\tif m := " + g.expr("int", 2) + "; m > " + g.expr("int", 0) + " {",
+		"\t\t\tn -= m",
+		"\t\t}",
 		"\t\tif " + g.expr("bool", 2) + " {",
 		"\t\t\tn = n + v*" + g.expr("int", 0),
 		"\t\t} else {",

@@ -107,9 +107,11 @@ with `--only <id>` after writing a test.
 | NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, a file permission, nor a value another `case` has) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
-Constant expressions are not mutated (a constant context cannot hold a
-switch), nor are the calls of `defer` and `go` statements themselves (their
-arguments are evaluated where the statement runs). Bodies that must end a
+Literals returned beside an error that is not nil (`return "", err`) are not
+mutated: a caller that checks the error never looks at them. Constant
+expressions are not mutated (a constant context cannot hold a switch), nor
+are the calls of `defer` and `go` statements themselves (their arguments are
+evaluated where the statement runs). Bodies that must end a
 function (the final `switch` of a function with results) are not removed,
 nor is a `continue` of a final `for {}` swapped.
 

@@ -242,6 +242,17 @@ func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAnd
 	return vs
 }
 
+// besideError reports whether e is returned with an error that is not nil
+// (return "", err): a caller that checks the error does not look at e.
+func (c *collector) besideError(e ast.Expr) bool {
+	ret, ok := c.parent(0).(*ast.ReturnStmt)
+	if !ok {
+		return false
+	}
+	last := ret.Results[len(ret.Results)-1]
+	return last != e && !c.info.Types[last].IsNil() && types.Identical(c.info.TypeOf(last), types.Universe.Lookup("error").Type())
+}
+
 // notOtherCase drops the variants of a literal in a switch's case list that
 // equal another case: the mutant would not be a valid program (a duplicate
 // case).

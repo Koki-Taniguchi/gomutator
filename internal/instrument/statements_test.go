@@ -59,6 +59,10 @@ func E() {
 	if true {
 		return
 	}
+	_ = func() {
+		x := 0
+		x++
+	}
 	_ = func() int {
 		x := 0
 		switch x { // T
@@ -76,8 +80,10 @@ func E() {
 		t.Fatal(err)
 	}
 	var got, want []int
-	for s := range terminalStmts(f) {
-		got = append(got, fset.Position(s.Pos()).Line)
+	for s, terminal := range terminalStmts(f) {
+		if terminal {
+			got = append(got, fset.Position(s.Pos()).Line)
+		}
 	}
 	for i, line := range strings.Split(src, "\n") {
 		if strings.HasSuffix(line, "// T") {

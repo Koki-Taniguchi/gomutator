@@ -116,7 +116,7 @@ import (
 	"sync"
 )
 
-func Kept(f *os.File, w *bufio.Writer, mu *sync.RWMutex, wg *sync.WaitGroup, bb *bytes.Buffer, ctx context.Context, other func()) {
+func Kept(f *os.File, w *bufio.Writer, mu *sync.RWMutex, wg *sync.WaitGroup, bb *bytes.Buffer, ctx context.Context, other func(), m map[string]int, e error) {
 	_, cancel := context.WithCancel(ctx)
 	cancel()
 	f.Close()
@@ -126,7 +126,10 @@ func Kept(f *os.File, w *bufio.Writer, mu *sync.RWMutex, wg *sync.WaitGroup, bb 
 	mu.RUnlock()
 	wg.Done()
 	bb.Grow(1)
+	defer func() { recover() }()
 	bb.Reset()
+	delete(m, "k")
+	e.Error()
 	other()
 	println("x")
 	print("x")
@@ -144,8 +147,8 @@ func Kept(f *os.File, w *bufio.Writer, mu *sync.RWMutex, wg *sync.WaitGroup, bb 
 		}
 	}
 	sort.Strings(removed)
-	if strings.Join(removed, ",") != "bb.Reset(),other()" {
-		t.Errorf("call statements removed: %v, want bb.Reset() and other()", removed)
+	if strings.Join(removed, ",") != `bb.Reset(),delete(m, "k"),e.Error(),other()` {
+		t.Errorf("call statements removed: %v, want bb.Reset(), delete, e.Error() and other()", removed)
 	}
 }
 
@@ -353,5 +356,49 @@ func Init(f func() error) error {
 	}
 	if !conds["err != nil"] {
 		t.Error("Init: the condition of an if that does not only log is not mutated")
+	}
+}
+
+// TestLiteralsBesideErrors: a literal returned with an error that is not nil
+// (return "", err) is not mutated: a caller that checks the error does not
+// look at it. Beside a nil error or a bool, it is.
+func TestLiteralsBesideErrors(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import (
+	"errors"
+	"fmt"
+)
+
+const unknown = -1
+
+var errEmpty = errors.New("empty")
+
+func Parse(s string) (int, string, error) {
+	if s == "" {
+		return 0, "none", errEmpty
+	}
+	if s == "?" {
+		return unknown, "?", fmt.Errorf("bad %s", s)
+	}
+	if s == "x" {
+		return 1, "x", nil
+	}
+	return 2, s, nil
+}
+
+func Pair() (string, bool) { return "a", false }
+`, nil)
+	byLine := map[int]int{}
+	for _, m := range res.Mutants {
+		switch m.Mutator {
+		case "StringLiteral", "NumberLiteral", "NamedConstant", "BooleanLiteral":
+			byLine[m.Line]++
+		}
+	}
+	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true} {
+		if (byLine[line] > 0) != want {
+			t.Errorf("line %d: %d literal mutants, want some: %v", line, byLine[line], want)
+		}
 	}
 }

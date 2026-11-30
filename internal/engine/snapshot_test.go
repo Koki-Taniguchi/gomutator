@@ -17,7 +17,7 @@ func TestLoadSnapshot(t *testing.T) {
 	for name, content := range map[string]string{
 		"not json":      "{",
 		"other version": `{"version": 99, "env": "x", "mutants": {"k": {"status": "Killed"}}}`,
-		"no maps":       `{"version": 1, "env": "x"}`,
+		"no maps":       `{"version": 1, "env": "x", "hashes": null, "packages": null, "tests": null, "binaries": null, "mutants": null}`,
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -25,7 +25,7 @@ func TestLoadSnapshot(t *testing.T) {
 		}
 		s := loadSnapshot(path)
 		if name == "no maps" {
-			if s.Env != "x" || s.Hashes == nil || s.Packages == nil || s.Tests == nil || s.Binaries == nil || s.Mutants == nil {
+			if s.Env != "x" || s.CoverageRev != 0 || s.Hashes == nil || s.Packages == nil || s.Tests == nil || s.Binaries == nil || s.Mutants == nil {
 				t.Errorf("%s: %+v", name, s)
 			}
 			continue

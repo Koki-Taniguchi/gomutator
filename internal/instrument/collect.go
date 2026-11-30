@@ -953,6 +953,9 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 // non-constant context.
 func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	c.needs = nil
+	if c.besideError(e) {
+		return
+	}
 	var vs []variant
 	switch x := e.(type) {
 	case *ast.BasicLit:
@@ -1085,11 +1088,8 @@ func (c *collector) removable(call *ast.CallExpr) bool {
 	fun := ast.Unparen(call.Fun)
 	if id, ok := fun.(*ast.Ident); ok {
 		if b, ok := c.info.Uses[id].(*types.Builtin); ok {
-			switch b.Name() {
-			case "panic", "print", "println", "recover":
-				return false
-			}
-			return true
+			// print and println statements are logging, left out before.
+			return b.Name() != "panic" && b.Name() != "recover"
 		}
 	}
 	if t := c.info.TypeOf(fun); t != nil {

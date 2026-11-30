@@ -107,22 +107,25 @@ func TestReadHash(t *testing.T) {
 // workers' variables).
 func TestTestLogReads(t *testing.T) {
 	root := "/work/m"
-	e := &engine{root: root, cache: root + "/.gomutator", goroot: "/goroot", modCache: "/gomod",
+	path := filepath.Join(t.TempDir(), "test.log")
+	missing := filepath.Join(t.TempDir(), "none")
+	t.Setenv("GOTMPDIR", "/gotmp") // after TempDir, which uses it
+	e := &engine{root: root, cache: root + "/.gomutator/", goroot: "/goroot", modCache: "/gomod",
 		cfg: Config{WorkerEnv: []string{"DB=test_{worker}"}}}
-	log := "# test log\n" +
-		"getenv HOME\ngetenv TMPDIR\ngetenv DB\ngetenv GOMUTATOR_MODE\n" +
+	log := "noise\ngetenv\n# test log\n" +
+		"getenv HOME\ngetenv TMPDIR\ngetenv GOTMPDIR\ngetenv TMP\ngetenv TEMP\ngetenv DB\ngetenv GOMUTATOR_MODE\n" +
+		"open /gotmp/b001/x\nopen /proc/self/status\nstat /sys/kernel\nopen /etc/../etc/passwd\n" +
 		"open testdata/a.json\nstat ../migrations/1.sql\n" +
 		"chdir sub\nopen c.txt\nchdir /work/m\nstat go.mod\n" +
 		"open /goroot/src/fmt/print.go\nopen /gomod/x@v1/x.go\nopen /work/m/.gomutator/bin/x\n" +
 		"open " + filepath.Join(os.TempDir(), "scratch") + "\nopen /dev/null\nopen /etc/hosts\n" +
 		"noise\n"
-	path := filepath.Join(t.TempDir(), "test.log")
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := e.testLogReads(path, "/work/m/pkg")
 	want := map[string]bool{"env:HOME": true, "file:pkg/testdata/a.json": true, "file:migrations/1.sql": true,
-		"file:pkg/sub/c.txt": true, "file:go.mod": true, "file:/etc/hosts": true}
+		"file:pkg/sub/c.txt": true, "file:go.mod": true, "file:/etc/hosts": true, "file:/etc/passwd": true}
 	if len(got) != len(want) {
 		t.Errorf("reads %v, want %v", got, want)
 	}
@@ -131,7 +134,13 @@ func TestTestLogReads(t *testing.T) {
 			t.Errorf("no %s in %v", k, got)
 		}
 	}
-	if e.testLogReads(filepath.Join(t.TempDir(), "none"), root) != nil {
+	if e.testLogReads(missing, root) != nil {
 		t.Error("reads from a missing log")
+	}
+	// Directories not known (empty) skip nothing.
+	t.Setenv("GOTMPDIR", "")
+	e = &engine{root: root}
+	if got := e.testLogReads(path, "/work/m/pkg"); !got["file:/goroot/src/fmt/print.go"] || !got["file:pkg/testdata/a.json"] {
+		t.Errorf("with no directories to skip: %v", got)
 	}
 }
