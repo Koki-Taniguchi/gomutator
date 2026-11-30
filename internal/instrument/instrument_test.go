@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -914,6 +915,46 @@ func Fail() error { return errors.New(prefix) }
 		"Double twice -> 7":  false, // a constant expression
 		"Buf limit -> 4":     false, // a capacity
 		`Fail prefix -> ""`:  false, // an error message
+	} {
+		if got[k] != want {
+			t.Errorf("%s: %v, want %v", k, got[k], want)
+		}
+	}
+}
+
+// TestPermissionsAndUsageKept: a file permission and a flag's usage text are
+// not mutated: one more permission bit, or another help text, is noise.
+func TestPermissionsAndUsageKept(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import (
+	"flag"
+	"os"
+)
+
+func Setup(fs *flag.FlagSet) (*string, int) {
+	name := fs.String("name", "def", "the usage")
+	flag.Bool("b", false, "more usage")
+	_ = os.MkdirAll("d", 0o755)
+	_ = os.WriteFile("f", nil, 0o644)
+	return name, 0o755
+}
+`, nil)
+	got := map[string]bool{}
+	for _, m := range res.Mutants {
+		if m.Mutator == "StringLiteral" || m.Mutator == "NumberLiteral" {
+			got[strconv.Itoa(m.Line)+" "+m.Original+" -> "+m.Replacement] = true
+		}
+	}
+	for k, want := range map[string]bool{
+		`9 "name" -> ""`:        true,
+		`9 "def" -> ""`:         true,
+		`10 "b" -> ""`:          true,
+		`9 "the usage" -> ""`:   false,
+		`10 "more usage" -> ""`: false,
+		"11 0o755 -> 494":       false, // an os.FileMode
+		"12 0o644 -> 421":       false,
+		"13 0o755 -> 494":       true, // an int
 	} {
 		if got[k] != want {
 			t.Errorf("%s: %v, want %v", k, got[k], want)

@@ -38,7 +38,7 @@ const Version = "0.1.1"
 // reused only where the new coverage and fingerprints still support them.
 const (
 	verdictRev  = "0.1.0" // the version in the cache key until 0.1.0
-	coverageRev = 2       // 2: NamedConstant
+	coverageRev = 3       // 2: NamedConstant; 3: no permissions, usage texts
 )
 
 // Config is the configuration of a run.

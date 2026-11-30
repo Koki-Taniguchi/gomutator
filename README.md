@@ -94,7 +94,7 @@ with `--only <id>` after writing a test.
 | LogicalOperator | `&&`↔`\|\|` |
 | ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
-| StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages) |
+| StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |
 | MethodExpression | `strings.HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `strings.Trim*(s, …)`→`s`, `min`↔`max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=` |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
@@ -104,7 +104,7 @@ with `--only <id>` after writing a test.
 | BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
 | LoopControl | `break`↔`continue` of the innermost loop |
 | ErrorReturn | `return …, err`→`return …, nil` |
-| NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, nor a value another `case` has) |
+| NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, a file permission, nor a value another `case` has) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
 Constant expressions are not mutated (a constant context cannot hold a

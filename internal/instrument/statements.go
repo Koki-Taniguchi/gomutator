@@ -178,9 +178,13 @@ func (c *collector) errorReturn(s *ast.ReturnStmt) {
 }
 
 // numberVariants moves an integer literal by one, within its type, except
-// where the number is a size hint (the capacity of make) or must stay
-// constant (an array literal's index).
+// where the number is a size hint (the capacity of make), must stay constant
+// (an array literal's index) or is a file permission (one bit more or less
+// is noise to a test).
 func (c *collector) numberVariants(e ast.Expr, tv types.TypeAndValue) []variant {
+	if n, ok := types.Unalias(tv.Type).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "io/fs" && n.Obj().Name() == "FileMode" {
+		return nil
+	}
 	switch p := c.parent(0).(type) {
 	case *ast.CallExpr:
 		if id, ok := ast.Unparen(p.Fun).(*ast.Ident); ok && len(p.Args) > 1 {
@@ -220,7 +224,7 @@ func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAnd
 	case constant.Int:
 		vs = c.numberVariants(e, tv)
 	case constant.String:
-		if c.messageArg() {
+		if c.messageArg(e) {
 			return nil
 		}
 		to := `""`

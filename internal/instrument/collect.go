@@ -961,7 +961,7 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 			if vs = c.numberVariants(e, tv); len(vs) == 0 {
 				return
 			}
-		case x.Kind != token.STRING || c.messageArg():
+		case x.Kind != token.STRING || c.messageArg(e):
 			return
 		case constant.StringVal(tv.Value) == "":
 			vs = []variant{{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}}
@@ -1020,12 +1020,19 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	c.addVariants(s, e, vs...)
 }
 
-// messageArg reports whether the literal being visited is an argument of
-// errors.New, fmt.Errorf or panic: mutating error messages is mostly noise.
-func (c *collector) messageArg() bool {
+// messageArg reports whether e is an argument of errors.New, fmt.Errorf or
+// panic, or a usage text (a parameter named usage, as in flag): mutating
+// messages is mostly noise.
+func (c *collector) messageArg(e ast.Expr) bool {
 	call, ok := c.parent(0).(*ast.CallExpr)
 	if !ok {
 		return false
+	}
+	if fn := c.callee(call); fn != nil {
+		params := fn.Type().(*types.Signature).Params()
+		if i := slices.Index(call.Args, e); i >= 0 && i < params.Len() && params.At(i).Name() == "usage" {
+			return true
+		}
 	}
 	switch f := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
