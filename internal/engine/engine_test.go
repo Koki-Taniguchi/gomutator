@@ -891,6 +891,22 @@ func TestChildProcessCoverage(t *testing.T) {
 	}
 }
 
+// TestTestsThatReachNoMutantDoNotRun: the tests of a binary that links no
+// package with mutants are not run (gomutator's own runtime package has such
+// tests, which fail under the runtime's variables); tests in a package of
+// their own that import mutated packages are.
+func TestTestsThatReachNoMutantDoNotRun(t *testing.T) {
+	dir := module(t, map[string]string{
+		"add/add.go":        "package add\n\nfunc Add(a, b int) int { return a + b }\n",
+		"e2e/e2e_test.go":   "package e2e\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/add\"\n)\n\nfunc TestAdd(t *testing.T) {\n\tif add.Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"lone/lone_test.go": "package lone\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestEnv(t *testing.T) {\n\tif os.Getenv(\"GOMUTATOR_MODE\") != \"\" {\n\t\tt.Fatal(\"run by gomutator\")\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("a + b -> a - b: %s, want Killed by the e2e test", m.Status)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {

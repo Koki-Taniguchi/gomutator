@@ -119,16 +119,17 @@ type Timing struct {
 }
 
 type pkgData struct {
-	list      *listPkg
-	target    bool
-	probeOnly bool // instrumented with entry probes only, not mutated
-	shared    bool // a --serial-on package
-	files     []*FileState
-	testFiles []*instrument.TestFileResult
-	tests     []*TestState
-	inputHash string
-	declHash  string
-	tpkg      *instrument.Package
+	list       *listPkg
+	target     bool
+	probeOnly  bool // instrumented with entry probes only, not mutated
+	shared     bool // a --serial-on package
+	mutantless bool // its test binary links no package with mutants
+	files      []*FileState
+	testFiles  []*instrument.TestFileResult
+	tests      []*TestState
+	inputHash  string
+	declHash   string
+	tpkg       *instrument.Package
 }
 
 type engine struct {
@@ -352,6 +353,9 @@ func (e *engine) discover(ctx context.Context) error {
 	e.pkgs = map[string]*pkgData{}
 	e.modOf, e.testDeps = map[string]string{}, map[string][]string{}
 	for _, p := range list {
+		if p.Error != nil && !p.DepOnly && p.ForTest == "" {
+			return fmt.Errorf("%s: %s", p.ImportPath, p.Error.Err) // as go test fails
+		}
 		if m := moduleOf(p); m != "" && p.ForTest == "" {
 			e.modOf[p.ImportPath] = m
 		}
@@ -380,6 +384,17 @@ func (e *engine) discover(ctx context.Context) error {
 		e.order = append(e.order, p.ImportPath)
 	}
 	sort.Strings(e.order)
+	// A test binary that links no package with mutants cannot detect one,
+	// and is not run (the tests of gomutator's own runtime would see the
+	// variables meant for the copy in the overlay).
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		d.mutantless = !slices.ContainsFunc(append([]string{ip}, e.testDeps[ip]...), func(dep string) bool {
+			dep, _, _ = strings.Cut(dep, " ") // "p [q.test]"
+			p := e.pkgs[dep]
+			return p != nil && p.target && !p.probeOnly
+		})
+	}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.target && !d.tested() {
@@ -440,7 +455,7 @@ func readAccepted(path string) (map[string]string, error) {
 }
 
 func (d *pkgData) tested() bool {
-	return !d.list.DepOnly && (len(d.list.TestGoFiles) > 0 || len(d.list.XTestGoFiles) > 0)
+	return !d.list.DepOnly && !d.mutantless && (len(d.list.TestGoFiles) > 0 || len(d.list.XTestGoFiles) > 0)
 }
 
 func (e *engine) rel(abs string) string {
