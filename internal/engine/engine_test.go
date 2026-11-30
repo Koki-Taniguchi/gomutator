@@ -927,6 +927,26 @@ func TestUnsavedCacheKeepsResults(t *testing.T) {
 	}
 }
 
+// TestMissingOverlaysInstrumentAgain: an unchanged package whose
+// instrumented files are gone from the cache is instrumented again.
+func TestMissingOverlaysInstrumentAgain(t *testing.T) {
+	dir := module(t, map[string]string{
+		"a/a.go":      "package a\n\nfunc Add(x, y int) int { return x + y }\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	run(t, dir, nil)
+	if err := os.RemoveAll(filepath.Join(dir, ".gomutator", "overlay")); err != nil {
+		t.Fatal(err)
+	}
+	// A changed test rebuilds the binary, from the instrumentation of the
+	// unchanged package.
+	edit(t, filepath.Join(dir, "a", "a_test.go"), "Add(2, 3) != 5", "Add(2, 3) != 5 || Add(1, 1) != 2")
+	res := run(t, dir, nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "x - y"); m.Status != Killed {
+		t.Errorf("x + y -> x - y: %s", m.Status)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {

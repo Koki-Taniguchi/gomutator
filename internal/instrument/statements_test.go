@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"slices"
@@ -86,5 +87,29 @@ func E() {
 	sort.Ints(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("terminal statements on lines %v, want %v", got, want)
+	}
+}
+
+// TestMParam: the name of TestMain's *testing.M, under the name testing is
+// imported as; none for other signatures.
+func TestMParam(t *testing.T) {
+	for _, c := range []struct{ params, testing, want string }{
+		{"m *testing.M", "testing", "m"},
+		{"mm *tt.M", "tt", "mm"},
+		{"m *testing.M", "tt", ""},
+		{"*testing.M", "testing", ""},
+		{"m testing.M", "testing", ""},
+		{"m *testing.T", "testing", ""},
+		{"m *M", "testing", ""},
+		{"a, b *testing.M", "testing", ""},
+		{"", "testing", ""},
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\nfunc TestMain("+c.params+") {}\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mParam(f.Decls[0].(*ast.FuncDecl).Type, c.testing); got != c.want {
+			t.Errorf("TestMain(%s) with testing as %s: %q, want %q", c.params, c.testing, got, c.want)
+		}
 	}
 }
