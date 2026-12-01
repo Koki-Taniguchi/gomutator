@@ -168,7 +168,14 @@ the snapshot knows of packages a run was not given is kept for a run on them.
 A verdict is reused when the function's hash is unchanged and the
 fingerprints of the tests it depends on are unchanged: the killer for a kill,
 the covering tests for a survivor (any subset of the tests it survived: fewer
-tests kill no more) and the same covering tests for a timeout. Tests whose fingerprints
+tests kill no more) and the same covering tests for a timeout. A mutant can
+take its tests into code the original never runs (a branch it turns), which
+no fingerprint hashes: the runtime notes the functions a mutant run enters
+(`GOMUTATOR_ENTERED`, written when `TestMain` ends; the entry probe runs before
+the uninstrumented copy is chosen), and the verdict keeps the hashes of those
+beyond what its tests' fingerprints hash, to be reused only while they are
+the same. A run that ends without `TestMain` (a panic, a timeout) notes
+nothing. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because
 reuse is checked against the stored fingerprints, a `--since` run can leave
 out-of-scope verdicts in the snapshot without them being trusted later.

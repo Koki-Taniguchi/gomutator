@@ -41,6 +41,9 @@ type fakeModule struct {
 	fails func(m instrument.Mutant, run []string) []string
 	// hangs reports whether mutant m's runs time out.
 	hangs func(m instrument.Mutant) bool
+	// enters returns the functions mutant m's runs enter besides those the
+	// tests run call (a branch it turns).
+	enters func(m instrument.Mutant) []string
 	// twinBreaks is a test that fails while the uninstrumented copies of
 	// the functions (twins) run, with a mutant or without.
 	twinBreaks string
@@ -426,6 +429,9 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 				return res
 			}
 		}
+		if out := getenv("GOMUTATOR_ENTERED"); out != "" {
+			f.writeEntered(e, rel, m, run, out)
+		}
 		var failing []string
 		if f.fails != nil {
 			failing = f.fails(m, run)
@@ -458,6 +464,30 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		}
 	}
 	return res
+}
+
+// writeEntered writes what the runtime would to GOMUTATOR_ENTERED for a run
+// of the tests run of package rel with mutant m: the scopes of the functions
+// they call, the initialization calls and m's runs enter.
+func (f *fakeModule) writeEntered(e *engine, rel string, m instrument.Mutant, run []string, out string) {
+	fns := slices.Clone(f.pkgs[rel].init)
+	for _, t := range run {
+		fns = append(fns, f.pkgs[rel].calls[t]...)
+	}
+	if f.enters != nil {
+		fns = append(fns, f.enters(m)...)
+	}
+	var b strings.Builder
+	for _, fs := range e.fileByRel {
+		for _, sc := range fs.Scopes {
+			if sc.Probe >= 0 && slices.Contains(fns, sc.Name) {
+				fmt.Fprintf(&b, "%s %d\n", fs.Rel, sc.Probe)
+			}
+		}
+	}
+	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+		f.t.Error(err)
+	}
 }
 
 // unprepared returns the tests of run that fail for want of the test they

@@ -391,3 +391,32 @@ func TestExitingAndFlush(t *testing.T) {
 		t.Errorf("exit codes %v", codes)
 	}
 }
+
+// TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
+// process entered are appended to the file when TestMain ends.
+func TestEntered(t *testing.T) {
+	reset(t)
+	out := filepath.Join(t.TempDir(), "entered")
+	if err := os.WriteFile(out, []byte("child 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	Dry, files, keys, enteredOut = false, nil, nil, out
+	flushOnce, flushErr = new(sync.Once), nil
+	t.Cleanup(func() { files, keys, enteredOut = nil, nil, "" })
+	f := Register("p/p.go", 1, 3)
+	Register("p/q.go", 0, 1)
+	f.S(1)
+	f.S(1)
+	f.S(2)
+	if code := Exiting(4); code != 4 {
+		t.Errorf("exit %d", code)
+	}
+	Exiting(0)
+	if b, err := os.ReadFile(out); err != nil || string(b) != "child 0\np/p.go 1\np/p.go 2\n" {
+		t.Errorf("entered %q, %v", b, err)
+	}
+	enteredOut = ""
+	if g := Register("p/r.go", 0, 1); g.entered != nil {
+		t.Error("recording without GOMUTATOR_ENTERED")
+	}
+}

@@ -11,6 +11,8 @@
 //	GOMUTATOR_OUT=<file>    where the dry run writes its records
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
+//	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
+//	                        entered ("<file key> <probe>" lines) when TestMain ends
 //
 // In the dry run, a process the tests start (a command built with go build or
 // go run under the overlay, a test binary run again) finds
@@ -43,6 +45,7 @@ var (
 	activeFile  string
 	activeLocal = -1
 	hitLimit    int64
+	enteredOut  string
 	actHits     atomic.Int64
 	// noTwin turns the uninstrumented copies of the functions off, for tests
 	// that see them (GOMUTATOR_NOTWIN).
@@ -133,6 +136,9 @@ func configure() {
 		}
 	}
 	hitLimit, _ = strconv.ParseInt(os.Getenv("GOMUTATOR_HITLIMIT"), 10, 64)
+	if !Dry {
+		enteredOut = os.Getenv("GOMUTATOR_ENTERED")
+	}
 }
 
 // startChild opens the records file of a process the tests started. If it
@@ -151,12 +157,13 @@ func startChild() {
 
 // File is the per-file state of an instrumented source file.
 type File struct {
-	idx    int32
-	active int
-	seen   []atomic.Uint32
-	inf    []atomic.Uint32
-	scopes []atomic.Uint32
-	counts []atomic.Int64
+	idx     int32
+	active  int
+	seen    []atomic.Uint32
+	inf     []atomic.Uint32
+	scopes  []atomic.Uint32
+	counts  []atomic.Int64
+	entered []atomic.Bool // outside the dry run, with GOMUTATOR_ENTERED
 }
 
 // Register is called once per instrumented file during package initialization.
@@ -177,6 +184,12 @@ func Register(key string, mutants, scopes int) *File {
 		if child != nil {
 			_, _ = child.WriteString("F " + strconv.Itoa(int(f.idx)) + " " + key + "\n")
 		}
+		mu.Unlock()
+	} else if enteredOut != "" {
+		f.entered = make([]atomic.Bool, scopes)
+		mu.Lock()
+		files = append(files, f)
+		keys = append(keys, key)
 		mu.Unlock()
 	}
 	return f
@@ -214,9 +227,13 @@ func (f *File) I(i int) {
 	add('I', f.idx, i, 1)
 }
 
-// S records that the current test entered scope (function) i.
+// S records that the current test entered scope (function) i; outside the
+// dry run, that the process entered it, with GOMUTATOR_ENTERED.
 func (f *File) S(i int) {
 	if !Dry {
+		if f.entered != nil && !f.entered[i].Load() {
+			f.entered[i].Store(true)
+		}
 		return
 	}
 	e := epoch.Load()
@@ -442,9 +459,16 @@ var flushOnce = new(sync.Once)
 var flushErr error
 
 // records writes the dry run's records, once; an error is also reported on
-// stderr.
+// stderr. Outside the dry run, it appends the functions entered to
+// GOMUTATOR_ENTERED, if set; that the file is missing tells a failure.
 func records() error {
-	if !Dry || child != nil {
+	if !Dry {
+		if enteredOut != "" {
+			flushOnce.Do(writeEntered)
+		}
+		return nil
+	}
+	if child != nil {
 		return nil
 	}
 	flushOnce.Do(func() {
@@ -453,6 +477,25 @@ func records() error {
 		}
 	})
 	return flushErr
+}
+
+func writeEntered() {
+	var b strings.Builder
+	mu.Lock()
+	for i, f := range files {
+		for j := range f.entered {
+			if f.entered[j].Load() {
+				b.WriteString(keys[i] + " " + strconv.Itoa(j) + "\n")
+			}
+		}
+	}
+	mu.Unlock()
+	out, err := os.OpenFile(enteredOut, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = out.WriteString(b.String()) // one write: a process the tests start may append too
+	_ = out.Close()
 }
 
 func flush(path string) error {

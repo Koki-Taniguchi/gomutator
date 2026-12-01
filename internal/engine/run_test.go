@@ -678,3 +678,25 @@ func TestSelectionBreaksKiller(t *testing.T) {
 		}
 	}
 }
+
+// TestEnteredUnderMutant: a verdict holds only while the functions its runs
+// entered beyond what its tests' fingerprints hash stay the same: a mutant
+// that turns a branch into code the original never runs.
+func TestEnteredUnderMutant(t *testing.T) {
+	p := calc()
+	p.src["calc.go"] += "\nfunc hidden() int { return 2 }\n"
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.fails = killAdd
+	f.enters = func(m instrument.Mutant) []string {
+		if m.Func == "Add" && m.Mutator == "ArithmeticOperator" {
+			return []string{"hidden"}
+		}
+		return nil
+	}
+	f.mustRun(nil)
+	f.write("calc/calc.go", strings.Replace(p.src["calc.go"], "return 2", "return 1", 1))
+	f.mustRun(nil)
+	if got := f.ran("run "); len(got) == 0 || slices.ContainsFunc(got, func(r string) bool { return !strings.HasPrefix(r, "run calc Add ArithmeticOperator ") }) {
+		t.Errorf("after hidden changed: %q", got)
+	}
+}

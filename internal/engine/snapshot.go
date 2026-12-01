@@ -107,6 +107,9 @@ type MutantState struct {
 	Covering  map[string]string `json:"covering,omitempty"` // test id -> test fingerprint when run
 	Duration  float64           `json:"duration,omitempty"`
 	Hits      int64             `json:"hits,omitempty"`
+	// Entered are the scopes its runs entered beyond what the fingerprints
+	// of its killer or covering tests hash, with their hashes then.
+	Entered map[string]string `json:"entered,omitempty"`
 }
 
 func newSnapshot() *Snapshot {

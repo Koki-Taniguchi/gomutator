@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -168,6 +169,11 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 	if old == nil || old.ScopeHash != scopeHash {
 		return false
 	}
+	for s, h := range old.Entered {
+		if e.scopeHash[s] != h {
+			return false
+		}
+	}
 	switch {
 	case old.Status == Killed && old.Killer != "":
 		k := old.Killer
@@ -267,6 +273,7 @@ type job struct {
 	killer    string
 	scopeHash string
 	cost      float64
+	entered   map[string]bool // scope keys the mutant runs entered
 }
 
 // execute decides every mutant: from coverage, from the cache, or by running it.
@@ -370,6 +377,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	e.baselines = map[string]*baselineRun{}
 	e.twinChecks, e.noTwin = map[string]*twinCheck{}, map[string]bool{}
 	e.killed = make([]bool, e.cfg.Jobs)
+	if err := os.MkdirAll(filepath.Join(e.cache, "entered"), 0o755); err != nil {
+		return err
+	}
 	for _, d := range e.pkgs {
 		if d.shared {
 			e.sharedDirs[e.rel(d.list.Dir)] = true
@@ -559,7 +569,11 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		st.Covering[id] = e.next.Tests[id].Fingerprint
 	}
 	start := time.Now()
-	defer func() { st.Duration = time.Since(start).Seconds() }()
+	j.entered = map[string]bool{}
+	defer func() {
+		st.Duration = time.Since(start).Seconds()
+		st.Entered = e.enteredBeyond(j.entered, st)
+	}()
 	for _, r := range e.plan(j) {
 		status, killer := e.runTests(ctx, j, r, worker, serial[r.pkg])
 		switch status {
@@ -801,9 +815,11 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	timeout := e.timeout(pkg, secs)
 	limit := max(e.hits[j.m.Key]*100, 1_000_000)
 	args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + filter}
+	entered := filepath.Join(e.cache, "entered", strconv.Itoa(worker))
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
-		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
+		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
+		"GOMUTATOR_ENTERED="+entered)
 	held := lock != nil && e.needsLock(pkg, names)
 	if held {
 		lock.Lock()
@@ -813,7 +829,10 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		if !mutant {
 			return e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
 		}
-		return e.runOn(ctx, worker, pkg, args, env, timeout)
+		_ = os.Remove(entered) // a run that writes none (a panic, a timeout) adds nothing
+		r := e.runOn(ctx, worker, pkg, args, env, timeout)
+		e.readEntered(entered, j.entered)
+		return r
 	}
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	switch {
@@ -849,6 +868,68 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		}
 	}
 	return v.status, v.killer, v.own
+}
+
+// readEntered adds to entered the scopes a mutant run wrote to path (see
+// GOMUTATOR_ENTERED in rt.go).
+func (e *engine) readEntered(path string, entered map[string]bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	byRel := map[string][]string{}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		rel, probe, ok := strings.Cut(line, " ")
+		p, err := strconv.Atoi(probe)
+		if !ok || err != nil {
+			continue
+		}
+		scopes, ok := byRel[rel]
+		if !ok {
+			_, scopes = e.localKeys(rel)
+			byRel[rel] = scopes
+		}
+		if 0 <= p && p < len(scopes) && scopes[p] != "" {
+			entered[scopes[p]] = true
+		}
+	}
+}
+
+// enteredBeyond returns, with their hashes, the scopes the mutant runs
+// entered that the fingerprints st's verdict is reused by do not hash: those
+// of the killer, or of the covering tests. A mutant can take its tests into
+// code the original never runs (a branch it turns), and the verdict holds
+// only while that code is the same.
+func (e *engine) enteredBeyond(entered map[string]bool, st *MutantState) map[string]string {
+	tests := slices.Collect(maps.Keys(st.Covering))
+	if st.Killer != "" {
+		tests = []string{st.Killer}
+	}
+	known := map[string]bool{}
+	for _, id := range tests {
+		t := e.next.Tests[id]
+		if t == nil {
+			continue
+		}
+		for _, s := range t.Scopes {
+			known[s] = true
+		}
+		if b := e.next.Binaries[t.Pkg]; b != nil {
+			for _, s := range b.Scopes {
+				known[s] = true
+			}
+		}
+	}
+	var out map[string]string
+	for s := range entered {
+		if !known[s] {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[s] = e.scopeHash[s]
+		}
+	}
+	return out
 }
 
 // binaryTests returns the top-level tests of pkg's binary and their dry-run

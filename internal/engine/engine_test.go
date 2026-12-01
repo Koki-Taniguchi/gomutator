@@ -712,3 +712,21 @@ func TestTestMainAndInitializers(t *testing.T) {
 		}
 	}
 }
+
+// TestEnteredOnlyUnderMutant: a kill that went through a function only the
+// mutant runs is decided again once that function changes, as without the
+// cache.
+func TestEnteredOnlyUnderMutant(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc F(x int) int {\n\tif x == 0 {\n\t\treturn hidden()\n\t}\n\treturn 1\n}\n\nfunc hidden() int { return 2 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) != 1 {\n\t\tt.Fatal(F(1))\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Fatalf("x != 0: %s/%s, want Killed", m.Status, m.Reason)
+	}
+	edit(t, filepath.Join(dir, "calc", "calc.go"), "return 2", "return 1")
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 once hidden returns 1: %s/%s, want Survived", m.Status, m.Reason)
+	}
+}

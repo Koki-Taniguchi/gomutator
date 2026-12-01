@@ -47,7 +47,11 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - **The hashes are adequate** (`Adequate` in `Cache`). A test's outcome
   against a mutant depends only on the mutant's function and on what the
   test's fingerprint hashes: the test, its support code and testdata, the
-  functions it ran, and the declarations of its binary's packages. What else
+  functions it ran, and the declarations of its binary's packages. A mutant
+  can take a test into functions the original never runs; the hashes of those
+  its runs entered are kept with the verdict (`MutantState.Entered`) and
+  checked with the fingerprints, which the model folds into `fp`. A run that
+  ends in a panic or a timeout notes none of them. What else
   a test reads (environment, services, files outside testdata) is outside the
   model; `--cache-key` brings it in.
 

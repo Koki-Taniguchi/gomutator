@@ -6,7 +6,8 @@ fingerprints of the tests that ran it (`MutantState` in
 internal/engine/snapshot.go), and reused while they still match
 (`reusable` in exec.go). This is sound under one assumption about the hashes,
 `Adequate`: a test's outcome against a mutant is a function of the mutant's
-function and of what the test's fingerprint hashes. Everything else the
+function and of what the test's fingerprint hashes (with the functions the
+mutant's runs entered beyond it, `MutantState.Entered`, folded into `fp`). Everything else the
 outcome depends on (environment, services, files outside testdata) is
 outside the model; `--cache-key` is how a user brings it in.
 
