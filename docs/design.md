@@ -363,4 +363,7 @@ lock while other mutants could run.
 - Tests that need two parallel tests to run at once can hang the dry run.
 - `//line` directives are not followed: positions are the file's own lines,
   as Git counts them (`--since`), and a file with one has no uninstrumented
-  copies of its functions.
+  copies of its functions. A compile error in such a file is reported at the
+  directive's position, which `disableFailingSites` cannot map to a site: the
+  build fails. Generated files have no mutants, so only hand-written files
+  with directives meet it.

@@ -301,7 +301,12 @@ what `golang.org/x/tools/go/packages` does internally.
   on the module see the instrumented code too.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
-- `//line` directives are not followed.
+- `//line` directives are not followed: positions are the file's own lines,
+  as `git diff` counts them for `--since`. A file with one has no
+  uninstrumented copies of its functions, and a site after one that does
+  not compile stops the run, since the compiler names the position the
+  directive gives. Generated files (`// Code generated ... DO NOT EDIT.`), where these
+  directives usually are, have no mutants.
 
 ## Development
 
