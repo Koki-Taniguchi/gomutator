@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,99 +22,88 @@ import (
 // new or changed tests, and tests that ran a function (or a package's
 // declarations) that changed since the last run.
 func (e *engine) affectedTests() map[string]bool {
+	c := e.staleCode()
 	affected := map[string]bool{}
-	oldScope := map[string]string{}
-	for _, ps := range e.snap.Packages {
-		for _, f := range ps.Files {
-			for _, s := range f.Scopes {
-				oldScope[s.Key] = s.Hash
-			}
-		}
-	}
-	changed := map[string]bool{}
-	for k, h := range oldScope {
-		if e.scopeHash[k] != h {
-			changed[k] = true
-		}
-	}
-	// A function with mutants it did not have (a removed gomutator:ignore
-	// comment) has the same hash; its tests' coverage lacks them.
-	oldKeys := map[string]bool{}
-	for _, ps := range e.snap.Packages {
-		for _, f := range ps.Files {
-			for _, m := range f.Mutants {
-				oldKeys[m.Key] = true
-			}
-		}
-	}
 	for _, ip := range e.order {
-		for _, f := range e.pkgs[ip].files {
-			for _, m := range f.Mutants {
-				if !oldKeys[m.Key] {
-					changed[m.Scope] = true
-				}
-			}
-		}
-	}
-	declChanged := map[string]bool{} // package directories, relative
-	for ip, d := range e.pkgs {
-		if !d.target {
-			continue
-		}
-		if old := e.snap.Packages[ip]; old == nil || old.DeclHash != d.declHash {
-			declChanged[e.rel(d.list.Dir)] = true
-		}
-	}
-	for ip, ps := range e.snap.Packages {
-		if d, ok := e.pkgs[ip]; !ok || !d.target {
-			for _, f := range ps.Files {
-				declChanged[path.Dir(f.Rel)] = true
-			}
-		}
-	}
-	scopeDir := func(key string) string {
-		if before, _, ok := strings.Cut(key, "#"); ok {
-			return path.Dir(before)
-		}
-		return ""
-	}
-	for _, ip := range e.order {
-		d := e.pkgs[ip]
-		bin := e.snap.Binaries[ip]
-		binChanged := bin == nil
-		if bin != nil {
-			// What the tests read besides the module, and the modules linked.
-			if bin.Modules != e.binModules(ip) || e.readsChanged(bin.Reads) {
-				binChanged = true
-			}
-			for _, f := range bin.Files {
-				if declChanged[path.Dir(f)] {
-					binChanged = true
-				}
-			}
-			// What initialization runs is credited to every test of the binary.
-			for _, s := range bin.Scopes {
-				if changed[s] || declChanged[scopeDir(s)] {
-					binChanged = true
-				}
-			}
-		}
-		for _, t := range d.tests {
+		all := e.cfg.NoCache || c.staleBinary(e.snap.Binaries[ip], e.binModules(ip), e.readsChanged)
+		for _, t := range e.pkgs[ip].tests {
 			id := testID(ip, t.Name)
-			old := e.snap.Tests[id]
-			if e.cfg.NoCache || binChanged || old == nil || old.Hash != t.Hash {
+			if all || c.staleTest(e.snap.Tests[id], t.Hash) {
 				affected[id] = true
-				continue
-			}
-			for _, s := range old.Scopes {
-				if changed[s] || declChanged[scopeDir(s)] {
-					affected[id] = true
-					break
-				}
 			}
 		}
 	}
 	return affected
+}
+
+// staleCode is what changed in the module since the snapshot.
+type staleCode struct {
+	scopes map[string]bool // functions changed, or with mutants they did not have
+	dirs   map[string]bool // package directories (relative) whose declarations changed
+}
+
+// staleCode compares the snapshot with the module now.
+func (e *engine) staleCode() staleCode {
+	c := staleCode{scopes: map[string]bool{}, dirs: map[string]bool{}}
+	oldKeys := map[string]bool{}
+	for ip, ps := range e.snap.Packages {
+		d := e.pkgs[ip]
+		for _, f := range ps.Files {
+			for _, s := range f.Scopes {
+				if e.scopeHash[s.Key] != s.Hash {
+					c.scopes[s.Key] = true
+				}
+			}
+			for _, m := range f.Mutants {
+				oldKeys[m.Key] = true
+			}
+			// A package no longer mutated: what its declarations were is unknown.
+			if d == nil || !d.target {
+				c.dirs[path.Dir(f.Rel)] = true
+			}
+		}
+	}
+	for ip, d := range e.pkgs {
+		// A function with mutants it did not have (a removed gomutator:ignore
+		// comment) has the same hash; its tests' coverage lacks them.
+		for _, f := range d.files {
+			for _, m := range f.Mutants {
+				if !oldKeys[m.Key] {
+					c.scopes[m.Scope] = true
+				}
+			}
+		}
+		if old := e.snap.Packages[ip]; d.target && (old == nil || old.DeclHash != d.declHash) {
+			c.dirs[e.rel(d.list.Dir)] = true
+		}
+	}
+	return c
+}
+
+// touch reports whether code in scopes or files changed.
+func (c staleCode) touch(scopes, files []string) bool {
+	for _, s := range scopes {
+		file, _, _ := strings.Cut(s, "#")
+		if c.scopes[s] || c.dirs[path.Dir(file)] {
+			return true
+		}
+	}
+	return slices.ContainsFunc(files, func(f string) bool { return c.dirs[path.Dir(f)] })
+}
+
+// staleBinary reports whether all the tests of a binary collect coverage
+// again: it did not run before (bin is nil), the modules it links or what its
+// tests read outside the module changed (modules, readsChanged), or code its
+// initialization ran, which is credited to every test.
+func (c staleCode) staleBinary(bin *BinaryState, modules string, readsChanged func(map[string]string) bool) bool {
+	return bin == nil || bin.Modules != modules || readsChanged(bin.Reads) || c.touch(bin.Scopes, bin.Files)
+}
+
+// staleTest reports whether a test of a binary that did not change collects
+// coverage again: a new test (old is nil), a changed one, or one that ran
+// changed code.
+func (c staleCode) staleTest(old *TestState, hash string) bool {
+	return old == nil || old.Hash != hash || c.touch(old.Scopes, nil)
 }
 
 type dryTest struct {

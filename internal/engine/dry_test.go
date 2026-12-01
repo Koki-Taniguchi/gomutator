@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,5 +102,109 @@ func TestParseDry(t *testing.T) {
 	}
 	if _, err := e.parseDry(filepath.Join(dir, "none.txt")); err == nil || !strings.Contains(err.Error(), "no records") {
 		t.Errorf("no records: %v", err)
+	}
+}
+
+// TestStaleCode: the functions and package directories that changed since
+// the snapshot.
+func TestStaleCode(t *testing.T) {
+	file := func(rel string, scopes map[string]string, keys ...string) *FileState {
+		f := &FileState{Rel: rel}
+		for k, h := range scopes {
+			f.Scopes = append(f.Scopes, instrument.Scope{Key: k, Hash: h})
+		}
+		for _, k := range keys {
+			f.Mutants = append(f.Mutants, instrument.Mutant{Key: k, Scope: rel + "#F"})
+		}
+		return f
+	}
+	snap := newSnapshot()
+	snap.Packages = map[string]*PkgState{
+		"m/a":     {DeclHash: "a1", Files: []*FileState{file("a/a.go", map[string]string{"a/a.go#Same": "1", "a/a.go#Edited": "1", "a/a.go#Gone": "1"}, "k1")}},
+		"m/b":     {DeclHash: "b1", Files: []*FileState{file("b/b.go", nil)}},
+		"m/gone":  {Files: []*FileState{file("gone/g.go", nil), file("gone/sub/s.go", nil)}},
+		"m/cgo":   {Files: []*FileState{file("cgo/c.go", nil)}},
+		"m/keeps": {DeclHash: "k1", Files: []*FileState{file("keeps/k.go", map[string]string{"keeps/k.go#F": "1"}, "k2")}},
+	}
+	pkg := func(dir, decl string, target bool, files ...*FileState) *pkgData {
+		return &pkgData{list: &listPkg{Dir: "/m/" + dir}, declHash: decl, target: target, files: files}
+	}
+	e := &engine{root: "/m", snap: snap,
+		scopeHash: map[string]string{"a/a.go#Same": "1", "a/a.go#Edited": "2", "keeps/k.go#F": "1", "new/n.go#F": "1"},
+		pkgs: map[string]*pkgData{
+			"m/a":     pkg("a", "a1", true, file("a/a.go", nil, "k1")),
+			"m/b":     pkg("b", "b2", true),
+			"m/cgo":   pkg("cgo", "", false),
+			"m/keeps": pkg("keeps", "k1", true, file("keeps/k.go", nil, "k2", "k3")),
+			"m/new":   pkg("new", "n1", true, file("new/n.go", nil, "k4")),
+			"m/dep":   pkg("dep", "d1", false),
+		}}
+	c := e.staleCode()
+	if got := strings.Join(slices.Sorted(maps.Keys(c.scopes)), " "); got != "a/a.go#Edited a/a.go#Gone keeps/k.go#F new/n.go#F" {
+		t.Errorf("scopes %s", got)
+	}
+	if got := strings.Join(slices.Sorted(maps.Keys(c.dirs)), " "); got != "b cgo gone gone/sub new" {
+		t.Errorf("dirs %s", got)
+	}
+}
+
+// TestStaleTests: which tests collect coverage again, by what changed.
+func TestStaleTests(t *testing.T) {
+	c := staleCode{scopes: map[string]bool{"a/a.go#F": true}, dirs: map[string]bool{"b": true}}
+	for _, x := range []struct {
+		scopes, files []string
+		want          bool
+	}{
+		{nil, nil, false},
+		{[]string{"a/a.go#G", "c/c.go#F"}, []string{"a/a.go", "c/c.go"}, false},
+		{[]string{"a/a.go#G", "a/a.go#F"}, nil, true},
+		{[]string{"b/b.go#G"}, nil, true},
+		{nil, []string{"c/c.go", "b/b.go"}, true},
+		{nil, []string{"b/sub/s.go"}, false},
+	} {
+		if got := c.touch(x.scopes, x.files); got != x.want {
+			t.Errorf("touch %v %v: %v", x.scopes, x.files, got)
+		}
+	}
+
+	same := func(map[string]string) bool { return false }
+	bin := &BinaryState{Modules: "mods", Files: []string{"c/c.go"}, Scopes: []string{"c/c.go#init"}, Reads: map[string]string{"/etc/x": "1"}}
+	var read map[string]string
+	readsChanged := func(r map[string]string) bool { read = r; return true }
+	for _, x := range []struct {
+		name         string
+		bin          *BinaryState
+		modules      string
+		readsChanged func(map[string]string) bool
+		want         bool
+	}{
+		{"unchanged", bin, "mods", same, false},
+		{"new", nil, "mods", same, true},
+		{"modules", bin, "other", same, true},
+		{"reads", bin, "mods", readsChanged, true},
+		{"initialization", &BinaryState{Modules: "mods", Scopes: []string{"a/a.go#F"}}, "mods", same, true},
+		{"declarations of a file", &BinaryState{Modules: "mods", Files: []string{"b/b.go"}}, "mods", same, true},
+	} {
+		if got := c.staleBinary(x.bin, x.modules, x.readsChanged); got != x.want {
+			t.Errorf("binary %s: %v", x.name, got)
+		}
+	}
+	if read["/etc/x"] != "1" {
+		t.Errorf("reads checked: %v", read)
+	}
+
+	for _, x := range []struct {
+		name string
+		old  *TestState
+		want bool
+	}{
+		{"unchanged", &TestState{Hash: "h", Scopes: []string{"c/c.go#F"}}, false},
+		{"new", nil, true},
+		{"edited", &TestState{Hash: "old"}, true},
+		{"ran changed code", &TestState{Hash: "h", Scopes: []string{"c/c.go#F", "a/a.go#F"}}, true},
+	} {
+		if got := c.staleTest(x.old, "h"); got != x.want {
+			t.Errorf("test %s: %v", x.name, got)
+		}
 	}
 }
