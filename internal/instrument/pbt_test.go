@@ -41,7 +41,7 @@ func TestTokenHashIgnoresLayout(t *testing.T) {
 			return []byte(b.String())
 		}
 		one, other := layout(ts), layout(ts) // two random layouts
-		if tokenHash(one) != tokenHash(other) {
+		if h := tokenHash(one); h != tokenHash(other) || len(h) != 16 {
 			return false
 		}
 		changed := append([]string(nil), ts...)
@@ -483,4 +483,43 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 	}
 	c.Rand = mrand.New(mrand.NewSource(seed))
 	return &c
+}
+
+// TestDeclHash: a file's declarations hash changes with its package clause,
+// imports, types, constants and variables, and not with its functions or
+// layout.
+func TestDeclHash(t *testing.T) {
+	const src = `package p
+
+import "strings"
+
+type T struct{ n int }
+
+const k = 1
+
+var v = strings.ToUpper("a")
+
+func F() int { return k }
+`
+	base := instrumentSrc(t, src, nil).DeclHash
+	if len(base) != 16 {
+		t.Errorf("hash %q", base)
+	}
+	for _, c := range []struct {
+		old, new string
+		same     bool
+	}{
+		{"package p", "package q", false},
+		{`import "strings"`, `import strings "strings"`, false},
+		{"n int", "n int64", false},
+		{"k = 1", "k = 2", false},
+		{`ToUpper("a")`, `ToLower("a")`, false},
+		{"return k", "return k + 1", true},
+		{"type T struct{ n int }", "type T struct {\n\tn int // n\n}", true},
+	} {
+		got := instrumentSrc(t, strings.Replace(src, c.old, c.new, 1), nil).DeclHash
+		if (got == base) != c.same {
+			t.Errorf("%s -> %s: hash %s, before %s", c.old, c.new, got, base)
+		}
+	}
 }
