@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/report"
 )
 
 // module writes a module whose package add has every mutant killed and whose
@@ -156,5 +159,89 @@ func TestProgress(t *testing.T) {
 	_, _, stderr := gomutator(t, "-C", dir, "-cache-dir", filepath.Join(t.TempDir(), "cache"), "./add")
 	if !strings.Contains(stderr, "gomutator: ") {
 		t.Errorf("no progress: %q", stderr)
+	}
+}
+
+// TestParseArgs: every flag reaches the configuration or the options.
+func TestParseArgs(t *testing.T) {
+	var stderr strings.Builder
+	cfg, opts, code, ok := parseArgs([]string{"-C", "dir", "-j", "3", "-since", "main", "-only", "k1", "-only", "k2",
+		"-reporter", "json", "-reporter", "agent", "-report-dir", "rep", "-cache-dir", "cache", "-serial", "./a/...", "-serial-on", "./db",
+		"-worker-env", "DB=db{worker}", "-tags", "it", "-short", "-arid-callee", "x/log.*", "-exclude-mutator", "StringLiteral",
+		"-no-cache", "-cache-key", "ci", "-fail-on-survived", "-min-score", "75.5", "./p/...", "./q"}, &stderr)
+	if !ok || code != exitOK || stderr.Len() != 0 {
+		t.Fatalf("ok %v, code %d, stderr %q", ok, code, stderr.String())
+	}
+	got := fmt.Sprintf("%s %d %s %v %s %v %v %v %s %v %v %v %s %v | %v %s %v %v",
+		cfg.Dir, cfg.Jobs, cfg.Since, cfg.Only, cfg.CacheDir, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.Tags, cfg.Short,
+		cfg.AridCallees, cfg.ExcludeMutators, cfg.CacheKey, cfg.Patterns, opts.reporters, opts.reportDir, opts.failOnSurvived, opts.minScore)
+	if want := "dir 3 main [k1 k2] cache [./a/...] [./db] [DB=db{worker}] it true [x/log.*] [StringLiteral] ci [./p/... ./q] | [json agent] rep true 75.5"; got != want {
+		t.Errorf("parsed:\n%s\nwant:\n%s", got, want)
+	}
+	if !cfg.NoCache || cfg.Log != &stderr {
+		t.Errorf("no-cache %v, progress to %v", cfg.NoCache, cfg.Log)
+	}
+
+	cfg, opts, _, ok = parseArgs([]string{"-q"}, &stderr)
+	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 {
+		t.Errorf("defaults: %+v %+v", cfg, opts)
+	}
+}
+
+// TestParseArgsErrors: -h exits 0 with the usage; a bad command line exits 1
+// and says why.
+func TestParseArgsErrors(t *testing.T) {
+	for _, c := range []struct {
+		args   []string
+		code   int
+		stderr string
+	}{
+		{[]string{"-h"}, exitOK, "usage: gomutator [flags] [packages]\n\nflags:\n  -C dir\n"},
+		{[]string{"-nope"}, exitError, "flag provided but not defined: -nope\nusage: gomutator"},
+		{[]string{"-exclude-mutator", "Nope"}, exitError, `gomutator: -exclude-mutator "Nope": no such mutator (ArithmeticOperator, `},
+		{[]string{"-worker-env", "DB"}, exitError, `gomutator: -worker-env "DB": want NAME=VALUE` + "\n"},
+		{[]string{"-reporter", "html"}, exitError, `gomutator: unknown reporter "html"` + "\n"},
+	} {
+		var stderr strings.Builder
+		_, _, code, ok := parseArgs(c.args, &stderr)
+		if ok || code != c.code || !strings.HasPrefix(stderr.String(), c.stderr) {
+			t.Errorf("%v: ok %v, code %d, stderr %q", c.args, ok, code, stderr.String())
+		}
+	}
+}
+
+func TestJSONDir(t *testing.T) {
+	for _, c := range []struct{ reportDir, cacheDir, want string }{
+		{"rep", "cache", "rep"},
+		{"", "cache", filepath.Join("cache", "report")},
+		{"", "", filepath.Join("/m", ".gomutator", "report")},
+	} {
+		if got := jsonDir(c.reportDir, c.cacheDir, "/m"); got != c.want {
+			t.Errorf("%q %q: %s, want %s", c.reportDir, c.cacheDir, got, c.want)
+		}
+	}
+}
+
+// TestGate: the exit code of the gates, at their boundaries.
+func TestGate(t *testing.T) {
+	for _, c := range []struct {
+		counts report.Counts
+		opts   options
+		code   int
+		msg    string
+	}{
+		{report.Counts{NotDetected: 1, Score: 50}, options{}, exitOK, ""},
+		{report.Counts{Score: 100}, options{failOnSurvived: true}, exitOK, ""},
+		{report.Counts{NotDetected: 1}, options{failOnSurvived: true}, exitGate, ""},
+		{report.Counts{NotInfected: 1}, options{failOnSurvived: true}, exitGate, ""},
+		{report.Counts{NotReached: 1}, options{failOnSurvived: true}, exitGate, ""},
+		{report.Counts{Timeout: 1, CompileError: 1, Pending: 1, Ignored: 1}, options{failOnSurvived: true}, exitOK, ""},
+		{report.Counts{Score: 80}, options{minScore: 80}, exitOK, ""},
+		{report.Counts{Score: 79.96}, options{minScore: 80}, exitGate, "score 80.0% is below -min-score 80.0%"},
+		{report.Counts{Score: 0}, options{minScore: 0.01}, exitGate, "score 0.0% is below -min-score 0.0%"},
+	} {
+		if code, msg := gate(c.counts, c.opts); code != c.code || msg != c.msg {
+			t.Errorf("%+v %+v: %d %q", c.counts, c.opts, code, msg)
+		}
 	}
 }

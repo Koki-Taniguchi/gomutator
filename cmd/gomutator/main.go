@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,68 +38,10 @@ const (
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	fs := flag.NewFlagSet("gomutator", flag.ContinueOnError)
-	var cfg engine.Config
-	var reporters, only, serial, serialOn, workerEnv, arid, exclude multi
-	var reportDir string
-	var failOnSurvived, quiet bool
-	var minScore float64
-	fs.StringVar(&cfg.Dir, "C", "", "run in `dir` (inside the module)")
-	fs.IntVar(&cfg.Jobs, "j", 0, "parallel mutant runs (default GOMAXPROCS)")
-	fs.StringVar(&cfg.Since, "since", "", "run and report only the mutants in git diff `ref`")
-	fs.Var(&only, "only", "run and report only this mutant `id` (repeatable; a unique prefix is enough)")
-	fs.Var(&reporters, "reporter", "text, json (mutation.json, mutation-testing-elements schema v2) or agent (JSON on stdout); repeatable")
-	fs.StringVar(&reportDir, "report-dir", "", "directory for mutation.json (default <cache-dir>/report)")
-	fs.StringVar(&cfg.CacheDir, "cache-dir", "", "cache `dir` (default <module root>/.gomutator)")
-	fs.Var(&serial, "serial", "never run this package's tests for two mutants at once: import path `pattern` (path/..., ./rel/..., glob) or all; repeatable")
-	fs.Var(&serialOn, "serial-on", "like -serial, but only for runs whose tests call into packages matching `pattern` (probed, not mutated); repeatable")
-	fs.Var(&workerEnv, "worker-env", "set `NAME=VALUE` for test runs, with {worker} in VALUE replaced by the worker number (e.g. TEST_DB_SUFFIX=_w{worker}); repeatable")
-	fs.StringVar(&cfg.Tags, "tags", "", "build tags")
-	fs.BoolVar(&cfg.Short, "short", false, "run the tests with -test.short: what they skip under go test -short kills no mutant")
-	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
-	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
-	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
-	fs.StringVar(&cfg.CacheKey, "cache-key", "", "mixed into the cache key: name what the tests depend on besides files (e.g. an environment)")
-	fs.BoolVar(&failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")
-	fs.Float64Var(&minScore, "min-score", 0, "exit 2 when the score of the mutants in scope is below this `percentage`")
-	fs.BoolVar(&quiet, "q", false, "no progress on stderr")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "usage: gomutator [flags] [packages]\n\nflags:\n")
-		fs.PrintDefaults()
+	cfg, opts, code, ok := parseArgs(args, os.Stderr)
+	if !ok {
+		return code
 	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitError
-	}
-	cfg.Patterns = fs.Args()
-	cfg.Only, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.AridCallees, cfg.ExcludeMutators = only, serial, serialOn, workerEnv, arid, exclude
-	for _, m := range exclude {
-		if !slices.Contains(instrument.Mutators, m) {
-			fmt.Fprintf(os.Stderr, "gomutator: -exclude-mutator %q: no such mutator (%s)\n", m, strings.Join(instrument.Mutators, ", "))
-			return exitError
-		}
-	}
-	for _, kv := range workerEnv {
-		if !strings.Contains(kv, "=") {
-			fmt.Fprintf(os.Stderr, "gomutator: -worker-env %q: want NAME=VALUE\n", kv)
-			return exitError
-		}
-	}
-	if !quiet {
-		cfg.Log = os.Stderr
-	}
-	if len(reporters) == 0 {
-		reporters = multi{"text"}
-	}
-	for _, r := range reporters {
-		if r != "text" && r != "json" && r != "agent" {
-			fmt.Fprintf(os.Stderr, "gomutator: unknown reporter %q\n", r)
-			return exitError
-		}
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	res, err := engine.Run(ctx, cfg)
@@ -109,29 +52,19 @@ func run(args []string) int {
 		}
 		return exitError
 	}
-	for _, r := range reporters {
+	for _, r := range opts.reporters {
 		switch r {
 		case "text":
 			out := os.Stdout
-			for _, x := range reporters {
-				if x == "agent" {
-					out = os.Stderr
-				}
+			if slices.Contains(opts.reporters, "agent") {
+				out = os.Stderr // the agent's JSON takes stdout
 			}
 			if err := report.Text(out, res); err != nil {
 				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
 				return exitError
 			}
 		case "json":
-			dir := reportDir
-			if dir == "" {
-				cache := cfg.CacheDir
-				if cache == "" {
-					cache = filepath.Join(res.Root, ".gomutator")
-				}
-				dir = filepath.Join(cache, "report")
-			}
-			path, err := report.MTE(dir, res)
+			path, err := report.MTE(jsonDir(opts.reportDir, cfg.CacheDir, res.Root), res)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
 				return exitError
@@ -144,13 +77,108 @@ func run(args []string) int {
 			}
 		}
 	}
-	c := report.Count(res)
-	if failOnSurvived && c.NotDetected+c.NotInfected+c.NotReached > 0 {
-		return exitGate
+	code, msg := gate(report.Count(res), opts)
+	if msg != "" {
+		fmt.Fprintf(os.Stderr, "gomutator: %s\n", msg)
 	}
-	if minScore > 0 && c.Score < minScore {
-		fmt.Fprintf(os.Stderr, "gomutator: score %.1f%% is below -min-score %.1f%%\n", c.Score, minScore)
-		return exitGate
+	return code
+}
+
+// options is what the command line asks for besides the engine's
+// configuration.
+type options struct {
+	reporters      []string
+	reportDir      string
+	failOnSurvived bool
+	minScore       float64
+}
+
+// parseArgs reads the command line. When it returns ok false, the command
+// is done with exit code code: -h, or an error it reported on stderr.
+func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options, code int, ok bool) {
+	fs := flag.NewFlagSet("gomutator", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var reporters, only, serial, serialOn, workerEnv, arid, exclude multi
+	var quiet bool
+	fs.StringVar(&cfg.Dir, "C", "", "run in `dir` (inside the module)")
+	fs.IntVar(&cfg.Jobs, "j", 0, "parallel mutant runs (default GOMAXPROCS)")
+	fs.StringVar(&cfg.Since, "since", "", "run and report only the mutants in git diff `ref`")
+	fs.Var(&only, "only", "run and report only this mutant `id` (repeatable; a unique prefix is enough)")
+	fs.Var(&reporters, "reporter", "text, json (mutation.json, mutation-testing-elements schema v2) or agent (JSON on stdout); repeatable")
+	fs.StringVar(&opts.reportDir, "report-dir", "", "directory for mutation.json (default <cache-dir>/report)")
+	fs.StringVar(&cfg.CacheDir, "cache-dir", "", "cache `dir` (default <module root>/.gomutator)")
+	fs.Var(&serial, "serial", "never run this package's tests for two mutants at once: import path `pattern` (path/..., ./rel/..., glob) or all; repeatable")
+	fs.Var(&serialOn, "serial-on", "like -serial, but only for runs whose tests call into packages matching `pattern` (probed, not mutated); repeatable")
+	fs.Var(&workerEnv, "worker-env", "set `NAME=VALUE` for test runs, with {worker} in VALUE replaced by the worker number (e.g. TEST_DB_SUFFIX=_w{worker}); repeatable")
+	fs.StringVar(&cfg.Tags, "tags", "", "build tags")
+	fs.BoolVar(&cfg.Short, "short", false, "run the tests with -test.short: what they skip under go test -short kills no mutant")
+	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
+	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
+	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
+	fs.StringVar(&cfg.CacheKey, "cache-key", "", "mixed into the cache key: name what the tests depend on besides files (e.g. an environment)")
+	fs.BoolVar(&opts.failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")
+	fs.Float64Var(&opts.minScore, "min-score", 0, "exit 2 when the score of the mutants in scope is below this `percentage`")
+	fs.BoolVar(&quiet, "q", false, "no progress on stderr")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(fs.Output(), "usage: gomutator [flags] [packages]\n\nflags:\n")
+		fs.PrintDefaults()
 	}
-	return exitOK
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return cfg, opts, exitOK, false
+		}
+		return cfg, opts, exitError, false
+	}
+	cfg.Patterns = fs.Args()
+	cfg.Only, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.AridCallees, cfg.ExcludeMutators = only, serial, serialOn, workerEnv, arid, exclude
+	for _, m := range exclude {
+		if !slices.Contains(instrument.Mutators, m) {
+			fmt.Fprintf(stderr, "gomutator: -exclude-mutator %q: no such mutator (%s)\n", m, strings.Join(instrument.Mutators, ", "))
+			return cfg, opts, exitError, false
+		}
+	}
+	for _, kv := range workerEnv {
+		if !strings.Contains(kv, "=") {
+			fmt.Fprintf(stderr, "gomutator: -worker-env %q: want NAME=VALUE\n", kv)
+			return cfg, opts, exitError, false
+		}
+	}
+	if !quiet {
+		cfg.Log = stderr
+	}
+	opts.reporters = reporters
+	if len(reporters) == 0 {
+		opts.reporters = []string{"text"}
+	}
+	for _, r := range opts.reporters {
+		if r != "text" && r != "json" && r != "agent" {
+			fmt.Fprintf(stderr, "gomutator: unknown reporter %q\n", r)
+			return cfg, opts, exitError, false
+		}
+	}
+	return cfg, opts, exitOK, true
+}
+
+// jsonDir returns the directory of mutation.json: -report-dir, or the report
+// directory of the cache (by default .gomutator at the module root).
+func jsonDir(reportDir, cacheDir, root string) string {
+	if reportDir != "" {
+		return reportDir
+	}
+	if cacheDir == "" {
+		cacheDir = filepath.Join(root, ".gomutator")
+	}
+	return filepath.Join(cacheDir, "report")
+}
+
+// gate returns the exit code the gates give the counts of the mutants in
+// scope, and what to say when the score is below -min-score.
+func gate(c report.Counts, opts options) (int, string) {
+	if opts.failOnSurvived && c.NotDetected+c.NotInfected+c.NotReached > 0 {
+		return exitGate, ""
+	}
+	if opts.minScore > 0 && c.Score < opts.minScore {
+		return exitGate, fmt.Sprintf("score %.1f%% is below -min-score %.1f%%", c.Score, opts.minScore)
+	}
+	return exitOK, ""
 }
