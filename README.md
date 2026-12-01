@@ -248,10 +248,14 @@ or else the one of the main branch:
 - run: gomutator --since "$(git merge-base origin/main HEAD)" --fail-on-survived
 ```
 
-Without a snapshot, `--since` still instruments, builds and runs the dry run
-for every package given, and only runs fewer mutants; give it the packages
-the change is in (and those whose tests reach them) to save that, or let the
-main branch's cache provide the coverage. Pass the merge base rather than
+A diff that touches no Go file of the packages given (documentation, tests
+only) ends the run at once with no mutant in scope. Otherwise `--since`
+instruments every package given, but builds and dry-runs only the test
+binaries that link a changed package, whose tests are the only ones that can
+reach a mutant in scope; the other binaries' tests that changed collect their
+coverage in a later run. Without a snapshot, giving it the packages the change
+is in (and those whose tests reach them) saves instrumenting the rest, or let
+the main branch's cache provide the coverage. Pass the merge base rather than
 `origin/main` itself, so that changes made on main since the branch started
 are not in scope.
 

@@ -256,7 +256,8 @@ func (e *engine) cachedVerdicts(changes *gitdiff.Changes) bool {
 		if m.Weak {
 			cands = cov.infected[m.Key]
 		}
-		if !e.reusable(st, e.scopeHash[m.Scope], cands) {
+		// No test now reaches a mutant its verdict says one did.
+		if len(cands) == 0 || !e.reusable(st, e.scopeHash[m.Scope], cands) {
 			return false
 		}
 	}

@@ -132,6 +132,7 @@ func TestClassify(t *testing.T) {
 		{"out of scope, was not reached", instrument.Mutant{}, mutantFacts{old: noCov, reached: both, reusable: no}, "- recorded", "", "", 0},
 		{"out of scope, was not infected", instrument.Mutant{}, mutantFacts{old: notInf, reached: both, reusable: no}, "- recorded", "", "", 0},
 		{"out of scope, no verdict", instrument.Mutant{}, mutantFacts{reached: both, reusable: no}, "- recorded", "", "", 0},
+		{"out of scope, its tests' coverage not collected", instrument.Mutant{}, mutantFacts{old: survived, reusable: no}, "Survived/ recorded", "", "", 0},
 		{"runs, its killer first", instrument.Mutant{}, mutantFacts{inScope: true, old: killed, reached: both, scopeHash: "new", reusable: no}, "- run", "p#TestB", "p#TestA,p#TestB", 2.5},
 		{"runs, its killer gone", instrument.Mutant{}, mutantFacts{inScope: true, old: killedGone, reached: both, reusable: no}, "- run", "", "p#TestA,p#TestB", 2.5},
 		{"runs, weak", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, old: killed, reached: both, infected: []string{"p#TestA"}, reusable: no}, "- run", "", "p#TestA", 0.5},

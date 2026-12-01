@@ -118,10 +118,10 @@ const (
 )
 
 // classify decides what to do with mutant m: a compile error, an accepted
-// mutant (kept as it was), one that no test reaches, a weak one that none
-// infects (both decided from the coverage), one whose earlier verdict
-// holds, one out of scope (its earlier verdict kept unless it was decided
-// from a coverage that may have changed since), or else a job that runs it,
+// mutant (kept as it was), one out of scope (its earlier verdict kept unless
+// it was decided from a coverage that may have changed since), one that no
+// test reaches, a weak one that none infects (both decided from the
+// coverage), one whose earlier verdict holds, or else a job that runs it,
 // with its earlier killer first. A mutant given to --only runs with all the
 // tests of the binaries that link it, which audits what the coverage
 // decides too. tests gives the tests' dry-run durations, the job's cost.
@@ -143,6 +143,15 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 			return f.old, recorded, nil
 		}
 		return nil, recorded, nil
+	case !f.inScope:
+		// Kept as it was, but a verdict decided from coverage only holds for
+		// the coverage it was decided on, which may have changed since (or
+		// not have been collected: --since leaves out the binaries that
+		// cannot reach a mutant in scope).
+		if ranVerdict {
+			return f.old, recorded, nil
+		}
+		return nil, recorded, nil
 	case len(f.reached) == 0 && len(cands) == 0, !f.only && len(f.reached) == 0:
 		return &MutantState{Status: NoCoverage, ScopeHash: f.scopeHash}, decided, nil
 	case !f.only && m.Weak && len(f.infected) == 0:
@@ -151,13 +160,6 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 		c := *f.old
 		c.Hits = f.hits
 		return &c, reused, nil
-	case !f.inScope:
-		// A verdict decided from coverage only holds for the coverage it was
-		// decided on, which may have changed since.
-		if ranVerdict {
-			return f.old, recorded, nil
-		}
-		return nil, recorded, nil
 	}
 	j := &job{m: m, cands: cands, scopeHash: f.scopeHash}
 	if f.old != nil && f.old.Status == Killed && slices.Contains(cands, f.old.Killer) {

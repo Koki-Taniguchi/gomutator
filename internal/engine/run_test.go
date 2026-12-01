@@ -707,3 +707,34 @@ func TestEnteredUnderMutant(t *testing.T) {
 		t.Errorf("after hidden changed: %q", got)
 	}
 }
+
+// TestSinceRunsLess: with --since, a diff that touches no mutated file ends
+// the run before anything is built; one that does dry-runs only the binaries
+// that link a changed package, and the others' tests collect their coverage
+// in a later run.
+func TestSinceRunsLess(t *testing.T) {
+	util := &fakePkg{
+		src:   map[string]string{"util.go": "package util\n\nfunc Twice(x int) int { return x * 2 }\n", "util_test.go": "package util\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestTwice": {"Twice"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "util": util})
+	f.mustRun(nil)
+	since := func(c *Config) { c.Since = "main" }
+
+	f.changes = &gitdiff.Changes{Ranges: map[string][][2]int{"calc/calc_test.go": {{1, 1}}, "README.md": {{1, 1}}}}
+	if res := f.mustRun(since); len(res.Mutants) != 0 || len(f.ran("build")) != 0 || len(f.ran("dry")) != 0 {
+		t.Errorf("no mutated file changed: %d mutants, runs %v", len(res.Mutants), f.runs)
+	}
+
+	f.write("calc/calc.go", strings.Replace(calc().src["calc.go"], "a > 0", "a > 1", 1))
+	f.write("util/util_test.go", util.src["util_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	f.changes = &gitdiff.Changes{Ranges: map[string][][2]int{"calc/calc.go": {{5, 5}}}}
+	f.mustRun(since)
+	if fmt.Sprint(f.ran("dry")) != "[dry calc]" {
+		t.Errorf("dry runs with --since: %v", f.ran("dry"))
+	}
+	f.mustRun(nil)
+	if fmt.Sprint(f.ran("dry")) != "[dry util]" {
+		t.Errorf("dry runs after: %v", f.ran("dry"))
+	}
+}

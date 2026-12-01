@@ -256,10 +256,16 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	e.result.Timing.List = time.Since(t)
 
 	var changes *gitdiff.Changes
+	var sinceBins map[string]bool // with --since, the binaries that can reach a mutant in scope
 	if e.cfg.Since != "" {
 		changes, err = e.diff(ctx, e.root, e.cfg.Since)
 		if err != nil {
 			return nil, err
+		}
+		var any bool
+		if sinceBins, any = e.sinceBinaries(changes); !any && len(e.cfg.Only) == 0 {
+			e.logf("no Go file of the packages given changed since %s", e.cfg.Since)
+			return e.result, nil
 		}
 	}
 
@@ -289,6 +295,18 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	e.result.Timing.Instrument = time.Since(t)
 
 	affected := e.affectedTests()
+	if sinceBins != nil && len(e.cfg.Only) == 0 {
+		// The other binaries' tests cannot reach a mutant in scope: they
+		// collect their coverage in a later run (not carried over, they are
+		// new to it), which this run's inputs do not answer.
+		for id := range affected {
+			if pkg, _, _ := strings.Cut(id, "#"); !sinceBins[pkg] {
+				delete(affected, id)
+				delete(e.snap.Tests, id)
+				e.next.Inputs = ""
+			}
+		}
+	}
 	if err := e.dryRun(ctx, affected); err != nil {
 		return nil, err
 	}
@@ -303,6 +321,35 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	e.saveSnapshot()
 	e.result.Processes = int(e.processes.Load())
 	return e.result, nil
+}
+
+// sinceBinaries returns the test binaries that link a mutated package with a
+// file in changes, and whether there is such a package: only their tests can
+// reach a mutant in scope, and without one no mutant is in scope.
+func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool) {
+	changed := map[string]bool{}
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		if !d.target || d.probeOnly {
+			continue
+		}
+		for _, n := range d.list.GoFiles {
+			if rel := e.rel(filepath.Join(d.list.Dir, n)); changes.Whole[rel] || len(changes.Ranges[rel]) > 0 {
+				changed[ip] = true
+				break
+			}
+		}
+	}
+	bins := map[string]bool{}
+	for _, ip := range e.order {
+		for _, dep := range append([]string{ip}, e.testDeps[ip]...) {
+			if dep, _, _ = strings.Cut(dep, " "); changed[dep] {
+				bins[ip] = true
+				break
+			}
+		}
+	}
+	return bins, len(changed) > 0
 }
 
 // unchanged reports whether the snapshot was made from the same inputs
