@@ -59,6 +59,76 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		"tf/loop_test.go":  "//go:build go1.21\n\npackage tf\n\nimport \"testing\"\n\nfunc TestL(t *testing.T) {\n\tvar fs []func() int\n\tfor i := 0; i < 2; i++ {\n\t\tfs = append(fs, func() int { return i })\n\t}\n\tif L(1) && fs[0]() == 0 {\n\t\tt.Fatal(\"an i of its own\")\n\t}\n}\n",
 		"tf/dup_test.go":   "package tf\n\nimport \"testing\"\n\nfunc TestDup(t *testing.T) {\n\tif D(1) {\n\t\tt.Fatal(\"D(1)\")\n\t}\n}\n",
 		"tf/dup_x_test.go": "package tf_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/tf\"\n)\n\nfunc TestDup(t *testing.T) { _ = tf.D(1) }\n",
+		// What only a mutant's test log has, as inputs that come and go:
+		// R, C and E are x == 0 for one test each, whose verdict turns with
+		// a file read through a link and ".." (redir, a link to d/inner,
+		// made below: d/mode, not there at first), a directory changed to,
+		// and TEMP (on Unix, picking no temporary directory).
+		"inputs/inputs.go":    "package inputs\n\nfunc R(x int) bool { return x == 0 }\n\nfunc C(x int) bool { return x == 0 }\n\nfunc E(x int) bool { return x == 0 }\n",
+		"inputs/mode":         "a",
+		"inputs/d/inner/keep": "",
+		"inputs/inputs_test.go": `package inputs
+
+import (
+	"os"
+	"testing"
+)
+
+func TestR(t *testing.T) {
+	if R(1) {
+		if b, err := os.ReadFile("redir/../mode"); err != nil || string(b) == "a" {
+			t.Fatal("d/mode")
+		}
+	}
+}
+
+func TestC(t *testing.T) {
+	if C(1) {
+		wd, _ := os.Getwd()
+		if os.Chdir("gate") == nil {
+			t.Cleanup(func() { _ = os.Chdir(wd) })
+			t.Fatal("gate")
+		}
+	}
+}
+
+func TestE(t *testing.T) {
+	if E(1) && os.Getenv("TEMP") == "a" {
+		t.Fatal("TEMP a")
+	}
+}
+`,
+		// TestMain garbles the test log's reads of g.txt, which only Q's
+		// x != 0 makes: its log is not whole, its verdict never reused.
+		"garble/garble.go": "package garble\n\nfunc Q(x int) bool { return x == 0 }\n",
+		"garble/g.txt":     "a",
+		"garble/garble_test.go": `package garble
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if f := flag.Lookup("test.testlogfile"); f != nil && f.Value.String() != "" {
+		if b, err := os.ReadFile(f.Value.String()); err == nil {
+			_ = os.WriteFile(f.Value.String(), bytes.ReplaceAll(b, []byte("open g.txt\n"), []byte("xpen g.txt\n")), 0o644)
+		}
+	}
+	os.Exit(code)
+}
+
+func TestQ(t *testing.T) {
+	if Q(1) {
+		if b, _ := os.ReadFile("g.txt"); string(b) == "a" {
+			t.Fatal("g.txt a")
+		}
+	}
+}
+`,
 		// On the diff, an edit of a line with several mutants (S's return)
 		// puts them all in scope, and none of U's.
 		"tf/since.go": "package tf\n\nfunc S(x, y int) bool {\n\treturn x > 0 && y < 3\n}\n\nfunc U(x int) int {\n\treturn x + 1\n}\n",
@@ -275,10 +345,21 @@ func ExampleLines() {
 	if err := os.Chmod(filepath.Join(dir, "calc", "perm.txt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(filepath.Join("d", "inner"), filepath.Join(dir, "inputs", "redir")); err != nil {
+		t.Fatal(err)
+	}
+	// There at first: the first toggle takes it away, from C's x != 0
+	// Killed to Survived.
+	if err := os.Mkdir(filepath.Join(dir, "inputs", "gate"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEMP", "a")
 	type toggle struct {
 		file, a, b string
 		modes      [2]os.FileMode // a chmod between them instead
 		kind       bool           // a file swapped for a directory of the name instead
+		present    string         // instead: file is missing at a, at b a directory ("dir") or a file holding b ("file")
+		env        string         // instead: the variable is a, then b
 		breaks     bool           // b fails a test without mutants
 		other      string         // a moved from file to the end of other instead (b: there)
 		// fn's x != 0 is Killed or Survived where a is, and where b is
@@ -295,6 +376,10 @@ func ExampleLines() {
 		{file: "tf/loop_test.go", a: "//go:build go1.21", b: "//go:build go1.22", fn: "L", want: [2]string{Survived, Killed}},
 		{file: "tf/dup_test.go", a: "if D(1) {\n\t\tt.Fatal(\"D(1)\")\n\t}", b: "_ = D(1)", fn: "D", want: [2]string{Killed, Survived}},
 		{file: "tf/since.go", a: "y < 3", b: "y < 4", line: 4},
+		{file: "inputs/d/mode", present: "file", b: "b", fn: "R", want: [2]string{Killed, Survived}},
+		{file: "inputs/gate", present: "dir", fn: "C", want: [2]string{Survived, Killed}},
+		{env: "TEMP", a: "a", b: "b", fn: "E", want: [2]string{Killed, Survived}},
+		{file: "garble/g.txt", a: "a", b: "b", fn: "Q", want: [2]string{Killed, Survived}},
 		{file: "calc/perm.txt", modes: [2]os.FileMode{0o644, 0o444}},
 		{file: "calc/d/item", kind: true},
 		{file: "twice/only.txt", a: "a", b: "b"},
@@ -337,7 +422,7 @@ func ExampleLines() {
 	// twice). P's, whose run panics in a test, are whole: the test fails,
 	// and the binary goes on to write its test log.
 	for _, m := range run(t, dir, nil).Mutants {
-		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && !strings.HasPrefix(m.File, "twice/") {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && !strings.HasPrefix(m.File, "twice/") && !strings.HasPrefix(m.File, "garble/") {
 			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
 		}
 	}
@@ -348,14 +433,34 @@ func ExampleLines() {
 	for step, i := range order {
 		e := edits[i]
 		path := filepath.Join(dir, filepath.FromSlash(e.file))
-		st, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
+		var st os.FileInfo // nil for a path that comes and goes, a variable
+		if e.present == "" && e.env == "" {
+			if st, err = os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
 		}
 		content, _ := os.ReadFile(path) // a directory: e.kind
 		from, to := e.a, e.b
 		broken := false
 		switch {
+		case e.env != "":
+			if os.Getenv(e.env) == e.b {
+				from, to = to, from
+			}
+			t.Setenv(e.env, to)
+		case e.present != "":
+			from, to = "missing", e.present
+			if _, err = os.Lstat(path); err == nil {
+				from, to = to, from
+				err = os.RemoveAll(path)
+			} else if e.present == "dir" {
+				err = os.Mkdir(path, 0o755)
+			} else {
+				err = os.WriteFile(path, []byte(e.b), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 		case e.modes[0] != 0:
 			m := e.modes[0]
 			if st.Mode().Perm() == m {
@@ -400,11 +505,11 @@ func ExampleLines() {
 			edit(t, path, from, to)
 			broken = e.breaks && to == e.b
 		}
-		atB := to == e.b || e.other != "" && to == e.other
+		atB := to == e.b || e.other != "" && to == e.other || e.present != "" && to == e.present
 		// The modification time set back, as a copy that keeps it does:
 		// where there is no change time (Windows), an edit to the same size
 		// then goes unseen (TestRestoredModTime).
-		back := r.IntN(2) == 0 && hasChangeTime && !e.kind
+		back := r.IntN(2) == 0 && hasChangeTime && !e.kind && st != nil
 		if back {
 			if err := os.Chtimes(path, time.Time{}, st.ModTime()); err != nil {
 				t.Fatal(err)
