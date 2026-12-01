@@ -342,7 +342,7 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 			reusable: func(old *MutantState, cands []string) bool { return e.reusable(old, sh, cands) },
 		}
 		if f.only {
-			f.linking = e.linkingTests(m.File)
+			f.linking = e.linkingTests(m.File, f.reached)
 		}
 		st, act, j := classify(m, f, e.next.Tests)
 		if st != nil {
@@ -1141,17 +1141,18 @@ func (e *engine) readsBeyond(reads map[string]bool, st *MutantState) map[string]
 	return out
 }
 
-// linkingTests returns the tests of the binaries that link the instrumented
-// file rel, sorted.
-func (e *engine) linkingTests(rel string) []string {
-	var out []string
+// linkingTests returns, sorted, the tests of this run's binaries that link
+// the instrumented file rel, and the tests that reached the mutant besides
+// (reached: through a command they run).
+func (e *engine) linkingTests(rel string, reached []string) []string {
+	out := slices.Clone(reached)
 	for id, t := range e.next.Tests {
-		if b := e.next.Binaries[t.Pkg]; b != nil && slices.Contains(b.Files, rel) {
+		if b := e.next.Binaries[t.Pkg]; b != nil && e.current(t.Pkg) && slices.Contains(b.Files, rel) {
 			out = append(out, id)
 		}
 	}
 	sort.Strings(out)
-	return out
+	return slices.Compact(out)
 }
 
 // binaryTests returns the top-level tests of pkg's binary and their dry-run

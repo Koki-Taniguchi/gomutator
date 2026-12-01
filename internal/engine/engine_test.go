@@ -896,6 +896,43 @@ func TestSelectionThatFailsAlone(t *testing.T) {
 	}
 }
 
+// TestPatternsAndOnly: a run given a package the last only probed mutates
+// it; a test that runs a command reaches what the command does, though its
+// binary links no package with mutants, and --since runs it; --only runs a
+// mutant with the tests that reached it through a command too, and with only
+// this run's tests.
+func TestPatternsAndOnly(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"lib/lib.go":        "package lib\n\nfunc Value() int { return 42 }\n",
+		"app/app.go":        "package app\n\nimport \"example.com/m/lib\"\n\nfunc Run() { _ = lib.Value() }\n",
+		"app/app_test.go":   "package app\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) { Run() }\n",
+		"cmd/probe/main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/lib\"\n)\n\nfunc main() { fmt.Print(lib.Value()) }\n",
+		"integration/integration_test.go": "package integration\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+			"func TestCommand(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \"../cmd/probe\").CombinedOutput()\n\tif err != nil || string(out) != \"42\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n",
+	})
+	run(t, dir, func(c *Config) { c.Patterns = []string{"./app"} })
+	run(t, dir, func(c *Config) { c.Patterns = []string{"./app"} })
+	find(t, run(t, dir, func(c *Config) { c.Patterns = []string{"./app", "./lib"} }), "Value", "NumberLiteral", "43")
+	m := find(t, run(t, dir, nil), "Value", "NumberLiteral", "43")
+	if m.Status != Killed {
+		t.Fatalf("42 -> 43: %s/%s, want Killed", m.Status, m.Reason)
+	}
+	m = find(t, run(t, dir, func(c *Config) { c.Only = []string{m.Key} }), "Value", "NumberLiteral", "43")
+	if m.Status != Killed {
+		t.Errorf("--only 42 -> 43: %s/%s, want Killed by TestCommand", m.Status, m.Reason)
+	}
+	m = find(t, run(t, dir, func(c *Config) { c.Only, c.Patterns = []string{m.Key}, []string{"./lib"} }), "Value", "NumberLiteral", "43")
+	if m.Status != NoCoverage {
+		t.Errorf("--only 42 -> 43 in ./lib, which has no tests: %s/%s, want NoCoverage", m.Status, m.Reason)
+	}
+	edit(t, filepath.Join(dir, "lib", "lib.go"), "return 42", "return  42")
+	m = find(t, run(t, dir, func(c *Config) { c.Since, c.NoCache = "HEAD", true }), "Value", "NumberLiteral", "43")
+	if m.Status != Killed {
+		t.Errorf("--since 42 -> 43: %s/%s, want Killed by TestCommand", m.Status, m.Reason)
+	}
+}
+
 // TestGenericsRun: the operators valid for every type of a type parameter's
 // type set are mutated in generic code, which compiles and runs.
 func TestGenericsRun(t *testing.T) {

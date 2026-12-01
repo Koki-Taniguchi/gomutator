@@ -150,6 +150,7 @@ type pkgData struct {
 	probeOnly  bool // instrumented with entry probes only, not mutated
 	shared     bool // a --serial-on package
 	mutantless bool // its test binary links no package with mutants
+	commands   bool // the module's code its test binary links imports os/exec
 	files      []*FileState
 	testFiles  []*instrument.TestFileResult
 	tests      []*TestState
@@ -337,8 +338,9 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 }
 
 // sinceBinaries returns the test binaries that link a mutated package with a
-// file in changes, and whether there is such a package: only their tests can
-// reach a mutant in scope, and without one no mutant is in scope.
+// file in changes, or can run a command that does (commands), and whether
+// there is such a package: only their tests can reach a mutant in scope,
+// and without one no mutant is in scope.
 func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool) {
 	changed := map[string]bool{}
 	for _, ip := range e.order {
@@ -355,6 +357,10 @@ func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool)
 	}
 	bins := map[string]bool{}
 	for _, ip := range e.order {
+		if e.pkgs[ip].commands {
+			bins[ip] = true
+			continue
+		}
 		for _, dep := range append([]string{ip}, e.testDeps[ip]...) {
 			if dep, _, _ = strings.Cut(dep, " "); changed[dep] {
 				bins[ip] = true
@@ -542,10 +548,19 @@ func (e *engine) readPackages(list []*listPkg) error {
 	sort.Strings(e.order)
 	// A test binary that links no package with mutants cannot detect one,
 	// and is not run (the tests of gomutator's own runtime would see the
-	// variables meant for the copy in the overlay).
+	// variables meant for the copy in the overlay), unless the module's code
+	// in it imports os/exec: its tests can run a command built with them.
+	execs := map[string]bool{}
+	for _, p := range list {
+		if p.Module != nil && p.Module.Main && slices.Contains(p.Imports, "os/exec") {
+			execs[p.ImportPath] = true
+		}
+	}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
-		d.mutantless = !slices.ContainsFunc(append([]string{ip}, e.testDeps[ip]...), func(dep string) bool {
+		deps := append([]string{ip}, e.testDeps[ip]...)
+		d.commands = slices.ContainsFunc(deps, func(dep string) bool { return execs[dep] })
+		d.mutantless = !d.commands && !slices.ContainsFunc(deps, func(dep string) bool {
 			dep, _, _ = strings.Cut(dep, " ") // "p [q.test]"
 			p := e.pkgs[dep]
 			return p != nil && p.target && !p.probeOnly
@@ -650,6 +665,8 @@ func (e *engine) hashInputs() (string, error) {
 			}
 		}
 		lines = append(lines, "modules "+ip+" "+e.modulesHash(p.Deps))
+		// What the patterns make of it: mutated, or only probed.
+		lines = append(lines, fmt.Sprintf("role %s %t %t %t", ip, d.target, d.probeOnly, d.shared))
 		if d.tested() {
 			lines = append(lines, "binary modules "+ip+" "+e.binModules(ip))
 			if b := e.snap.Binaries[ip]; b != nil {

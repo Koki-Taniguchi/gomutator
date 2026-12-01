@@ -45,7 +45,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--test-cpu n` | CPUs (`GOMAXPROCS`, `-test.cpu`) of each test process of a mutant run (default all): with `-j`, at most `j × n` busy, so that the tests' own parallelism does not starve the other workers |
 | `--since ref` | run and report only the mutants in `git diff ref` (untracked files included) |
 | `--shard k/n` | run and report only part `k` of `n` of the mutants, split by their id: one of `n` CI jobs (give each its own cache) |
-| `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it, even when the coverage would decide it, and past the cache and the accepted file |
+| `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it and the tests that reached it (through a command they run), even when the coverage would decide it, and past the cache and the accepted file |
 | `--reporter text\|json\|agent` | repeatable; `text` is the default |
 | `--report-dir dir` | where `mutation.json` goes (default `<cache-dir>/report`) |
 | `--cache-dir dir` | default `<module root>/.gomutator` |
@@ -265,8 +265,9 @@ The gates apply to each shard's mutants.
 A diff that touches no Go file of the packages given (documentation, tests
 only) ends the run at once with no mutant in scope. Otherwise `--since`
 instruments every package given, but builds and dry-runs only the test
-binaries that link a changed package, whose tests are the only ones that can
-reach a mutant in scope; the other binaries' tests that changed collect their
+binaries that link a changed package, or can run a command that does (the
+module's code in them imports `os/exec`), whose tests are the only ones that
+can reach a mutant in scope; the other binaries' tests that changed collect their
 coverage in a later run. Without a snapshot, giving it the packages the change
 is in (and those whose tests reach them) saves instrumenting the rest, or let
 the main branch's cache provide the coverage. Pass the merge base rather than
@@ -286,7 +287,8 @@ what `golang.org/x/tools/go/packages` does internally.
   that is embedded (`//go:embed`): the overlay would change what is embedded.
 - A command the tests build from the module with `go build` or `go run`
   contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
-  counts for the test that started it. A binary built otherwise (a Makefile,
+  counts for the test that started it (a test binary that links no package
+  with mutants runs when the module's code in it imports `os/exec`). A binary built otherwise (a Makefile,
   a container image) does not see them. Tests that run `go vet` or `go list`
   on the module see the instrumented code too.
 - Tests that rely on two parallel tests running at the same time can hang in
