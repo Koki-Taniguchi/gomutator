@@ -385,10 +385,11 @@ func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool)
 // (hashInputs), so that its verdicts may be reported without instrumenting
 // anything: not with --no-cache or --only (which runs its mutants), nor from
 // a snapshot without packages (none, or of another environment) or with a
-// binary whose records stop at m.Run() (Partial: collected on every run).
+// binary whose records stop at m.Run() or miss what processes its tests
+// started read (Partial, Children: collected on every run).
 func (e *engine) unchanged(inputs string) bool {
 	for _, b := range e.snap.Binaries {
-		if b.Partial {
+		if b.Partial || b.Children {
 			return false
 		}
 	}

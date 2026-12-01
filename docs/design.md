@@ -117,7 +117,10 @@ inherits `GOMUTATOR_ACTIVE`. In the dry run, the test binary sets
 tests running now; a process that finds `GOMUTATOR_CHILD` set (a command, the
 test binary run again) has no end to flush at, so it writes its records as
 they happen to `GOMUTATOR_OUT.child.<pid>`, credited to those tests, and the
-engine merges them.
+engine merges them. What such a process reads is not in the test binary's
+test log, so a binary whose dry run had one (`BinaryState.Children`) runs
+its dry run again at every run, as one whose records stop at `m.Run()`
+(`Partial`) does.
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind

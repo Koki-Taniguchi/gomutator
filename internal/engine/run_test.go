@@ -1876,6 +1876,58 @@ func TestSelectionOfTwoBroken(t *testing.T) {
 	}
 }
 
+// TestChildInputs: what a process the tests started (an instrumented
+// command) reads is not in its parent's test log, so a binary whose dry run
+// saw one collects its coverage again at every run: a mutant only the
+// process reaches, once a file it reads changes, as without the cache.
+func TestChildInputs(t *testing.T) {
+	p := calc()
+	p.src["calc.go"] += "\nfunc Hidden(a int) int { return a * 2 }\n"
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.write("calc/mode.txt", "a")
+	f.child = func(e *engine) string {
+		out := "T TestPos\nF 0 calc/calc.go\n"
+		if b, err := os.ReadFile(filepath.Join(f.root, "calc", "mode.txt")); err != nil || string(b) != "b" {
+			return out
+		}
+		for _, m := range e.fileByRel["calc/calc.go"].Mutants {
+			if m.Func == "Hidden" {
+				out += fmt.Sprintf("H 0 %d 1\nI 0 %d 1\n", m.Local, m.Local)
+			}
+		}
+		return out
+	}
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		if m.Func == "Hidden" && slices.Contains(run, "TestPos") {
+			return []string{"TestPos"}
+		}
+		return nil
+	}
+	hidden := func(res *Result) []string {
+		var out []string
+		for _, m := range res.Mutants {
+			if m.Func == "Hidden" {
+				out = append(out, m.Status)
+			}
+		}
+		return out
+	}
+	if got := hidden(f.mustRun(nil)); len(got) == 0 || slices.ContainsFunc(got, func(s string) bool { return s != NoCoverage }) {
+		t.Fatalf("not reached: %v", got)
+	}
+	f.write("calc/mode.txt", "b")
+	if got := hidden(f.mustRun(nil)); slices.ContainsFunc(got, func(s string) bool { return s != Killed }) {
+		t.Errorf("reached by the process once the file it reads changed: %v", got)
+	}
+	// Nothing changed in the module: still a dry run, not the shortcut.
+	dry := "test calc -test.count=1 -test.paniconexit0 -test.parallel=1 "
+	before := len(f.flagged(dry))
+	f.mustRun(nil)
+	if n := len(f.flagged(dry)); n != before+1 {
+		t.Errorf("dry runs of an unchanged module: %d, want 1", n-before)
+	}
+}
+
 // TestChildRecords: what a process the tests started records counts for the
 // tests that were running when it started; records out of range are left
 // out, and so are those an earlier run left behind.

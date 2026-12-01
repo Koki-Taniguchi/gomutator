@@ -143,6 +143,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   test is exact. Where the engine knows it is not, it does not decide from
   it: the records of a binary whose `TestMain` goes on after `m.Run()`
   returns stop there (`Partial`), so the mutants its tests link are run.
+  Nor does it carry over the coverage of a binary whose tests started
+  instrumented processes (`Children`): what those read, which can change
+  what they reach, is not in the test log; its dry run runs every time.
 - Carrying a test's coverage over to the next run when its functions'
   hashes are unchanged. This needs the set of mutants in those functions to be
   unchanged too, which the token hash does not see (a removed

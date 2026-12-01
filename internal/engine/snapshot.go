@@ -102,6 +102,10 @@ type BinaryState struct {
 	// ending another way: the binary collects coverage again, and the
 	// verdicts of its mutants are not reused.
 	Partial bool `json:"partial,omitempty"`
+	// Children is set when its tests started instrumented processes (a
+	// command they run, the binary run again): what those read is not in
+	// the test log, so the binary collects coverage again at every run.
+	Children bool `json:"children,omitempty"`
 }
 
 // MutantState is a mutant's last verdict.
