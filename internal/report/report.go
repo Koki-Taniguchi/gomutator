@@ -102,7 +102,7 @@ func pct(a, b int) float64 {
 	if b == 0 {
 		return 0
 	}
-	return float64((a*1000+b/2)/b) / 10
+	return float64((int64(a)*1000+int64(b)/2)/int64(b)) / 10 // int64: no overflow on 32 bits
 }
 
 // Text writes the summary.

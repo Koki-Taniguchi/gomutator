@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,7 +136,7 @@ func TestParseArgs(t *testing.T) {
 	}
 	got := fmt.Sprintf("%s %d %d %s %v %s %v %v %v %s %v %v %v %s %v | %v %s %v %v",
 		cfg.Dir, cfg.Jobs, cfg.TestCPU, cfg.Since, cfg.Only, cfg.CacheDir, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.Tags, cfg.Short,
-		cfg.AridCallees, cfg.ExcludeMutators, cfg.CacheKey, cfg.Patterns, opts.reporters, opts.reportDir, opts.failOnSurvived, opts.minScore)
+		cfg.AridCallees, cfg.ExcludeMutators, cfg.CacheKey, cfg.Patterns, opts.reporters, opts.reportDir, opts.failOnSurvived, opts.minScore.text)
 	if want := "dir 3 2 main [k1 k2] cache [./a/...] [./db] [DB=db{worker}] it true [x/log.*] [StringLiteral] ci [./p/... ./q] | [json agent] rep true 75.5"; got != want {
 		t.Errorf("parsed:\n%s\nwant:\n%s", got, want)
 	}
@@ -144,7 +145,7 @@ func TestParseArgs(t *testing.T) {
 	}
 
 	cfg, opts, _, ok = parseArgs([]string{"-q"}, &stderr)
-	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.TestCPU != 0 || cfg.MutateNoise || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 ||
+	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.TestCPU != 0 || cfg.MutateNoise || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore.rat != nil || len(cfg.Patterns) != 0 ||
 		cfg.Since != "" || cfg.Tags != "" || cfg.CacheKey != "" || cfg.CacheDir != "" || opts.reportDir != "" {
 		t.Errorf("defaults: %+v %+v", cfg, opts)
 	}
@@ -198,16 +199,29 @@ func TestGate(t *testing.T) {
 		{report.Counts{NotInfected: 1}, options{failOnSurvived: true}, exitGate, ""},
 		{report.Counts{NotReached: 1}, options{failOnSurvived: true}, exitGate, ""},
 		{report.Counts{Timeout: 1, CompileError: 1, Pending: 1, Ignored: 1}, options{failOnSurvived: true}, exitOK, ""},
-		{report.Counts{Killed: 3, Timeout: 1, NotDetected: 1}, options{minScore: 80}, exitOK, ""},
-		{report.Counts{Killed: 2499, NotInfected: 1, Score: 100}, options{minScore: 100}, exitGate, "score 100.0% (2499 of 2500 detected) is below -min-score 100.0%"},
-		{report.Counts{Killed: 2500}, options{minScore: 100}, exitOK, ""},
-		{report.Counts{NotReached: 1}, options{minScore: 0.01}, exitGate, "score 0.0% (0 of 1 detected) is below -min-score 0.0%"},
-		{report.Counts{CompileError: 1, Pending: 1, Ignored: 1}, options{minScore: 100}, exitOK, ""},    // no valid mutant
-		{report.Counts{Killed: 161, NotDetected: 89, Score: 64.4}, options{minScore: 64.4}, exitOK, ""}, // exactly 64.4%
-		{report.Counts{Killed: 160, NotDetected: 90, Score: 64}, options{minScore: 64.4}, exitGate, "score 64.0% (160 of 250 detected) is below -min-score 64.4%"},
+		{report.Counts{Killed: 3, Timeout: 1, NotDetected: 1}, options{minScore: percent{"80", big.NewRat(80, 1)}}, exitOK, ""},
+		{report.Counts{Killed: 2499, NotInfected: 1, Score: 100}, options{minScore: percent{"100", big.NewRat(100, 1)}}, exitGate, "score 100.0% (2499 of 2500 detected) is below -min-score 100%"},
+		{report.Counts{Killed: 2500}, options{minScore: percent{"100", big.NewRat(100, 1)}}, exitOK, ""},
+		{report.Counts{NotReached: 1}, options{minScore: percent{"0.01", big.NewRat(1, 100)}}, exitGate, "score 0.0% (0 of 1 detected) is below -min-score 0.01%"},
+		{report.Counts{CompileError: 1, Pending: 1, Ignored: 1}, options{minScore: percent{"100", big.NewRat(100, 1)}}, exitOK, ""},     // no valid mutant
+		{report.Counts{Killed: 161, NotDetected: 89, Score: 64.4}, options{minScore: percent{"64.4", big.NewRat(644, 10)}}, exitOK, ""}, // exactly 64.4%
+		{report.Counts{Killed: 160, NotDetected: 90, Score: 64}, options{minScore: percent{"64.4", big.NewRat(644, 10)}}, exitGate, "score 64.0% (160 of 250 detected) is below -min-score 64.4%"},
 	} {
 		if code, msg := gate(c.counts, c.opts); code != c.code || msg != c.msg {
 			t.Errorf("%+v %+v: %d %q", c.counts, c.opts, code, msg)
+		}
+	}
+	// The command line's number, exactly as written: a hair above 64.4 is
+	// above 161 of 250; what is no finite number is an error.
+	var stderr strings.Builder
+	_, opts, _, ok := parseArgs([]string{"-min-score", "64.4000000000000001"}, &stderr)
+	if code, _ := gate(report.Counts{Killed: 161, NotDetected: 89}, opts); !ok || code != exitGate {
+		t.Errorf("64.4000000000000001: ok %v, exit %d", ok, code)
+	}
+	for _, bad := range []string{"NaN", "+Inf", "x"} {
+		stderr.Reset()
+		if _, _, code, ok := parseArgs([]string{"-min-score", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "not a number") {
+			t.Errorf("-min-score %s: ok %v, exit %d, %q", bad, ok, code, stderr.String())
 		}
 	}
 }
@@ -251,7 +265,7 @@ func TestRun(t *testing.T) {
 	if code, _, _ := gomutator(t, "-q", "-fail-on-survived"); code != exitGate {
 		t.Errorf("-fail-on-survived: exit %d", code)
 	}
-	if code, _, stderr := gomutator(t, "-q", "-min-score", "60"); code != exitGate || stderr != "gomutator: score 50.0% (1 of 2 detected) is below -min-score 60.0%\n" {
+	if code, _, stderr := gomutator(t, "-q", "-min-score", "60"); code != exitGate || stderr != "gomutator: score 50.0% (1 of 2 detected) is below -min-score 60%\n" {
 		t.Errorf("-min-score: exit %d, %q", code, stderr)
 	}
 	if code, _, _ := gomutator(t, "-reporter", "nope"); code != exitError {

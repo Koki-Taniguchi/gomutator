@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -95,7 +94,7 @@ type options struct {
 	reporters      []string
 	reportDir      string
 	failOnSurvived bool
-	minScore       float64
+	minScore       percent
 }
 
 // parseArgs reads the command line. When it returns ok false, the command
@@ -126,7 +125,7 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
 	fs.StringVar(&cfg.CacheKey, "cache-key", "", "mixed into the cache key: name what the tests depend on besides files (e.g. an environment)")
 	fs.BoolVar(&opts.failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")
-	fs.Float64Var(&opts.minScore, "min-score", 0, "exit 2 when the score of the mutants in scope is below this `percentage`")
+	fs.Var(&opts.minScore, "min-score", "exit 2 when the score of the mutants in scope is below this `percentage`")
 	fs.BoolVar(&quiet, "q", false, "no progress on stderr")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(fs.Output(), "usage: gomutator [flags] [packages]\n\nflags:\n")
@@ -199,9 +198,26 @@ func gate(c report.Counts, opts options) (int, string) {
 	detected := c.Killed + c.Timeout
 	// The threshold as the decimal written (64.4 is 644/10, not the float
 	// a little above it), against the exact ratio.
-	threshold, _ := new(big.Rat).SetString(strconv.FormatFloat(opts.minScore, 'g', -1, 64))
-	if valid := detected + survived; valid > 0 && big.NewRat(int64(detected)*100, int64(valid)).Cmp(threshold) < 0 {
-		return exitGate, fmt.Sprintf("score %.1f%% (%d of %d detected) is below -min-score %.1f%%", c.Score, detected, valid, opts.minScore)
+	if valid := detected + survived; opts.minScore.rat != nil && valid > 0 && big.NewRat(int64(detected)*100, int64(valid)).Cmp(opts.minScore.rat) < 0 {
+		return exitGate, fmt.Sprintf("score %.1f%% (%d of %d detected) is below -min-score %s%%", c.Score, detected, valid, opts.minScore.text)
 	}
 	return exitOK, ""
+}
+
+// percent is a --min-score: the number as written, exactly (a decimal, or
+// a fraction); none when not given.
+type percent struct {
+	text string
+	rat  *big.Rat
+}
+
+func (p *percent) String() string { return p.text }
+
+func (p *percent) Set(s string) error {
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return errors.New("not a number")
+	}
+	p.text, p.rat = s, r
+	return nil
 }
