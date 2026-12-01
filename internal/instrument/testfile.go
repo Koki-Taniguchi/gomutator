@@ -142,15 +142,32 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			res.HasTestMain = true
 			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
+		// The functions testing calls with a *testing.T, a test's and a
+		// literal given to t.Run, also recover a panic in them (Recover).
+		subtests := map[*ast.FuncLit]bool{}
 		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				if name := tParam(n.Type, kind == "test" || kind == "fuzz"); name != "" {
-					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
+					text := rt + ".Enter(" + name + "); "
+					if kind == "test" {
+						text += "defer " + rt + ".Recover(" + name + ", " + rt + ".Runner()); "
+					}
+					add(off(n.Body.Lbrace)+1, text)
+				}
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && len(n.Args) == 2 {
+					if lit, ok := n.Args[1].(*ast.FuncLit); ok {
+						subtests[lit] = true
+					}
 				}
 			case *ast.FuncLit:
 				if name := tParam(n.Type, false); name != "" {
-					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
+					text := rt + ".Enter(" + name + "); "
+					if subtests[n] && tt.ptr(n.Type.Params.List[0].Type) == "T" {
+						text += "defer " + rt + ".Recover(" + name + ", " + rt + ".Runner()); "
+					}
+					add(off(n.Body.Lbrace)+1, text)
 				}
 			case *ast.ExprStmt:
 				call, ok := n.X.(*ast.CallExpr)

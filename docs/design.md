@@ -374,15 +374,21 @@ run does not replace another's `mutation.json` either; it is taken where
 
 The records of a mutant run that may miss what it read keep the verdict
 from being reused (`Blind`): the test log (`-test.testlogfile`) is written
-out as `m.Run()` returns, so a run where it did not return (a panic, a kill,
-an `os.Exit` in a test, a fatal error) has none of it, and the processes the
+out as `m.Run()` returns, so a run where it did not return (a panic outside
+a test's own goroutine, a kill, an `os.Exit` in a test, a fatal error) has
+none of it, and the processes the
 tests start read outside it (an instrumented one writes a mark into
 `GOMUTATOR_ENTERED`). That `m.Run()` returned is not read from the output,
 where a test can print `PASS`: `Ran`, which wraps it (the generated
 `TestMain`'s too), writes its code into `GOMUTATOR_ENTERED`. A run that
 exits with another code was decided by `TestMain`'s code after `m.Run()` (a
 leak check, a file it reads), whose reads the closed log misses: `Blind`
-too. Such a verdict is decided again at every run. Code after `m.Run()`
+too. Such a verdict is decided again at every run. A panic in a test, or
+in a function literal given to `t.Run`, that nothing in the test recovered
+does not end the binary: a deferred `Recover` (only where testing's runner
+called the function: a helper's caller can recover its panic) fails the test
+as testing would report it, and with `-test.failfast` no other test starts,
+so the run goes on to `m.Run()`'s return with its records and log whole. Code after `m.Run()`
 that left the exit code alone this time, but would change it once what it
 reads changes, is not seen: its verdict is reused.
 

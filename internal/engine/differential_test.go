@@ -136,7 +136,7 @@ func Mode() string {
 }
 
 // P reads p.txt only under a mutant (x == 0 -> x != 0), and then
-// panics on "a": the run ends before its test log is written.
+// panics on "a": the test fails, its run goes on.
 func P(x int) int {
 	if x == 0 {
 		if b, _ := os.ReadFile("p.txt"); string(b) == "a" {
@@ -299,11 +299,11 @@ func ExampleLines() {
 			t.Fatal(err)
 		}
 	}
-	// Nothing changed: nothing runs again but P's mutants whose run panicked
-	// (Blind: its test log was not written), and twice's (Blind: m.Run()
-	// twice).
+	// Nothing changed: nothing runs again but twice's mutants (Blind: m.Run()
+	// twice). P's, whose run panics in a test, are whole: the test fails,
+	// and the binary goes on to write its test log.
 	for _, m := range run(t, dir, nil).Mutants {
-		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" && !strings.HasPrefix(m.File, "twice/") {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && !strings.HasPrefix(m.File, "twice/") {
 			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
 		}
 	}

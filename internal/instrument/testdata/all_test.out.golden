@@ -31,20 +31,20 @@ func TestMain(m *tt.M) {defer _gmrt.Flush();
 
 func setup() {}
 
-func TestPlain(t *tt.T) {_gmrt.Enter(t); 
+func TestPlain(t *tt.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner()); 
 	helper(t, 1)
 }
 
-func TestParallel(t *tt.T) {_gmrt.Enter(t); 
+func TestParallel(t *tt.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner()); 
 	_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)
-	t.Run("sub", func(st *tt.T) {_gmrt.Enter(st); 
+	t.Run("sub", func(st *tt.T) {_gmrt.Enter(st); defer _gmrt.Recover(st, _gmrt.Runner()); 
 		_gmrt.Pause(st); st.Parallel(); _gmrt.Enter(st)
 		helper(st, 1)
 	})
-	t.Run("anon", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })
+	t.Run("anon", func(_gmt *tt.T) {_gmrt.Enter(_gmt); defer _gmrt.Recover(_gmt, _gmrt.Runner()); })
 }
 
-func TestUnnamed(_gmt *tt.T) {_gmrt.Enter(_gmt); }
+func TestUnnamed(_gmt *tt.T) {_gmrt.Enter(_gmt); defer _gmrt.Recover(_gmt, _gmrt.Runner()); }
 
 func FuzzF(f *tt.F) {_gmrt.Enter(f); 
 	f.Fuzz(func(t *tt.T, s string) {_gmrt.Enter(t);  _ = s })

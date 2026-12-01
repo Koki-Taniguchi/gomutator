@@ -34,6 +34,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -534,6 +535,43 @@ func testName(n interface{ Name() string }) (name string, ok bool) {
 		}
 	}()
 	return n.Name(), true
+}
+
+// Recover is deferred at the start of a test and of a function literal
+// given to t.Run, with Runner's report of whether testing's runner called
+// the function. A panic that nothing in the test recovered fails the test,
+// as testing reports it, and the binary goes on (with -test.failfast, no
+// other test starts) to m.Run()'s return and TestMain's end: its records
+// and its test log are whole, and the run can be reused. Only where testing
+// called the function: a helper's panic can be recovered by its caller.
+func Recover(t any, fromRunner bool) {
+	if !fromRunner {
+		return
+	}
+	r := recover()
+	if r == nil {
+		return
+	}
+	e, ok := t.(interface {
+		Errorf(format string, args ...any)
+	})
+	if !ok {
+		panic(r)
+	}
+	e.Errorf("panic: %v [recovered by gomutator]\n%s", r, debug.Stack())
+}
+
+// Runner reports whether the function that calls it was called by testing's
+// runner of tests and subtests (testing.tRunner), not by a test's code.
+//
+//go:noinline
+func Runner() bool {
+	var pc [1]uintptr
+	if runtime.Callers(3, pc[:]) == 0 { // past Callers, Runner and its caller
+		return false
+	}
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	return f.Function == "testing.tRunner"
 }
 
 // Ran wraps m.Run() in the test files: it writes the records so far, marked

@@ -186,9 +186,10 @@ func TestShop(t *testing.T) {
 		t.Errorf("sizes covered by %q", got)
 	}
 
-	// The runs that panic or hit a fatal error end before m.Run() writes the
-	// test log out: what they read is not known, and those mutants run
-	// again; the other verdicts are reused.
+	// The runs that hit a fatal error end before m.Run() writes the test log
+	// out: what they read is not known, and those mutants run again; the
+	// other verdicts are reused, those of runs where a test panicked too
+	// (the test fails, the run goes on).
 	again := run(t, dir, nil)
 	var ran []string
 	for _, m := range again.Mutants {
@@ -197,7 +198,7 @@ func TestShop(t *testing.T) {
 		}
 	}
 	sort.Strings(ran)
-	if want := "(*Counter).N (removed);(*Counter).Next (removed);Largest 0;Largest len(sizes) + 1;Total sum / Discount(qty);var:sizes []string{}"; strings.Join(ran, ";") != want {
+	if want := "(*Counter).N (removed);(*Counter).Next (removed)"; strings.Join(ran, ";") != want {
 		t.Errorf("unchanged rerun ran %q", ran)
 	}
 	sameVerdicts(t, again, cold)
@@ -1147,6 +1148,24 @@ func TestPos(t *testing.T) {
 	sameVerdicts(t, cached, fresh)
 	if s := find(t, fresh, "Pos", "EqualityOperator", "x >= 0").Status; s != Survived {
 		t.Errorf("x >= 0 without the cache: %s, want Survived", s)
+	}
+}
+
+// TestPanicInATestReused: a mutant that makes a subtest panic (a division
+// by zero) kills it, and the run goes on to its end: its records and test
+// log are whole, and the verdict is reused when nothing changed.
+func TestPanicInATestReused(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc Div(a, b int) int {\n\tif b == 0 {\n\t\treturn 0\n\t}\n\treturn a / b\n}\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestDiv(t *testing.T) {\n\tt.Run(\"zero\", func(t *testing.T) {\n\t\tif Div(4, 0) != 0 {\n\t\t\tt.Fatal(\"Div(4, 0)\")\n\t\t}\n\t})\n\tif Div(4, 2) != 2 {\n\t\tt.Fatal(\"Div(4, 2)\")\n\t}\n}\n",
+	})
+	m := find(t, run(t, dir, nil), "Div", "EqualityOperator", "b != 0")
+	if m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestDiv" {
+		t.Errorf("b != 0: %s, killed by %v", m.Status, m.KilledBy)
+	}
+	if m := find(t, run(t, dir, nil), "Div", "EqualityOperator", "b != 0"); m.Status != Killed || !m.Reused {
+		t.Errorf("b != 0 with nothing changed: %s, reused %v", m.Status, m.Reused)
 	}
 }
 

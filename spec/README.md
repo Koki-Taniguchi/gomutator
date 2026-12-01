@@ -84,8 +84,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   outside the model. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
   run saw its binary read is kept the same way (`MutantState.Reads`). The
   test log is written out as `m.Run()` returns, and holds nothing of what
-  the processes the tests start read: a run that ended before (a panic, a
-  kill, an `os.Exit` in a test; the runtime notes `m.Run()`'s return and its
+  the processes the tests start read: a run that ended before (a panic
+  outside a test's goroutine, a kill, an `os.Exit` in a test; a panic in a
+  test, or in a literal given to `t.Run`, fails the test and the run goes
+  on, as `-test.failfast` would after a failure; the runtime notes `m.Run()`'s return and its
   code in the record, whatever the tests print), that started an
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`

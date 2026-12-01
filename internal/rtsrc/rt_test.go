@@ -646,3 +646,54 @@ func TestEnteredByAChild(t *testing.T) {
 		t.Errorf("a process it started: entered %q, %v", b, err)
 	}
 }
+
+// errorsT is a test that keeps what it was told to report.
+type errorsT struct{ errs []string }
+
+func (t *errorsT) Errorf(format string, args ...any) {
+	t.errs = append(t.errs, fmt.Sprintf(format, args...))
+}
+
+// TestRecover: a panic in a function testing called fails its test, and
+// goes no further; in one a test's code called (a helper), the panic goes
+// on to the test's code, which can recover it.
+func TestRecover(t *testing.T) {
+	et := &errorsT{}
+	func() {
+		defer Recover(et, true)
+		panic("boom")
+	}()
+	if len(et.errs) != 1 || !strings.HasPrefix(et.errs[0], "panic: boom [recovered by gomutator]\n") {
+		t.Errorf("reported %q", et.errs)
+	}
+	et.errs = nil
+	got := func() (r any) {
+		defer func() { r = recover() }()
+		defer Recover(et, false)
+		panic("helper")
+	}()
+	if got != "helper" || len(et.errs) != 0 {
+		t.Errorf("a helper's panic: recovered %v, reported %q", got, et.errs)
+	}
+	func() {
+		defer Recover(et, true)
+	}()
+	if len(et.errs) != 0 {
+		t.Errorf("no panic: reported %q", et.errs)
+	}
+}
+
+func runnerOfHelper() bool { return Runner() }
+
+// TestRunner: Runner tells a test, or a subtest's function, which testing
+// called, from a helper the test called.
+func TestRunner(t *testing.T) {
+	if !Runner() || runnerOfHelper() {
+		t.Errorf("test %v, helper %v", Runner(), runnerOfHelper())
+	}
+	t.Run("sub", func(t *testing.T) {
+		if !Runner() {
+			t.Error("subtest: not called by testing")
+		}
+	})
+}

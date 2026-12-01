@@ -174,14 +174,14 @@ func BenchmarkHelper(n int) {}
 `)
 	want := "package p; import _gmrt \"example.com/m/gomutatorrt\"\n\n" +
 		"import (\n\tsys \"os\"\n\ttt \"testing\"\n)\n\n" +
-		"func TestA(t *tt.T) {_gmrt.Enter(t); \n" +
+		"func TestA(t *tt.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner()); \n" +
 		"\t_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)\n" +
-		"\tt.Run(\"x\", func(u *tt.T) {_gmrt.Enter(u); })\n" +
-		"\tt.Run(\"y\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })\n" +
-		"\tt.Run(\"z\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })\n" +
+		"\tt.Run(\"x\", func(u *tt.T) {_gmrt.Enter(u); defer _gmrt.Recover(u, _gmrt.Runner()); })\n" +
+		"\tt.Run(\"y\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); defer _gmrt.Recover(_gmt, _gmrt.Runner()); })\n" +
+		"\tt.Run(\"z\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); defer _gmrt.Recover(_gmt, _gmrt.Runner()); })\n" +
 		"\tt.Cleanup(func() {})\n" +
 		"}\n\n" +
-		"func TestB(_gmt *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
+		"func TestB(_gmt *tt.T) {_gmrt.Enter(_gmt); defer _gmrt.Recover(_gmt, _gmrt.Runner()); }\n\n" +
 		"func unnamed(_ int, _gmt *tt.T, _ string) {_gmrt.Enter(_gmt); }\n\n" +
 		"func blank(_gmt, _ *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
@@ -190,7 +190,7 @@ func BenchmarkHelper(n int) {}
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
 		"func deferred(m *tt.M) { defer func(_gmf func(int)) func(int) { return func(_gmcode int) { _gmf(_gmrt.Exiting(_gmcode)) } }(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
 		"func direct(m *tt.M) { sys.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n\n" +
-		"func TestHelperProcess(t *tt.T) {_gmrt.Enter(t);  if sys.Getenv(\"X\") != \"\" { sys.Exit(_gmrt.Exiting(0)) } }\n\n" +
+		"func TestHelperProcess(t *tt.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner());  if sys.Getenv(\"X\") != \"\" { sys.Exit(_gmrt.Exiting(0)) } }\n\n" +
 		"func helper(w *strings.Builder, n int, t *tt.T) {_gmrt.Enter(t); }\n\n" +
 		"func external(t *tt.T)\n\n" +
 		"type suite struct{}\n\n" +
