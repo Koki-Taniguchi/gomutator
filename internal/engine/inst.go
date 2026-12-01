@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,16 +294,7 @@ const generatedMain = "zz_gomutator_main_test.go"
 // instrumentTests instruments the test files of every tested package and
 // computes the tests' hashes.
 func (e *engine) instrumentTests() error {
-	// Packages of the module that cannot be instrumented (cgo) count by
-	// their files, in the binaries that link them.
-	extFiles := map[string][]string{}
-	for _, ip := range e.external {
-		d := e.pkgs[ip]
-		for _, n := range append(append([]string(nil), d.list.GoFiles...), d.list.EmbedFiles...) {
-			r := e.rel(filepath.Join(d.list.Dir, n))
-			extFiles[ip] = append(extFiles[ip], r, e.next.Hashes[r].Hash)
-		}
-	}
+	extFiles := e.externalFiles()
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.tested() {
@@ -311,8 +303,6 @@ func (e *engine) instrumentTests() error {
 		fset := token.NewFileSet()
 		d.testFiles = nil
 		hasMain := false
-		xpkg := ""
-		var support []string
 		for _, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
 			for _, n := range names {
 				path := filepath.Join(d.list.Dir, n)
@@ -327,10 +317,6 @@ func (e *engine) instrumentTests() error {
 				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
-				if xpkg == "" && strings.HasSuffix(r.Package, "_test") {
-					xpkg = r.Package
-				}
-				support = append(support, r.Rel, r.SupportHash)
 				if r.Out != nil {
 					out := filepath.Join(e.cache, "overlay", r.Rel)
 					if err := writeIfChanged(out, r.Out); err != nil {
@@ -341,42 +327,78 @@ func (e *engine) instrumentTests() error {
 			}
 		}
 		if !hasMain {
-			name := d.list.Name
-			if len(d.list.TestGoFiles) == 0 && xpkg != "" {
-				name = xpkg
-			}
 			rel := e.rel(filepath.Join(d.list.Dir, generatedMain))
 			out := filepath.Join(e.cache, "overlay", rel)
-			if err := writeIfChanged(out, instrument.GeneratedTestMain(name, e.rtImport)); err != nil {
+			if err := writeIfChanged(out, instrument.GeneratedTestMain(testMainPackage(d.list), e.rtImport)); err != nil {
 				return err
 			}
 			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = out
 		}
-		prefix := e.rel(filepath.Join(d.list.Dir, "testdata")) + "/"
-		var td []string
-		for rel, fh := range e.next.Hashes {
-			if strings.HasPrefix(rel, prefix) {
-				td = append(td, rel+" "+fh.Hash)
-			}
-		}
-		sort.Strings(td)
-		for _, n := range append(append([]string(nil), d.list.TestEmbedFiles...), d.list.XTestEmbedFiles...) {
-			r := e.rel(filepath.Join(d.list.Dir, n))
-			support = append(support, r, e.next.Hashes[r].Hash)
-		}
-		var ext []string
-		for _, dep := range e.testDeps[ip] {
-			ext = append(ext, extFiles[dep]...)
-		}
-		supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)
-		d.tests = nil
-		for _, r := range d.testFiles {
-			for _, tf := range r.Tests {
-				d.tests = append(d.tests, &TestState{Pkg: ip, Name: tf.Name, File: tf.File, Line: tf.Line, Hash: hashStrings(tf.Hash, supportHash)})
-			}
-		}
+		d.tests = e.testStates(ip, d, extFiles)
 	}
 	return nil
+}
+
+// testMainPackage returns the package of the generated TestMain: the
+// external test package when there are only external tests, so that the
+// package is not compiled again for its test binary (with the package itself
+// the tests would run the same, built more slowly).
+func testMainPackage(p *listPkg) string {
+	if len(p.TestGoFiles) == 0 {
+		return p.Name + "_test"
+	}
+	return p.Name
+}
+
+// externalFiles returns the files, with their hashes, of the module's
+// packages that are not instrumented (cgo): they count in the hashes of the
+// tests of the binaries that link them.
+func (e *engine) externalFiles() map[string][]string {
+	ext := map[string][]string{}
+	for _, ip := range e.external {
+		d := e.pkgs[ip]
+		for _, n := range slices.Concat(d.list.GoFiles, d.list.EmbedFiles) {
+			r := e.rel(filepath.Join(d.list.Dir, n))
+			ext[ip] = append(ext[ip], r, e.next.Hashes[r].Hash)
+		}
+	}
+	return ext
+}
+
+// testStates returns the tests of package ip, instrumented, with their
+// hashes: a test's own code, and what all the package's tests share, the
+// support code of the test files (helpers, TestMain), testdata, the files the
+// tests embed, and the files of the packages not instrumented linked into
+// the binary (extFiles).
+func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string) []*TestState {
+	var support []string
+	for _, r := range d.testFiles {
+		support = append(support, r.Rel, r.SupportHash)
+	}
+	prefix := e.rel(filepath.Join(d.list.Dir, "testdata")) + "/"
+	var td []string
+	for rel, fh := range e.next.Hashes {
+		if strings.HasPrefix(rel, prefix) {
+			td = append(td, rel+" "+fh.Hash)
+		}
+	}
+	sort.Strings(td)
+	for _, n := range slices.Concat(d.list.TestEmbedFiles, d.list.XTestEmbedFiles) {
+		r := e.rel(filepath.Join(d.list.Dir, n))
+		support = append(support, r, e.next.Hashes[r].Hash)
+	}
+	var ext []string
+	for _, dep := range e.testDeps[ip] {
+		ext = append(ext, extFiles[dep]...)
+	}
+	supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)
+	var tests []*TestState
+	for _, r := range d.testFiles {
+		for _, tf := range r.Tests {
+			tests = append(tests, &TestState{Pkg: ip, Name: tf.Name, File: tf.File, Line: tf.Line, Hash: hashStrings(tf.Hash, supportHash)})
+		}
+	}
+	return tests
 }
 
 func (e *engine) indexScopes() {

@@ -23,7 +23,6 @@ type TestFunc struct {
 // TestFileResult is the instrumentation of one _test.go file.
 type TestFileResult struct {
 	Rel         string
-	Package     string
 	Out         []byte // nil when the file needs no change
 	Tests       []TestFunc
 	HasTestMain bool
@@ -47,7 +46,7 @@ type insertion struct {
 func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
-	res := &TestFileResult{Rel: rel, Package: f.Name.Name}
+	res := &TestFileResult{Rel: rel}
 	testing := ""
 	for _, spec := range f.Imports {
 		if p, _ := strconv.Unquote(spec.Path.Value); p == "testing" {

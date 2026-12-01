@@ -91,8 +91,8 @@ func TestMain(m *tt.M) { m.Run(); m.Run(1) }
 	for _, tf := range res.Tests {
 		names = append(names, tf.Name+":"+tf.File+":"+itoa(tf.Line))
 	}
-	if strings.Join(names, ",") != "TestA:p/p_test.go:5,ExampleA:p/p_test.go:12" || !res.HasTestMain || res.Package != "p" {
-		t.Errorf("tests %v, TestMain %v, package %s", names, res.HasTestMain, res.Package)
+	if strings.Join(names, ",") != "TestA:p/p_test.go:5,ExampleA:p/p_test.go:12" || !res.HasTestMain {
+		t.Errorf("tests %v, TestMain %v", names, res.HasTestMain)
 	}
 }
 
