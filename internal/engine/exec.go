@@ -970,15 +970,25 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	// The runs stop at the first failure (-test.failfast), which go test
+	// does not: where TestMain exits 0 though m.Run() failed, or where it
+	// is not known that m.Run() returned 0 once (Unseen), a test after a
+	// failure can still end the binary (a panic, an exit), and the runs from
+	// then on go through all the tests.
+	failfast := true
 	// mutantRun runs the tests with the mutant active (and extra in the
 	// environment), adds what the run entered and read to the job's, and
 	// returns it with its records; cleared reports that it found no file of
 	// an earlier run, logged that its test log is whole.
 	mutantRun := func(timeout time.Duration, extra ...string) (r *procResult, rec record, cleared, logged bool) {
+		runArgs := slices.Clip(args)
+		if !failfast {
+			runArgs = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-test.failfast" })
+		}
 		// The runtime creates the one as it starts, testing the other as
 		// m.Run() does: what is there from an earlier run, or process, must
 		// not pass for this one's.
-		r = e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), append(slices.Clip(env), extra...), timeout, func() {
+		r = e.runOn(ctx, worker, pkg, append(runArgs, "-test.testlogfile="+testLog), append(slices.Clip(env), extra...), timeout, func() {
 			cleared = removeStale(entered) && removeStale(testLog)
 		})
 		r.selectedOnly(names)
@@ -994,6 +1004,10 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			return r
 		}
 		r, rec, cleared, logged := mutantRun(timeout)
+		if failfast && !r.timedOut && r.exit == 0 && (rec.returns != 1 || rec.ran != 0) {
+			failfast = false // TestMain may have hidden a failure
+			r, rec, cleared, logged = mutantRun(timeout)
+		}
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code

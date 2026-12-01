@@ -367,7 +367,11 @@ kept some that the new version would not have made.
 
 Mutants run cheapest first on `-j` workers. Each run selects its tests with
 `-test.run` (all tests of the binary when the mutant is reached outside tests)
-and `-test.failfast`. Since `-test.run` keeps the declaration order, the tests
+and `-test.failfast`, which go test does not use: where a run exits 0 though
+m.Run() failed (a `TestMain` that exits 0 whatever m.Run() returned), or it
+is not known that m.Run() returned 0 (`Unseen`), a test after the failure
+could still end go test (a panic, an exit), and the mutant's runs from then
+on go without it. Since `-test.run` keeps the declaration order, the tests
 are split into processes by the chance of an early kill: the previous killer
 alone, then the tests that killed other mutants of the same function (known
 from the snapshot or found earlier in this run), then the others cheapest

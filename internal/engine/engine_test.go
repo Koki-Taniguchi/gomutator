@@ -1306,7 +1306,9 @@ func TestPanicInATestReused(t *testing.T) {
 // TestPanicAsGoTestHasIt: a mutant that makes a test panic is decided as
 // go test has it, which ends at the panic, against the mutant applied by
 // hand: a cleanup that skips the test ends the panic (it passes); TestMain's
-// code after m.Run() does not run; a panic(nil) under GODEBUG=panicnil=1
+// code after m.Run() does not run, nor, where it exits 0 after a failure,
+// does -test.failfast keep a later test's panic from ending go test, which
+// does not stop at a failure; a panic(nil) under GODEBUG=panicnil=1
 // fails; the panic's value is not formatted (its Format skips the test); a
 // test binary the tests start ends with code 2.
 func TestPanicAsGoTestHasIt(t *testing.T) {
@@ -1318,6 +1320,7 @@ func TestPanicAsGoTestHasIt(t *testing.T) {
 		{"a cleanup skips", "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tt.Cleanup(func() { t.SkipNow() })\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Survived},
 		{"a cleanup skips unless failed", "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tt.Cleanup(func() {\n\t\tif !t.Failed() {\n\t\t\tt.SkipNow()\n\t\t}\n\t})\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Survived},
 		{"TestMain exits 0", "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Killed},
+		{"TestMain exits 0 after a failure, before a panic", "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n\nfunc TestA(t *testing.T) {\n\tif F(1) {\n\t\tt.Error(\"A\")\n\t}\n}\n\nfunc TestZ(t *testing.T) {\n\tif F(1) {\n\t\tpanic(\"Z\")\n\t}\n}\n", Killed},
 		{"panic(nil)", "//go:debug panicnil=1\n\npackage calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(nil)\n\t}\n}\n", Killed},
 		{"a value that skips as formatted", "package calc\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\ntype skipper struct{ t *testing.T }\n\nfunc (s skipper) Format(fmt.State, rune) { s.t.SkipNow() }\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(skipper{t})\n\t}\n}\n", Killed},
 		{"a test binary the test starts", "package calc\n\nimport (\n\t\"errors\"\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestWorker(t *testing.T) {\n\tif os.Getenv(\"WORKER\") == \"\" {\n\t\tt.Skip()\n\t}\n\tif F(1) {\n\t\tpanic(\"worker\")\n\t}\n}\n\nfunc TestParent(t *testing.T) {\n\tcmd := exec.Command(os.Args[0], \"-test.run=^TestWorker$\")\n\tcmd.Env = append(os.Environ(), \"WORKER=1\")\n\terr := cmd.Run()\n\tvar ee *exec.ExitError\n\tif err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 2) {\n\t\tt.Fatalf(\"worker: %v\", err)\n\t}\n}\n", Survived},
