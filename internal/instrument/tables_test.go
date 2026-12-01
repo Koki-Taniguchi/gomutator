@@ -1285,3 +1285,185 @@ func R() (err error) {
 		}
 	}
 }
+
+// TestOperandTypes: an operand written on its own keeps the type it has in
+// the expression where := would give it another: a shift of a constant (1
+// << n is an int64 in x + 1<<n). Another expression of a constant gets no
+// type written (2*k, whose type a parameter hides there).
+func TestOperandTypes(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type kind int
+
+func Shl(n uint, x int64) int64 { return x + 1<<n }
+
+func Shr(n uint, x int64) int64 { return x + (1 >> n) }
+
+func Mul(k kind, kind int) bool { return k > 2*k }
+`, &Options{ExcludeMutators: map[string]bool{"BitwiseOperator": true, "NumberLiteral": true}}))
+	for _, k := range []string{
+		"Shl|ArithmeticOperator|x + 1<<n|x - 1<<n",
+		"Shr|ArithmeticOperator|x + (1 >> n)|x - (1 >> n)",
+		"Mul|EqualityOperator|k > 2*k|k >= 2*k",
+	} {
+		if !got[k] {
+			t.Errorf("no %s", k)
+		}
+	}
+}
+
+// TestErrorReturnWhere: ErrorReturn applies to a return of values and an
+// error that is not nil, on one line (labeled too), of the function it is in
+// (a function literal's own); not to a bare return, one over several lines,
+// return f() for several results, or return x, nil.
+func TestErrorReturnWhere(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "errors"
+
+func two() (int, error) { return 0, nil }
+
+func Bare() (err error) {
+	err = errors.New("x")
+	return
+}
+
+func Labeled() error {
+	goto L
+L:
+	return errors.New("x")
+}
+
+func Multi() error {
+	return errors.New(
+		"x")
+}
+
+func Call() (int, error) { return two() }
+
+func Nil(x int) (int, error) { return x, nil }
+
+func Yes(x int) (int, error) { return x, errors.New("x") }
+
+func Outer() int {
+	f := func(x int) (int, error) { return x, errors.New("x") }
+	_, _ = f(1)
+	return 0
+}
+`, nil)
+	var got []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "ErrorReturn" {
+			got = append(got, m.Func+": "+m.Replacement)
+		}
+	}
+	sort.Strings(got)
+	if want := []string{"Labeled: return nil", "Outer: return x, nil", "Yes: return x, nil"}; !slices.Equal(got, want) {
+		t.Errorf("ErrorReturn %q, want %q", got, want)
+	}
+}
+
+// TestBesideErrors: a literal returned beside an error that is not nil is
+// left out; which errors are not nil (a sentinel of another package, a
+// composite literal, errors.New, an error checked with != nil, a field of it)
+// and which may be (a field of another package's struct, a call of
+// anything else, the else branch, a check against another error or of a
+// pointer that is not an error); in a function literal of Read, unlike Read
+// itself, the count is noise too; and a composite literal that is the error
+// itself is mutated.
+func TestBesideErrors(t *testing.T) {
+	src := `package p
+
+import (
+	"errors"
+	"io"
+	"os"
+)
+
+type E struct{ msg string }
+
+func (E) Error() string { return "" }
+
+type T struct{}
+
+type S struct{ err error }
+
+var errOther = errors.New("other")
+
+func wrap(err error) error { return err }
+
+func Sentinel() (int, error) { return 10, io.EOF }
+
+func Value() (int, error) { return 11, E{} }
+
+func Call(err error) (int, error) { return 12, wrap(err) }
+
+func Fn(f func() error) (int, error) { return 13, f() }
+
+func Field(e *os.PathError) (int, error) { return 14, e.Err }
+
+func Swapped(err error) (int, error) {
+	if nil != err {
+		return 15, err
+	}
+	return 0, nil
+}
+
+func Else(err error) (int, error) {
+	if err != nil {
+		return 0, errors.New("x")
+	} else {
+		return 16, err
+	}
+}
+
+func Against(err error) (int, error) {
+	if err != errOther {
+		return 17, err
+	}
+	return 0, nil
+}
+
+func Ptr(e *E) (int, error) {
+	if e != nil {
+		return 18, wrap(e)
+	}
+	return 0, nil
+}
+
+func Own(s S) (int, error) {
+	if s.err != nil {
+		return 19, s.err
+	}
+	return 0, nil
+}
+
+func NotErr() (int, *T) { return 20, &T{} }
+
+func Itself() (int, error) { return 0, E{msg: "x"} }
+
+type R struct{}
+
+func (R) Read(p []byte) (int, error) {
+	f := func() (int, error) { return 21, io.EOF }
+	_, _ = f()
+	return 22, io.EOF
+}
+`
+	res := instrumentSrc(t, src, nil)
+	mutated := map[string]bool{}
+	for _, m := range res.Mutants {
+		mutated[m.Mutator+" "+m.Original] = true
+	}
+	for lit, want := range map[string]bool{
+		"10": false, "11": false, "12": true, "13": true, "14": true, "15": false, "16": true,
+		"17": true, "18": true, "19": false, "20": true, "21": false, "22": true,
+	} {
+		if mutated["NumberLiteral "+lit] != want {
+			t.Errorf("%s: mutated %v, want %v", lit, !want, want)
+		}
+	}
+	if !mutated[`CompositeLiteral E{msg: "x"}`] {
+		t.Errorf("the error itself, a composite literal: not mutated")
+	}
+}

@@ -1559,13 +1559,13 @@ func startingIn(byStart []*site, a, b int) []*site {
 	return byStart[i:j]
 }
 
+// untypedShift reports whether e shifts a constant (1 << n): it has the type
+// its context gives the constant, which := would not. (An untyped operand of
+// a shift is a constant: the untyped values that are not, comparisons,
+// cannot be shifted.)
 func untypedShift(info *types.Info, e ast.Expr) bool {
 	b, ok := ast.Unparen(e).(*ast.BinaryExpr)
-	if !ok || (b.Op != token.SHL && b.Op != token.SHR) {
-		return false
-	}
-	t := underBasic(info.Types[b.X].Type)
-	return info.Types[b.X].Value != nil || (t != nil && t.Info()&types.IsUntyped != 0)
+	return ok && (b.Op == token.SHL || b.Op == token.SHR) && info.Types[b.X].Value != nil
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }

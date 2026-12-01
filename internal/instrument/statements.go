@@ -160,11 +160,14 @@ func (c *collector) enclosingSig() *types.Signature {
 
 // errorReturn returns nil instead of the error of a return statement.
 func (c *collector) errorReturn(s *ast.ReturnStmt) {
-	if len(s.Results) == 0 || !c.inList() || c.multiline(s) {
+	// A return is never a simple statement (the init of an if): it is in a
+	// list.
+	if len(s.Results) == 0 || c.multiline(s) {
 		return
 	}
+	// A return is inside a function: there is a signature.
 	sig := c.enclosingSig()
-	if sig == nil || sig.Results().Len() != len(s.Results) {
+	if sig.Results().Len() != len(s.Results) { // return f(), f's results
 		return
 	}
 	res := sig.Results()
@@ -255,8 +258,10 @@ func (c *collector) besideError(e ast.Expr) bool {
 	if !ok || c.opts.MutateNoise {
 		return false
 	}
+	// e is one of the results written out: there is one for each of the
+	// function's results (return f() has a call, not e).
 	sig := c.enclosingSig()
-	if sig == nil || sig.Results().Len() != len(ret.Results) || sig == c.fnSig && ioCount[c.scopeName[strings.LastIndexByte(c.scopeName, '.')+1:]] {
+	if sig == c.fnSig && ioCount[c.scopeName[strings.LastIndexByte(c.scopeName, '.')+1:]] {
 		return false
 	}
 	last := ret.Results[len(ret.Results)-1]
@@ -285,7 +290,7 @@ func (c *collector) notNilError(x ast.Expr) bool {
 			return true
 		}
 	case *ast.CallExpr:
-		if fn := c.callee(x); fn != nil && fn.Pkg() != nil {
+		if fn := c.callee(x); fn != nil { // of a package: the universe has none that returns an error
 			if id := fn.Pkg().Path() + "." + fn.Name(); id == "errors.New" || id == "fmt.Errorf" {
 				return true
 			}
@@ -315,8 +320,8 @@ func (c *collector) notNilError(x ast.Expr) bool {
 // nil: one of another package (a sentinel such as io.EOF), or one of this
 // package declared with a value.
 func (c *collector) packageVar(id *ast.Ident) bool {
-	v, ok := c.info.Uses[id].(*types.Var)
-	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
+	v, ok := c.info.Uses[id].(*types.Var)     // the universe has no variables
+	if !ok || v.Parent() != v.Pkg().Scope() { // a local variable, or a field
 		return false
 	}
 	if v.Pkg() != c.pkg.Types {
@@ -330,9 +335,8 @@ func (c *collector) packageVar(id *ast.Ident) bool {
 					for _, sp := range gd.Specs {
 						vs := sp.(*ast.ValueSpec)
 						for _, n := range vs.Names {
-							if w, ok := c.info.Defs[n].(*types.Var); ok {
-								c.valued[w] = len(vs.Values) > 0
-							}
+							w, _ := c.info.Defs[n].(*types.Var) // nil for _: harmless
+							c.valued[w] = len(vs.Values) > 0
 						}
 					}
 				}
@@ -346,12 +350,13 @@ func (c *collector) packageVar(id *ast.Ident) bool {
 // nil (err != nil, or a && with it).
 func (c *collector) notNilChecked(cond ast.Expr) []types.Object {
 	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
-	switch {
-	case !ok:
+	if !ok {
 		return nil
-	case b.Op == token.LAND:
+	}
+	switch b.Op {
+	case token.LAND:
 		return append(c.notNilChecked(b.X), c.notNilChecked(b.Y)...)
-	case b.Op == token.NEQ:
+	case token.NEQ:
 		x, y := b.X, b.Y
 		if c.info.Types[x].IsNil() {
 			x, y = y, x
@@ -369,14 +374,15 @@ func (c *collector) notNilChecked(cond ast.Expr) []types.Object {
 	return nil
 }
 
-// mentions reports whether e refers to v.
+// mentions reports whether e refers to v (not nil).
 func (c *collector) mentions(e ast.Expr, v types.Object) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && v != nil && c.info.Uses[id] == v {
+		id, _ := n.(*ast.Ident)
+		if c.info.Uses[id] == v {
 			found = true
 		}
-		return !found
+		return true
 	})
 	return found
 }
