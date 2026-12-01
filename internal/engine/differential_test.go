@@ -38,8 +38,8 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		// hash it whole): an edit of it is seen only through what the
 		// mutant's runs entered.
 		"calc/hidden.go": "package calc\n\nfunc hidden() int { return 2 }\n",
-		"calc/d/item":   "",
-		".gitignore":    ".gomutator/\n",
+		"calc/d/item":    "",
+		".gitignore":     ".gomutator/\n",
 		// A package left as it is (a file name with a line break): its
 		// tests run its code, which no probe hashes.
 		"top/in\nput.go":  "package top\n\nfunc Input() int { return 0 }\n",

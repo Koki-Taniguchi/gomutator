@@ -32,8 +32,9 @@ func nestedLits(tb testing.TB, depth int) *Package {
 }
 
 // TestFramesSeenLinear: framesSeen walks nested function literals once each,
-// not each again inside every literal around it: four times as deep takes
-// about four times as long (sixteen, walked again).
+// not each again inside every literal around it: eight times as deep takes
+// about eight times as long (sixty-four, walked again; the margin between
+// is for the race detector and a loaded machine).
 func TestFramesSeenLinear(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
@@ -48,10 +49,10 @@ func TestFramesSeenLinear(t *testing.T) {
 		}
 		return d
 	}
-	small, large := best(300), best(1200)
-	t.Logf("depth 300: %v, depth 1200: %v", small, large)
-	if large > 9*small {
-		t.Error("more than 9 times as long")
+	small, large := best(200), best(1600)
+	t.Logf("depth 200: %v, depth 1600: %v", small, large)
+	if large > 32*small {
+		t.Error("more than 32 times as long")
 	}
 }
 
