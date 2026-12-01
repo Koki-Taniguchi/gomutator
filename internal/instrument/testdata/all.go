@@ -158,3 +158,13 @@ func Flag(ok bool) int {
 	}
 	return 0
 }
+
+// Concat: s += t right after s := "" is s = t, the only variant there would
+// be: no site. An operand over lines is not written twice.
+func Concat(t string, xs []int) string {
+	s := ""
+	s += t
+	xs[len(xs)-
+		1]++
+	return s
+}

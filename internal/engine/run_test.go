@@ -582,6 +582,10 @@ func TestTestBinaryFlags(t *testing.T) {
 	if n := count(mutant); n == 0 || n != len(f.ran("run ")) {
 		t.Errorf("%d mutant runs with the flags of %d:\n%s", n, len(f.ran("run ")), strings.Join(f.flagged("test "), "\n"))
 	}
+	// The killer alone without the mutant, once (did the copies fail it?).
+	if n := count(regexp.MustCompile(`^test calc -test\.count=1 -test\.paniconexit0 -test\.run=\^\(TestAdd\)\$$`)); n != 1 {
+		t.Errorf("%d runs of the killer alone:\n%s", n, strings.Join(f.flagged("test "), "\n"))
+	}
 	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
 	f.mustRun(nil)
 	if n := count(regexp.MustCompile(dry + ` -test\.run=\^\(TestMore\)\$$`)); n != 1 {
@@ -1036,6 +1040,9 @@ func TestSelectionBrokenByAnEarlierTest(t *testing.T) {
 	}
 	if got := f.ran("base calc ^(TestFirst|TestUse|TestAdd)$ "); len(got) != 1 {
 		t.Errorf("the selection up to the killer was not run without the mutant: %v", f.ran("base "))
+	}
+	if got := f.flagged("test calc -test.count=1 -test.paniconexit0 -test.run=^(TestFirst|TestUse|TestAdd)$"); len(got) != 1 {
+		t.Errorf("the flags of that run: %q", f.flagged("test calc"))
 	}
 	again := f.mustRun(nil)
 	if m := find(t, again, "Add", "ArithmeticOperator", "a - b"); !m.Reused {

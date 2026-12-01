@@ -229,6 +229,12 @@
 228 157:10-157:11 Flag NumberLiteral "1" -> "0"
 229 159:9-159:10 Flag NumberLiteral "0" -> "1"
 230 159:9-159:10 Flag NumberLiteral "0" -> "-1"
+231 164:1-170:2 Concat FnValue "func Concat" -> "return \"\""
+232 164:1-170:2 Concat FnValue "func Concat" -> "return \"xyzzy\""
+233 165:7-165:9 Concat StringLiteral "\"\"" -> "\"gomutator\""
+234 167:5-168:4 Concat ArithmeticOperator "len(xs)- 1" -> "len(xs) + 1" weak
+235 168:3-168:4 Concat NumberLiteral "1" -> "2"
+236 168:3-168:4 Concat NumberLiteral "1" -> "0"
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
@@ -253,3 +259,4 @@ scope p/p.go#key key dd654cb0c0be0ff8 probe 14 lines 114-114 local false readers
 scope p/p.go#Statements Statements 4b734c89335ae1bb probe 15 lines 119-143 local false readers [] vars []
 scope p/p.go#Contains Contains 33acf089c28a34a7 probe 16 lines 147-152 local false readers [] vars []
 scope p/p.go#Flag Flag c92f56d1ae52a27a probe 17 lines 155-160 local false readers [] vars []
+scope p/p.go#Concat Concat e98da27f2c652f9b probe 18 lines 164-170 local false readers [] vars []

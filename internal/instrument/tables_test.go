@@ -739,16 +739,23 @@ func F(x, y int, f float64, s string, u uint) {
 	x *= 0
 	f *= 0
 	x &= 0
+	x |= 0
 }
 
-func G(y int, f float64, s string) (int, string, float64) {
+func G(y int, f float64, s string) (int, string, float64, int) {
 	var n int
 	n += y
 	t := ""
 	t += s
 	z := 0.0
 	z += f
-	return n, t, z
+	var o int
+	o |= y
+	var q int
+	q ^= y
+	w := 0
+	w -= y
+	return n, t, z, o + q + w
 }
 `, nil))
 	var as []string
@@ -758,7 +765,8 @@ func G(y int, f float64, s string) (int, string, float64) {
 		}
 	}
 	sort.Strings(as)
-	want := "[f *= 0|f = 0 f /= 2|f *= 2 f /= 2|f = 2 n += y|n -= y s += \"a\"|s = \"a\" x %= y|x *= y x %= y|x = y x &= 0|x |= 0 x &= y|x = y x &= y|x |= y x &^= y|x &= y x &^= y|x = y x <<= u|x >>= u x >>= u|x <<= u x ^= y|x = y x ^= y|x |= y x |= y|x &= y x |= y|x = y z += f|z -= f z += f|z = f]"
+	want := "[f *= 0|f = 0 f /= 2|f *= 2 f /= 2|f = 2 n += y|n -= y o |= y|o &= y q ^= y|q |= y s += \"a\"|s = \"a\" w -= y|w += y w -= y|w = y x %= y|x *= y x %= y|x = y x &= 0|x |= 0 " +
+		"x &= y|x = y x &= y|x |= y x &^= y|x &= y x &^= y|x = y x <<= u|x >>= u x >>= u|x <<= u x ^= y|x = y x ^= y|x |= y x |= 0|x &= 0 x |= 0|x = 0 x |= y|x &= y x |= y|x = y z += f|z -= f z += f|z = f]"
 	if fmt.Sprint(as) != want {
 		t.Errorf("assignments:\n%v\nwant:\n%s", as, want)
 	}

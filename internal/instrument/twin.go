@@ -31,10 +31,7 @@ func (c *collector) fastPaths(live []*site) string {
 		if lo < 0 {
 			continue
 		}
-		decl, call, ok := c.twin(s.fn, c.pfx+"T"+c.tag+"_"+strconv.Itoa(s.probe))
-		if !ok {
-			continue
-		}
+		decl, call := c.twin(s.fn, c.pfx+"T"+c.tag+"_"+strconv.Itoa(s.probe))
 		s.lo, s.hi, s.twinCall = lo, hi, call
 		out.WriteString(decl)
 	}
@@ -42,25 +39,25 @@ func (c *collector) fastPaths(live []*site) string {
 }
 
 // twin returns the declaration of an uninstrumented copy of d named name and
-// the statement that returns its result, or false when the copy would differ
-// in a way a test can see: a type-parameterized function or receiver, a
+// the statement that returns its result, or none ("" and "") when the copy
+// would differ in a way a test can see: a type-parameterized function or receiver, a
 // directive, an unnamed parameter, a direct recover (it only works in the
 // deferred function itself) or runtime.Caller (the copy adds a frame).
-func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string, ok bool) {
+func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 	if d.Type.TypeParams != nil || d.Recv == nil && (d.Name.Name == "init" || d.Name.Name == "main") {
-		return "", "", false
+		return "", ""
 	}
 	if d.Doc != nil {
 		for _, cm := range d.Doc.List {
 			if strings.HasPrefix(cm.Text, "//go:") {
-				return "", "", false
+				return "", ""
 			}
 		}
 	}
 	src := func(n ast.Node) string { return string(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())]) }
 	body := src(d.Body)
 	if strings.Contains(body, "recover(") || strings.Contains(body, "runtime.Call") {
-		return "", "", false
+		return "", ""
 	}
 	if d.Recv != nil {
 		t := d.Recv.List[0].Type
@@ -69,7 +66,7 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string, ok bo
 		}
 		switch ast.Unparen(t).(type) {
 		case *ast.IndexExpr, *ast.IndexListExpr:
-			return "", "", false
+			return "", ""
 		}
 	}
 	var params, args []string
@@ -96,7 +93,7 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string, ok bo
 		return true
 	}
 	if !add(d.Recv) || !add(d.Type.Params) {
-		return "", "", false
+		return "", ""
 	}
 	results := ""
 	if d.Type.Results != nil {
@@ -109,7 +106,7 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string, ok bo
 		" /*line :" + strconv.Itoa(p.Line) + ":" + strconv.Itoa(p.Column) + "*/" + body + "\n"
 	call = name + "(" + strings.Join(args, ", ") + ")"
 	if d.Type.Results == nil {
-		return decl, call + "; return", true
+		return decl, call + "; return"
 	}
-	return decl, "return " + call, true
+	return decl, "return " + call
 }

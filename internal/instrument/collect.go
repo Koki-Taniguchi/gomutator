@@ -466,22 +466,16 @@ func (c *collector) stmt(s ast.Stmt) {
 		}
 	case *ast.RangeStmt:
 		c.blockRemoval(s.Body.List, s.Body, s, "{}")
-	case *ast.CaseClause:
-		if owner, ok := c.parent(1).(ast.Stmt); ok {
-			c.blockRemoval(s.Body, s, owner, c.clauseHeader(s.Colon, s))
-		}
-	case *ast.CommClause:
-		if owner, ok := c.parent(1).(ast.Stmt); ok {
-			c.blockRemoval(s.Body, s, owner, c.clauseHeader(s.Colon, s))
-		}
+	case *ast.CaseClause: // in the body of a switch statement
+		c.blockRemoval(s.Body, s, c.parent(1).(ast.Stmt), c.clauseHeader(s.Colon, s))
+	case *ast.CommClause: // in the body of a select statement
+		c.blockRemoval(s.Body, s, c.parent(1).(ast.Stmt), c.clauseHeader(s.Colon, s))
 	case *ast.BranchStmt:
 		c.loopControl(s)
 	case *ast.ReturnStmt:
 		c.errorReturn(s)
 	case *ast.ForStmt:
-		if s.Cond != nil {
-			c.conds[ast.Unparen(s.Cond)] = condFor
-		}
+		c.conds[ast.Unparen(s.Cond)] = condFor // nil, without a condition: no expression's
 	case *ast.DeferStmt:
 		// The deferred call's function and arguments are evaluated where the
 		// statement runs; wrapping the call would defer their evaluation.
@@ -500,11 +494,9 @@ func (c *collector) stmt(s ast.Stmt) {
 			c.assignmentRemoval(s)
 			return
 		}
-		if len(s.Lhs) != 1 || len(s.Rhs) != 1 || !c.inList() {
-			return
-		}
+		// x op= y (one on each side), not := nor a for's post statement.
 		to, ok := assignOps[s.Tok]
-		if !ok {
+		if !ok || !c.inList() {
 			return
 		}
 		// The left side is written twice; the right side is evaluated once,
@@ -535,10 +527,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN && !same {
 			add(token.ASSIGN)
 		}
-		if len(vs) == 0 {
-			return
-		}
-		st := c.newSite(skAssignOp, s)
+		st := c.newSite(skAssignOp, s) // registered with a variant at least (addVariants)
 		st.orig = s.Tok
 		st.ops = []*operand{c.operand(s.Lhs[0]), c.operand(s.Rhs[0])}
 		c.addVariants(st, s, nil, vs...)
