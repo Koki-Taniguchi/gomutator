@@ -528,3 +528,14 @@ func Words[T ~string](a, b T) T { return a + b }
 		}
 	}
 }
+
+// TestLogicalOperands: each operand of && and || alone, besides the swap;
+// once for a && a.
+func TestLogicalOperands(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, "package p\n\nfunc F(a, b bool) bool { return a && b }\n\nfunc G(a bool) bool { return a || a }\n", nil))
+	for _, k := range []string{"F|LogicalOperator|a && b|a || b", "F|LogicalOperator|a && b|a", "F|LogicalOperator|a && b|b", "G|LogicalOperator|a || a|a && a", "G|LogicalOperator|a || a|a"} {
+		if !got[k] {
+			t.Errorf("missing %s in %v", k, got)
+		}
+	}
+}

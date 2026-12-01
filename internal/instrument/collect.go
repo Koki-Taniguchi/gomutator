@@ -78,6 +78,7 @@ type variant struct {
 	early   string      // constant result returned before the operands are evaluated
 	op      token.Token // replacement operator
 	drop    bool        // the variant is the (first) operand itself
+	right   bool        // the variant is the second operand itself (a logical site)
 	fun     string      // replacement callee
 	text    string      // literal replacement, or the returned values of an entry variant
 	weak    bool        // infection is decided in the dry run
@@ -747,9 +748,17 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			s.op = x.Op
 			s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
 			s.mayPanic = !c.panicFree(x.Y)
-			// Swapping the operator changes whether the right operand is
-			// evaluated: equal values decide nothing if it has side effects.
-			vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: c.sideEffectFree(x.Y)})
+			// Swapping the operator, or leaving an operand out, changes whether
+			// the right operand is evaluated: equal values decide nothing if it
+			// has side effects. Each operand left out tells whether the tests
+			// show the other one matters.
+			weak := c.sideEffectFree(x.Y)
+			vs = append(vs,
+				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: weak},
+				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
+			if c.text(x.Y) != c.text(x.X) { // a && a: the same program
+				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak})
+			}
 			break
 		}
 		lt := c.info.TypeOf(x.X)

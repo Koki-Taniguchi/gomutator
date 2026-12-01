@@ -195,25 +195,36 @@ func (r *renderer) render(s *site, i int) {
 		}
 		refs := make([]string, len(s.ops))
 		r.setup(s, i, refs, 0, len(s.ops))
-		infect := ""
+		// A variant is infected where the right operand, evaluated, decides
+		// the result (inner: the swap, the left operand alone), or where it
+		// is not evaluated (outer: the swap, the right operand alone, whose
+		// value the original never looks at).
+		inner, outer := "", ""
 		for j, v := range s.vars {
-			if v.early == "" && v.weak {
-				infect = fmt.Sprintf("%s.I(%d); ", r.file, s.first+j)
+			if v.early != "" || !v.weak {
+				continue
+			}
+			probe := fmt.Sprintf("%s.I(%d); ", r.file, s.first+j)
+			if !v.right {
+				inner += probe
+			}
+			if !v.drop {
+				outer += probe
 			}
 		}
 		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, refs[0])
 		if s.op == token.LAND {
 			r.w("if "+r.p+"o { "+r.p+"o = %s; ", refs[1])
-			if infect != "" {
-				r.w("if !"+r.p+"o { %s}; ", infect)
+			if inner != "" {
+				r.w("if !"+r.p+"o { %s}; ", inner)
 			}
-			r.w("} else { %s}; ", infect)
+			r.w("} else { %s}; ", outer)
 		} else {
 			r.w("if !"+r.p+"o { "+r.p+"o = %s; ", refs[1])
-			if infect != "" {
-				r.w("if "+r.p+"o { %s}; ", infect)
+			if inner != "" {
+				r.w("if "+r.p+"o { %s}; ", inner)
 			}
-			r.w("} else { %s}; ", infect)
+			r.w("} else { %s}; ", outer)
 		}
 		r.earlyProbes(s)
 		r.dryReturn(guarded)
@@ -325,7 +336,14 @@ func (r *renderer) lateSwitch(s *site, refs []string) {
 			continue
 		}
 		if s.kind == skLogical {
-			r.w("case %d: return %s %s %s; ", j+1, refs[0], v.op, refs[1])
+			switch {
+			case v.drop:
+				r.w("case %d: return %s; ", j+1, refs[0])
+			case v.right:
+				r.w("case %d: return %s; ", j+1, refs[1])
+			default:
+				r.w("case %d: return %s %s %s; ", j+1, refs[0], v.op, refs[1])
+			}
 			continue
 		}
 		r.w("case %d: return %s; ", j+1, r.variantExpr(s, v, refs))
