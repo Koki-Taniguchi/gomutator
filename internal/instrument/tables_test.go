@@ -539,3 +539,35 @@ func TestLogicalOperands(t *testing.T) {
 		}
 	}
 }
+
+// TestAssignmentOperators: a compound assignment's operator swapped as the
+// binary operator's would be, and the right side alone (x += y → x = y),
+// but for a shift; nothing that does not fit the types.
+func TestAssignmentOperators(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func F(x, y int, f float64, s string, u uint) {
+	x %= y
+	x &= y
+	x |= y
+	x ^= y
+	x &^= y
+	x <<= u
+	x >>= u
+	f /= 2
+	s += "a"
+	x *= 0
+}
+`, nil))
+	var as []string
+	for k := range got {
+		if strings.Contains(k, "|AssignmentOperator|") {
+			as = append(as, k[strings.Index(k, "|AssignmentOperator|")+len("|AssignmentOperator|"):])
+		}
+	}
+	sort.Strings(as)
+	want := "[f /= 2|f *= 2 f /= 2|f = 2 s += \"a\"|s = \"a\" x %= y|x *= y x %= y|x = y x &= y|x = y x &= y|x |= y x &^= y|x &= y x &^= y|x = y x *= 0|x = 0 x <<= u|x >>= u x >>= u|x <<= u x ^= y|x = y x ^= y|x |= y x |= y|x &= y x |= y|x = y]"
+	if fmt.Sprint(as) != want {
+		t.Errorf("assignments:\n%v\nwant:\n%s", as, want)
+	}
+}

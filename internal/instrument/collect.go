@@ -505,32 +505,39 @@ func (c *collector) stmt(s ast.Stmt) {
 		if len(s.Lhs) != 1 || len(s.Rhs) != 1 || !c.inList() {
 			return
 		}
-		var to token.Token
-		switch s.Tok {
-		case token.ADD_ASSIGN:
-			to = token.SUB_ASSIGN
-		case token.SUB_ASSIGN:
-			to = token.ADD_ASSIGN
-		case token.MUL_ASSIGN:
-			to = token.QUO_ASSIGN
-		case token.QUO_ASSIGN:
-			to = token.MUL_ASSIGN
-		default:
+		to, ok := assignOps[s.Tok]
+		if !ok {
 			return
 		}
 		// The left side is written twice; the right side is evaluated once,
 		// before it, which keeps the order only when the left side has no
 		// side effects.
-		if !isNumeric(c.info.TypeOf(s.Lhs[0])) || !c.sideEffectFree(s.Lhs[0]) || c.multiline(s.Lhs[0]) {
+		lt := c.info.TypeOf(s.Lhs[0])
+		if !c.sideEffectFree(s.Lhs[0]) || c.multiline(s.Lhs[0]) {
 			return
 		}
-		if to == token.QUO_ASSIGN && isZero(c.info.Types[s.Rhs[0]]) {
-			return
+		var vs []variant
+		add := func(op token.Token) {
+			vs = append(vs, variant{mutator: "AssignmentOperator", display: c.text(s.Lhs[0]) + " " + op.String() + " " + c.text(s.Rhs[0]), op: op})
+		}
+		switch {
+		case to == token.QUO_ASSIGN && isZero(c.info.Types[s.Rhs[0]]):
+		case s.Tok == token.ADD_ASSIGN || s.Tok == token.SUB_ASSIGN || s.Tok == token.MUL_ASSIGN || s.Tok == token.QUO_ASSIGN:
+			if isNumeric(lt) {
+				add(to)
+			}
+		case isInteger(lt):
+			add(to)
+		}
+		// The right side alone (x += y → x = y), but for a shift, whose
+		// count is of another type.
+		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN {
+			add(token.ASSIGN)
 		}
 		st := c.newSite(skAssignOp, s)
-		st.op, st.orig = to, s.Tok
+		st.orig = s.Tok
 		st.ops = []*operand{c.operand(s.Lhs[0]), c.operand(s.Rhs[0])}
-		c.addVariants(st, s, variant{mutator: "AssignmentOperator", display: c.text(s.Lhs[0]) + " " + to.String() + " " + c.text(s.Rhs[0])})
+		c.addVariants(st, s, vs...)
 	case *ast.IncDecStmt:
 		if !c.inList() || c.multiline(s.X) {
 			return
@@ -713,6 +720,14 @@ func isZero(tv types.TypeAndValue) bool {
 }
 
 var (
+	// assignOps swap an assignment's operator as arithOps and bitOps do the
+	// binary operator's.
+	assignOps = map[token.Token]token.Token{
+		token.ADD_ASSIGN: token.SUB_ASSIGN, token.SUB_ASSIGN: token.ADD_ASSIGN,
+		token.MUL_ASSIGN: token.QUO_ASSIGN, token.QUO_ASSIGN: token.MUL_ASSIGN, token.REM_ASSIGN: token.MUL_ASSIGN,
+		token.AND_ASSIGN: token.OR_ASSIGN, token.OR_ASSIGN: token.AND_ASSIGN, token.XOR_ASSIGN: token.OR_ASSIGN,
+		token.AND_NOT_ASSIGN: token.AND_ASSIGN, token.SHL_ASSIGN: token.SHR_ASSIGN, token.SHR_ASSIGN: token.SHL_ASSIGN,
+	}
 	arithOps = map[token.Token][]token.Token{
 		token.ADD: {token.SUB}, token.SUB: {token.ADD},
 		token.MUL: {token.QUO}, token.QUO: {token.MUL}, token.REM: {token.MUL},

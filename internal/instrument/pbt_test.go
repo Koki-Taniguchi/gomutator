@@ -198,6 +198,7 @@ func (g *progGen) loop(typ string) []string {
 		"\tinc := func(d int) { n += d }",
 		"\tfor i, v := range []int{a, b, c} {",
 		"\t\tn += " + g.expr("int", 2),
+		"\t\tn " + g.pick("%=", "&=", "|=", "^=", "&^=", "<<=", ">>=", "*=") + " (" + g.expr("int", 1) + ")&7 + 1",
 		"\t\tinc(" + g.expr("int", 2) + ")",
 		"\t\tif m := " + g.expr("int", 2) + "; m > " + g.expr("int", 0) + " {",
 		"\t\t\tn -= m",

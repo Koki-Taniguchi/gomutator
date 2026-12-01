@@ -257,9 +257,13 @@ func (r *renderer) render(s *site, i int) {
 		refs := make([]string, len(s.ops))
 		r.w("{ ")
 		r.setup(s, i, refs, 1, 2)
-		r.w("switch %s.V(%d, 1) { case 1: ", r.file, s.first)
-		r.emit(s.ops[0].a, s.ops[0].b, i+1)
-		r.w(" %s %s; default: ", s.op, refs[1])
+		r.w("switch %s.V(%d, %d) { ", r.file, s.first, n)
+		for j, v := range s.vars {
+			r.w("case %d: ", j+1)
+			r.emit(s.ops[0].a, s.ops[0].b, i+1)
+			r.w(" %s %s; ", v.op, refs[1])
+		}
+		r.w("default: ")
 		r.emit(s.ops[0].a, s.ops[0].b, i+1)
 		r.w(" %s %s", s.orig, refs[1])
 		r.pad(s, begin)
