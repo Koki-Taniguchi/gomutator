@@ -457,7 +457,11 @@ only for a test not failed reads it here too), and the binary goes on to
 `m.Run()`'s return (with `-test.failfast`, no other test starts) with its
 records and log whole. Up to the panic it is the run that decided, after it
 a superset; if it recovered another test's panic first, or did not get to
-`m.Run()`'s return, the verdict is `Blind`. A panic outside these functions
+`m.Run()`'s return, the verdict is `Blind`. It runs after the runs that
+decide, so that what its code after the panic does (the cleanups, the rest
+of the tests that run, `TestMain`'s code after `m.Run()`), which go test's
+would not have done, cannot change the verdict; what it leaves behind for
+the next runs is what a run whose test failed leaves. A panic outside these functions
 (a goroutine's, a helper's that nothing recovered, a cleanup's) is not
 noted, and keeps `Blind` too. Neither the dry run nor the processes the
 tests start recover anything.
