@@ -1,0 +1,131 @@
+0 14:1-14:28 (*T).Inc FnValue "func (*T).Inc" -> "return"
+1 14:21-14:26 (*T).Inc UpdateOperator "t.n++" -> "t.n--"
+2 16:1-18:2 (*T).Reset FnValue "func (*T).Reset" -> "return"
+3 17:2-17:9 (*T).Reset AssignmentStatement "t.n = 0" -> "(removed)"
+5 17:8-17:9 (*T).Reset NumberLiteral "0" -> "-1"
+4 17:8-17:9 (*T).Reset NumberLiteral "0" -> "1"
+6 22:1-22:40 Div FnValue "func Div" -> "return 0"
+7 22:1-22:40 Div FnValue "func Div" -> "return 1"
+8 22:1-22:40 Div FnValue "func Div" -> "return -1"
+9 22:33-22:38 Div ArithmeticOperator "a / b" -> "a * b" weak
+10 24:1-24:51 Logic FnValue "func Logic" -> "return true"
+11 24:1-24:51 Logic FnValue "func Logic" -> "return false"
+13 24:37-24:43 Logic LogicalOperator "a && b" -> "a || b" weak
+12 24:37-24:49 Logic LogicalOperator "a && b || !a" -> "a && b && !a" weak
+14 24:47-24:49 Logic BooleanLiteral "!a" -> "a" weak
+16 26:1-26:46 Compare FnValue "func Compare" -> "return false"
+15 26:1-26:46 Compare FnValue "func Compare" -> "return true"
+18 26:35-26:44 Compare EqualityOperator "x > limit" -> "x <= limit" weak
+17 26:35-26:44 Compare EqualityOperator "x > limit" -> "x >= limit" weak
+19 26:39-26:44 Compare NamedConstant "limit" -> "4"
+20 26:39-26:44 Compare NamedConstant "limit" -> "2"
+22 28:1-28:42 Neg FnValue "func Neg" -> "return 1"
+21 28:1-28:42 Neg FnValue "func Neg" -> "return 0"
+23 28:38-28:40 Neg UnaryOperator "-f" -> "f"
+25 30:1-38:2 Text FnValue "func Text" -> "return \"xyzzy\", nil"
+26 30:1-38:2 Text FnValue "func Text" -> "return \"\", errors.New(\"gomutator\")"
+24 30:1-38:2 Text FnValue "func Text" -> "return \"\", nil"
+29 31:5-31:30 Text ConditionalExpression "strings.HasPrefix(s, \"a\")" -> "false"
+27 31:5-31:30 Text MethodExpression "strings.HasPrefix(s, \"a\")" -> "strings.HasSuffix(s, \"a\")" weak
+28 31:5-31:30 Text ConditionalExpression "strings.HasPrefix(s, \"a\")" -> "true"
+30 31:26-31:29 Text StringLiteral "\"a\"" -> "\"\""
+31 32:3-32:20 Text ErrorReturn "return \"\", errBad" -> "return \"\", nil"
+32 34:5-34:12 Text EqualityOperator "s == \"\"" -> "s != \"\"" weak
+34 34:5-34:12 Text ConditionalExpression "s == \"\"" -> "false" weak
+33 34:5-34:12 Text ConditionalExpression "s == \"\"" -> "true" weak
+35 34:10-34:12 Text StringLiteral "\"\"" -> "\"gomutator\""
+36 35:3-35:33 Text ErrorReturn "return \"\", errors.New(\"empty\")" -> "return \"\", nil"
+37 37:9-37:29 Text MethodExpression "strings.TrimSpace(s)" -> "s" weak
+38 37:32-37:35 Text StringLiteral "\"!\"" -> "\"\""
+39 40:1-53:2 Loop FnValue "func Loop" -> "return 0"
+41 40:1-53:2 Loop FnValue "func Loop" -> "return -1"
+40 40:1-53:2 Loop FnValue "func Loop" -> "return 1"
+42 41:23-51:3 Loop BlockStatement "{ if x < 0 { continue } n += x * 2 n++ record(n) if n > 100 || p.n == 1 { break } }" -> "{}"
+45 42:6-42:11 Loop ConditionalExpression "x < 0" -> "true" weak
+46 42:6-42:11 Loop ConditionalExpression "x < 0" -> "false" weak
+44 42:6-42:11 Loop EqualityOperator "x < 0" -> "x >= 0" weak
+43 42:6-42:11 Loop EqualityOperator "x < 0" -> "x <= 0" weak
+48 42:10-42:11 Loop NumberLiteral "0" -> "-1"
+47 42:10-42:11 Loop NumberLiteral "0" -> "1"
+49 43:4-43:12 Loop LoopControl "continue" -> "break"
+50 45:3-45:13 Loop AssignmentOperator "n += x * 2" -> "n -= x * 2"
+51 45:8-45:13 Loop ArithmeticOperator "x * 2" -> "x / 2" weak
+52 45:12-45:13 Loop NumberLiteral "2" -> "3"
+53 45:12-45:13 Loop NumberLiteral "2" -> "1"
+54 46:3-46:6 Loop UpdateOperator "n++" -> "n--"
+55 47:3-47:12 Loop CallStatement "record(n)" -> "(removed)"
+60 48:6-48:13 Loop EqualityOperator "n > 100" -> "n <= 100" weak
+56 48:6-48:25 Loop LogicalOperator "n > 100 || p.n == 1" -> "n > 100 && p.n == 1" weak
+59 48:6-48:13 Loop EqualityOperator "n > 100" -> "n >= 100" weak
+57 48:6-48:25 Loop ConditionalExpression "n > 100 || p.n == 1" -> "true" weak
+58 48:6-48:25 Loop ConditionalExpression "n > 100 || p.n == 1" -> "false" weak
+61 48:10-48:13 Loop NumberLiteral "100" -> "101"
+62 48:10-48:13 Loop NumberLiteral "100" -> "99"
+63 48:17-48:25 Loop EqualityOperator "p.n == 1" -> "p.n != 1" weak
+64 48:24-48:25 Loop NumberLiteral "1" -> "2"
+65 48:24-48:25 Loop NumberLiteral "1" -> "0"
+66 49:4-49:9 Loop LoopControl "break" -> "continue"
+67 55:1-84:2 Kinds FnValue "func Kinds" -> "return 0, \"\", nil"
+68 55:1-84:2 Kinds FnValue "func Kinds" -> "return 1, \"\", nil"
+69 55:1-84:2 Kinds FnValue "func Kinds" -> "return 0, \"\", errors.New(\"gomutator\")"
+70 57:20-59:3 Kinds BlockStatement "{ total += xs[i] / 2.0 }" -> "{}"
+71 58:3-58:23 Kinds AssignmentOperator "total += xs[i] / 2.0" -> "total -= xs[i] / 2.0"
+72 58:12-58:23 Kinds ArithmeticOperator "xs[i] / 2.0" -> "xs[i] * 2.0"
+77 61:2-62:15 Kinds BlockStatement "case v > 10: total *= 1.5" -> "case v > 10:"
+74 61:7-61:13 Kinds EqualityOperator "v > 10" -> "v <= 10" weak
+73 61:7-61:13 Kinds EqualityOperator "v > 10" -> "v >= 10" weak
+75 61:11-61:13 Kinds NumberLiteral "10" -> "11"
+76 61:11-61:13 Kinds NumberLiteral "10" -> "9"
+78 62:3-62:15 Kinds AssignmentOperator "total *= 1.5" -> "total /= 1.5"
+85 63:2-64:27 Kinds BlockStatement "case v%2 == 0: total -= float64(v << 1)" -> "case v%2 == 0:"
+80 63:7-63:10 Kinds ArithmeticOperator "v%2" -> "v * 2" weak
+79 63:7-63:15 Kinds EqualityOperator "v%2 == 0" -> "v%2 != 0" weak
+82 63:9-63:10 Kinds NumberLiteral "2" -> "1"
+81 63:9-63:10 Kinds NumberLiteral "2" -> "3"
+84 63:14-63:15 Kinds NumberLiteral "0" -> "-1"
+83 63:14-63:15 Kinds NumberLiteral "0" -> "1"
+86 64:3-64:27 Kinds AssignmentOperator "total -= float64(v << 1)" -> "total += float64(v << 1)"
+87 64:20-64:26 Kinds BitwiseOperator "v << 1" -> "v >> 1" weak
+88 64:25-64:26 Kinds NumberLiteral "1" -> "2"
+89 64:25-64:26 Kinds NumberLiteral "1" -> "0"
+90 65:2-66:17 Kinds BlockStatement "default: total = -total" -> "default:"
+91 66:3-66:17 Kinds AssignmentStatement "total = -total" -> "(removed)"
+92 66:11-66:17 Kinds UnaryOperator "-total" -> "total"
+93 69:2-70:22 Kinds BlockStatement "case n := <-ch: total += float64(n)" -> "case n := <-ch:"
+94 70:3-70:22 Kinds AssignmentOperator "total += float64(n)" -> "total -= float64(n)"
+96 74:12-74:13 Kinds NumberLiteral "0" -> "-1"
+95 74:12-74:13 Kinds NumberLiteral "0" -> "1"
+97 75:32-75:38 Kinds BitwiseOperator "x &^ 1" -> "x & 1" weak
+98 75:37-75:38 Kinds NumberLiteral "1" -> "2"
+99 75:37-75:38 Kinds NumberLiteral "1" -> "0"
+100 76:16-76:19 Kinds StringLiteral "\"k\"" -> "\"\""
+104 76:22-76:25 Kinds BooleanLiteral "!ok" -> "ok" weak
+103 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "false" weak
+101 76:22-76:38 Kinds LogicalOperator "!ok && u>>2 != 0" -> "!ok || u>>2 != 0" weak
+102 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "true" weak
+106 76:29-76:33 Kinds BitwiseOperator "u>>2" -> "u << 2" weak
+105 76:29-76:38 Kinds EqualityOperator "u>>2 != 0" -> "u>>2 == 0" weak
+108 76:32-76:33 Kinds NumberLiteral "2" -> "1"
+107 76:32-76:33 Kinds NumberLiteral "2" -> "3"
+109 76:37-76:38 Kinds NumberLiteral "0" -> "1"
+110 77:17-77:19 Kinds StringLiteral "\"\"" -> "\"gomutator\""
+111 79:15-79:18 Kinds StringLiteral "\"-\"" -> "\"\""
+112 79:36-79:39 Kinds StringLiteral "\"x\"" -> "\"\""
+116 80:5-80:24 Kinds ConditionalExpression "len(label) >= limit" -> "false" weak
+114 80:5-80:24 Kinds EqualityOperator "len(label) >= limit" -> "len(label) < limit" weak
+115 80:5-80:24 Kinds ConditionalExpression "len(label) >= limit" -> "true" weak
+113 80:5-80:24 Kinds EqualityOperator "len(label) >= limit" -> "len(label) > limit" weak
+117 80:19-80:24 Kinds NamedConstant "limit" -> "4"
+118 80:19-80:24 Kinds NamedConstant "limit" -> "2"
+119 81:3-81:49 Kinds ErrorReturn "return 0, \"\", errors.New(\"too long: \" + label)" -> "return 0, \"\", nil"
+120 81:28-81:40 Kinds StringLiteral "\"too long: \"" -> "\"\""
+121 93:23-95:3 Generic BlockStatement "{ sum += x }" -> "{}"
+122 99:1-104:2 Nil FnValue "func Nil" -> "return 0"
+124 99:1-104:2 Nil FnValue "func Nil" -> "return -1"
+123 99:1-104:2 Nil FnValue "func Nil" -> "return 1"
+127 100:5-100:13 Nil ConditionalExpression "p == nil" -> "false" weak
+126 100:5-100:13 Nil ConditionalExpression "p == nil" -> "true" weak
+125 100:5-100:13 Nil EqualityOperator "p == nil" -> "p != nil" weak
+128 103:9-103:16 Nil ArithmeticOperator "p.n % 3" -> "p.n * 3" weak
+129 103:15-103:16 Nil NumberLiteral "3" -> "4"
+130 103:15-103:16 Nil NumberLiteral "3" -> "2"
