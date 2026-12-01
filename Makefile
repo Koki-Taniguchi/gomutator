@@ -13,3 +13,11 @@ fmt: ## Format code with gofmt
 .PHONY: fix
 fix: ## Rewrite code to modern Go with go fix
 	go fix ./...
+
+.PHONY: mutate
+mutate: ## Run gomutator on itself with the fast tests (--short); its builds go to .gomutator/gocache
+	GOCACHE=$(CURDIR)/.gomutator/gocache go run ./cmd/gomutator --short $(ARGS) ./...
+
+.PHONY: mutate-clean
+mutate-clean: ## Empty the build cache of make mutate (tens of GB after full runs)
+	GOCACHE=$(CURDIR)/.gomutator/gocache go clean -cache

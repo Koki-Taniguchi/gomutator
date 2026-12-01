@@ -269,6 +269,12 @@ what `golang.org/x/tools/go/packages` does internally.
 
 ```sh
 go test ./...
+make mutate                     # gomutator on itself, with the fast tests (--short)
+make mutate ARGS=--since=main   # only the mutants of the changed lines
+make mutate-clean               # empty the build cache those runs fill
 ```
 
 `testdata/shop` is a small fictional module the engine tests run on.
+[docs/mutation-testable-go.md](docs/mutation-testable-go.md) collects what
+running gomutator on itself taught about writing Go that mutation testing
+can afford.
