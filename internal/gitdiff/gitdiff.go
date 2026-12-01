@@ -2,7 +2,6 @@
 package gitdiff
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -37,8 +36,9 @@ var hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 // Diff returns the changes of the working tree in dir against ref, including
 // untracked files.
 func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
-	// No context, and no hunks joined over context lines (diff.interHunkContext).
-	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-prefix", "-M", "-U0", "--inter-hunk-context=0", ref, "--")
+	// No context, no hunks joined over context lines (diff.interHunkContext),
+	// and the lines of the files themselves, not of a textconv filter.
+	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-prefix", "-M", "-U0", "--inter-hunk-context=0", ref, "--")
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -66,10 +66,8 @@ func Parse(diff []byte) *Changes {
 	// Lines of the hunk still to come on each side: its lines, whatever
 	// they start with ("-" old, "+" new, " " context on both).
 	oldLeft, newLeft := 0, 0
-	sc := bufio.NewScanner(bytes.NewReader(diff))
-	sc.Buffer(make([]byte, 1<<20), 1<<24)
-	for sc.Scan() {
-		line := sc.Text()
+	for l := range bytes.Lines(diff) { // a line of any length
+		line := strings.TrimSuffix(string(l), "\n")
 		if oldLeft > 0 || newLeft > 0 {
 			switch {
 			case strings.HasPrefix(line, "-"):

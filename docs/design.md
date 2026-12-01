@@ -141,6 +141,9 @@ A mutant that some test reaches but none infects is *not infected* and is
 decided without running. Infection is decided with `!=`, so weak mutation is
 only used where `==` tells apart what a test can: integer, string and boolean
 results (not floats: `-0.0 == 0.0`, while `1/x` and `fmt` tell them apart).
+Strings are compared by content: a test that looks at where one is stored
+(`unsafe.StringData`) can tell `strings.TrimPrefix("aaa", "a")` from
+`TrimSuffix`, and is outside what "not infected" covers.
 A site the dry run leaves by a panic (an integer division by zero, a nil
 dereference in an operand) counts as infecting its weak mutants, since a
 variant need not panic; a deferred probe, registered only in the dry run

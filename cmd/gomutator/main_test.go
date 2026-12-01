@@ -218,9 +218,21 @@ func TestGate(t *testing.T) {
 	if code, _ := gate(report.Counts{Killed: 161, NotDetected: 89}, opts); !ok || code != exitGate {
 		t.Errorf("64.4000000000000001: ok %v, exit %d", ok, code)
 	}
-	for _, bad := range []string{"NaN", "+Inf", "x"} {
+	// Decimals only: no fraction (whose parts SetString would read in
+	// the base of their prefix: 010/2 is 4), exponent or other base.
+	for _, good := range []string{"5.", ".5", "010", "0"} {
 		stderr.Reset()
-		if _, _, code, ok := parseArgs([]string{"-min-score", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "not a number") {
+		if _, opts, _, ok := parseArgs([]string{"-min-score", good}, &stderr); !ok || opts.minScore.text != good {
+			t.Errorf("-min-score %s: ok %v, %q", good, ok, stderr.String())
+		}
+	}
+	_, opts, _, _ = parseArgs([]string{"-min-score", "010"}, &stderr)
+	if opts.minScore.rat.Cmp(big.NewRat(10, 1)) != 0 {
+		t.Errorf("010: %v", opts.minScore.rat)
+	}
+	for _, bad := range []string{"NaN", "+Inf", "x", "", ".", "1.2.3", "-1", "+1", "010/2", "0x40", "1e2", " 1"} {
+		stderr.Reset()
+		if _, _, code, ok := parseArgs([]string{"-min-score", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "not a decimal number") {
 			t.Errorf("-min-score %s: ok %v, exit %d, %q", bad, ok, code, stderr.String())
 		}
 	}

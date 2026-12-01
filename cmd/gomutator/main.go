@@ -209,8 +209,8 @@ func gate(c report.Counts, opts options) (int, string) {
 	return exitOK, ""
 }
 
-// percent is a --min-score: the number as written, exactly (a decimal, or
-// a fraction); none when not given.
+// percent is a --min-score: the decimal as written, exactly; none when not
+// given.
 type percent struct {
 	text string
 	rat  *big.Rat
@@ -219,10 +219,12 @@ type percent struct {
 func (p *percent) String() string { return p.text }
 
 func (p *percent) Set(s string) error {
-	r, ok := new(big.Rat).SetString(s)
-	if !ok {
-		return errors.New("not a number")
+	// Digits with a point at most: SetString would also read a fraction, an
+	// exponent and the prefixes of other bases (010/2 is 4).
+	if digits := strings.Replace(s, ".", "", 1); digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return errors.New("not a decimal number")
 	}
-	p.text, p.rat = s, r
+	p.text, p.rat = s, new(big.Rat)
+	p.rat.SetString(s) // reads every such decimal
 	return nil
 }

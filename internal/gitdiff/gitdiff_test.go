@@ -69,6 +69,12 @@ diff --git old.go old.go
 	if len(c.Ranges["old.go"]) != 0 || len(c.Ranges["/dev/null"]) != 0 {
 		t.Errorf("deleted file has ranges: %v", c.Ranges)
 	}
+	// A line longer than a bufio.Scanner takes (16 MiB) does not end the
+	// diff before the files after it.
+	long := "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+" + strings.Repeat("y", 17<<20) + "\n--- z.go\n+++ z.go\n@@ -4 +4 @@\n-x\n+X\n"
+	if c := Parse([]byte(long)); fmt.Sprint(c.Ranges) != "map[a.txt:[[1 1]] z.go:[[4 4]]]" {
+		t.Errorf("after a long line: %v", c.Ranges)
+	}
 }
 
 // TestTouchesWhole: every line of an untracked file is changed.
@@ -161,12 +167,17 @@ func TestDiff(t *testing.T) {
 	}
 	git("init", "-q")
 	git("config", "diff.interHunkContext", "3") // ignored: hunks are not joined
+	// Ignored too: a textconv filter, whose lines are not the file's.
+	git("config", "diff.skipfirst.textconv", "tail -n +2")
+	write(".gitattributes", "t.go diff=skipfirst\n")
+	write("p/t.go", "1\n2\n3\n4\n")
 	write("p/a.go", "1\n2\n3\n4\n")
 	write("p/a b.go", "1\n")
 	write("p/日本.go", "1\n")
 	write(".gitignore", "ignored.go\n")
 	git("add", "-A")
 	git("commit", "-qm", "init")
+	write("p/t.go", "1\n2\n3\nfour\n")
 	write("p/a.go", "1\ntwo\n3\n4\nfive\n")
 	write("p/a b.go", "one\n")
 	write("p/日本.go", "one\n")
@@ -177,7 +188,7 @@ func TestDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[new.go:true 新 規.go:true]" {
+	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] t.go:[[4 4]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[new.go:true 新 規.go:true]" {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
 	}
 	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") || !strings.Contains(err.Error(), "fatal:") {

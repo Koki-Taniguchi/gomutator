@@ -45,7 +45,7 @@ theorem score_eq_reach_mul_strength (c : Counts) : c.score = c.reach * c.strengt
     rw [h, hd]; grind
   · grind
 
-/-- `--min-score p/q` (a percentage, `64.4` is `644/10`) passes when there is
+/-- `--min-score` with the decimal `p/q` (a percentage, `64.4` is `644/10`) passes when there is
 no valid mutant, or when the detected share is at least it, compared exactly
 as `main.go` does with `big.Rat`: `p · valid ≤ 100 · detected · q`. -/
 def passes (c : Counts) (p q : Nat) : Bool := c.valid == 0 || decide (p * c.valid ≤ 100 * c.detected * q)
