@@ -1,7 +1,9 @@
 package rtsrc
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -455,6 +457,39 @@ func TestEntered(t *testing.T) {
 	enteredOut = nil
 	if g := Register("p/r.go", 0, 1); g.entered != nil {
 		t.Error("recording without GOMUTATOR_ENTERED")
+	}
+}
+
+// TestEnteredLost: a process that cannot open GOMUTATOR_ENTERED (made by the
+// process that started it) or write to it removes it: the engine takes a
+// missing file for records it lacks.
+func TestEnteredLost(t *testing.T) {
+	reset(t)
+	path := filepath.Join(t.TempDir(), "entered")
+	if err := os.WriteFile(path, []byte("p/a.go 0\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOMUTATOR_MODE", "")
+	t.Setenv("GOMUTATOR_ENTERED", path)
+	t.Setenv("GOMUTATOR_CHILD", "1")
+	Dry = false
+	t.Cleanup(func() { enteredOut = nil })
+	configure()
+	if _, err := os.Stat(path); enteredOut != nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cannot open: enteredOut %v, %v", enteredOut, err)
+	}
+	if err := os.WriteFile(path, []byte("p/a.go 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Open(path) // read only: a write fails
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.Close() })
+	enteredOut = out
+	Register("p/b.go", 0, 1).S(0)
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cannot write: %v", err)
 	}
 }
 

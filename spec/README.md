@@ -67,8 +67,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
   checked with the fingerprints, which `Cache` folds into `fp` and `Entered`
   makes explicit. The runtime writes a function as it enters it, so a run that
   panics or is killed and the commands the tests run note theirs too; a run
-  whose runtime did not start notes none (`Blind`), and its verdict is not
-  reused. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
+  whose runtime did not start notes none, and one that cannot open or write
+  the record removes it (`Blind`): its verdict is not reused. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
   run saw its binary read is kept the same way (`MutantState.Reads`). The
   test log is written out as `m.Run()` returns, and holds nothing of what
   the processes the tests start read: a run that ended before (a panic, a

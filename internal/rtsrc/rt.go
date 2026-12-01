@@ -54,6 +54,7 @@ var (
 	activeLocal = -1
 	hitLimit    int64
 	enteredOut  *os.File // GOMUTATOR_ENTERED
+	enteredPath string
 	actHits     atomic.Int64
 	// noTwin turns the uninstrumented copies of the functions off, for tests
 	// that see them (GOMUTATOR_NOTWIN).
@@ -150,12 +151,24 @@ func configure() {
 	if p := os.Getenv("GOMUTATOR_ENTERED"); p != "" && !Dry {
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
-		enteredOut, _ = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if os.Getenv("GOMUTATOR_CHILD") != "" {
-			_, _ = enteredOut.WriteString(ChildMark + "\n")
+		enteredPath = p
+		var err error
+		if enteredOut, err = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			enteredOut = nil
+			_ = os.Remove(p) // made by the process that started this one
+		} else if os.Getenv("GOMUTATOR_CHILD") != "" {
+			noteEntered(ChildMark + "\n")
 		} else {
 			_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
 		}
+	}
+}
+
+// noteEntered appends s to GOMUTATOR_ENTERED. If it cannot, it removes the
+// file, which the engine then takes for records it lacks: they are not whole.
+func noteEntered(s string) {
+	if _, err := enteredOut.WriteString(s); err != nil {
+		_ = os.Remove(enteredPath)
 	}
 }
 
@@ -249,7 +262,7 @@ func (f *File) I(i int) {
 func (f *File) S(i int) {
 	if !Dry {
 		if f.entered != nil && !f.entered[i].Load() && f.entered[i].CompareAndSwap(false, true) {
-			_, _ = enteredOut.WriteString(f.key + " " + strconv.Itoa(i) + "\n") // one write: the processes append to one file
+			noteEntered(f.key + " " + strconv.Itoa(i) + "\n") // one write: the processes append to one file
 		}
 		return
 	}

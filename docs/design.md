@@ -206,7 +206,8 @@ entry probe runs before the uninstrumented copy is chosen), and the verdict
 keeps the hashes of those beyond what its tests' fingerprints hash (for a
 survivor, beyond what every one of its covering tests hashes, as any of them
 may be all that is left), to be reused only while they are the same. A run
-whose process did not get to create the file is not reused. The same goes
+whose process did not get to create the file is not reused, nor one whose
+process could not open or write it (it removes the file). The same goes
 for what a mutant run reads (`-test.testlogfile`) beyond what the dry run
 saw its binary read. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because
