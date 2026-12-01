@@ -181,7 +181,7 @@ type engine struct {
 	next      *Snapshot
 	pkgs      map[string]*pkgData // main-module packages by import path
 	order     []string            // sorted import paths of pkgs
-	external  []string            // main-module packages that are neither targets nor tested
+	external  []string            // main-module packages that are no targets (not instrumented)
 	disabled  map[string]bool     // mutant keys that failed to compile
 	accepted  map[string]string   // mutant key -> why it is accepted as equivalent
 	overlay   map[string]string
@@ -201,21 +201,23 @@ type engine struct {
 	hits      map[string]int64  // mutant key -> dry run evaluations
 	processes atomic.Int64      // test binaries started
 
-	reusedSet, ranSet, decidedSet map[string]bool
-	serialAll                     map[string]bool // binaries whose mutants never overlap
-	mu                            sync.Mutex
-	hashMu                        sync.Mutex                 // next.Hashes and hashesChanged (fileHash)
-	scopeKillers                  map[string]map[string]bool // scope key -> tests that killed its mutants
-	sharedDirs                    map[string]bool            // package dirs of SerialOn packages
-	hashesChanged                 bool
-	baselines                     map[string]*baselineRun // package and filter -> run without a mutant
-	twinChecks                    map[string]*twinCheck   // package and test -> did the copies fail it
-	noTwin                        map[string]bool         // binaries that run without the copies
-	narrowed                      atomic.Int64            // runs narrowed down to subtests
-	unconfirmed                   atomic.Int64            // failing runs that passed when run again
-	slowdowns                     []float64               // sorted slowdowns of passing runs against the dry run
-	killed                        []bool                  // by worker: its last process was killed on timeout
-	procErr                       error                   // a test binary that did not start; stops the run
+	reusedSet, ranSet, decidedSet  map[string]bool
+	serialAll                      map[string]bool // binaries whose mutants never overlap
+	mu                             sync.Mutex
+	hashMu                         sync.Mutex                 // next.Hashes and hashesChanged (fileHash)
+	readDirsOnce                   sync.Once                  // setReadDirs
+	readRoots, readSkip, readInner []string                   // testLogReads
+	scopeKillers                   map[string]map[string]bool // scope key -> tests that killed its mutants
+	sharedDirs                     map[string]bool            // package dirs of SerialOn packages
+	hashesChanged                  bool
+	baselines                      map[string]*baselineRun // package and filter -> run without a mutant
+	twinChecks                     map[string]*twinCheck   // package and test -> did the copies fail it
+	noTwin                         map[string]bool         // binaries that run without the copies
+	narrowed                       atomic.Int64            // runs narrowed down to subtests
+	unconfirmed                    atomic.Int64            // failing runs that passed when run again
+	slowdowns                      []float64               // sorted slowdowns of passing runs against the dry run
+	killed                         []bool                  // by worker: its last process was killed on timeout
+	procErr                        error                   // a test binary that did not start; stops the run
 
 	// What the engine runs outside its process: the go command in the
 	// module root (execGo), test binaries (runProcess), git (gitdiff.Diff).
@@ -618,8 +620,7 @@ func (e *engine) readPackages(list []*listPkg) error {
 		})
 	}
 	for _, ip := range e.order {
-		d := e.pkgs[ip]
-		if !d.target && !d.tested() {
+		if !e.pkgs[ip].target { // its own tests count too
 			e.external = append(e.external, ip)
 		}
 	}

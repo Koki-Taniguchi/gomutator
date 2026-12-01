@@ -78,12 +78,34 @@ func TestReadHash(t *testing.T) {
 	if hash(nil, "file:f.txt") != hash(nil, "file:"+filepath.Join(dir, "f.txt")) {
 		t.Error("a path relative to the module root hashes as the absolute one")
 	}
-	// A stat of a directory sees that it is one, not what it holds; of a
-	// file, its content (more than the stat sees).
-	stat := hash(nil, "stat:d")
-	write("d/c", "")
-	if hash(nil, "stat:d") != stat || stat != "dir" || hash(nil, "stat:f.txt") != hash(nil, "file:f.txt") || hash(nil, "stat:none") != "missing" {
-		t.Errorf("stat: d %s, f.txt %s", hash(nil, "stat:d"), hash(nil, "stat:f.txt"))
+	// A stat sees the kind and the permissions: of a directory those alone,
+	// not its entries nor its times; of a file its content too; of a link
+	// the link too.
+	changes := func(key string, change func()) bool {
+		t.Helper()
+		before := hash(nil, key)
+		change()
+		return hash(nil, key) != before
+	}
+	chmod := func(rel string, m os.FileMode) func() {
+		return func() {
+			if err := os.Chmod(filepath.Join(dir, rel), m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if changes("stat:d", func() { write("d/c", "") }) || !changes("stat:d", chmod("d", 0o700)) {
+		t.Error("stat of a directory: its entries count, or its permissions do not")
+	}
+	if !changes("stat:f.txt", func() { write("f.txt", "y") }) || !changes("stat:f.txt", chmod("f.txt", 0o600)) || hash(nil, "stat:none") != "missing" {
+		t.Error("stat of a file: its content or permissions do not count")
+	}
+	write("g.txt", "y")
+	if err := os.Symlink("f.txt", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if hash(nil, "stat:link") == hash(nil, "stat:f.txt") || hash(nil, "file:link") != hash(nil, "file:g.txt") {
+		t.Error("a link stats as the file it points to, or opens otherwise")
 	}
 
 	before := map[string]string{}
@@ -209,6 +231,38 @@ func TestTestLogReadsThroughLinks(t *testing.T) {
 	e := &engine{root: root, cache: filepath.Join(root, ".gomutator")}
 	if got := e.testLogReads(path, root); fmt.Sprint(got) != "map[file:"+base+"/other:true file:testdata/a.json:true]" {
 		t.Errorf("reads %v", got)
+	}
+	// The cache a link in the module, to a directory in it: left out as it
+	// resolves, too.
+	if err := os.Mkdir(filepath.Join(realRoot, ".store"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".store", filepath.Join(realRoot, ".alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("open "+realRoot+"/.store\nopen "+realRoot+"/.store/x\nopen "+realRoot+"/data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e = &engine{root: root, cache: filepath.Join(root, ".alias")}
+	if got := e.testLogReads(path, root); fmt.Sprint(got) != "map[file:data:true]" {
+		t.Errorf("reads with the cache through a link %v", got)
+	}
+}
+
+// TestTestLogReadsLines: a line of any length, and names that only start
+// with two dots.
+func TestTestLogReadsLines(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "test.log")
+	t.Setenv("TMPDIR", filepath.Dir(path)) // a sibling: the root's parent is no temporary directory
+	log := "stat " + strings.Repeat("x", 70_000) + "\nopen mode.txt\nopen ..flag\nopen ../up\n"
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{root: root, cache: filepath.Join(root, ".gomutator")}
+	got := e.testLogReads(path, root)
+	if up := "file:" + filepath.Join(filepath.Dir(root), "up"); !got["file:mode.txt"] || !got["file:..flag"] || !got[up] || len(got) != 4 {
+		t.Errorf("%d reads: mode.txt %v, ..flag %v, %s %v", len(got), got["file:mode.txt"], got["file:..flag"], up, got[up])
 	}
 }
 

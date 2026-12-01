@@ -442,6 +442,7 @@ func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string)
 	}
 	var ext []string
 	for _, dep := range e.testDeps[ip] {
+		dep, _, _ = strings.Cut(dep, " ") // "p [p.test]": p built for the tests
 		ext = append(ext, extFiles[dep]...)
 	}
 	supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)

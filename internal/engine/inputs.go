@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -86,23 +85,8 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 	if err != nil {
 		return nil
 	}
-	skipDirs := []string{e.cache, e.goroot, e.modCache, os.TempDir(), "/dev", "/proc", "/sys"}
-	if d := os.Getenv("GOTMPDIR"); d != "" {
-		skipDirs = append(skipDirs, d)
-	}
-	// "" where a path cannot be resolved: under and relTo skip it.
-	real, _ := filepath.EvalSymlinks(e.root)
-	roots := []string{e.root, real}
-	for _, d := range slices.Clone(skipDirs) {
-		real, _ := filepath.EvalSymlinks(d)
-		skipDirs = append(skipDirs, real)
-	}
-	var inner []string // those inside the module (the cache, a TMPDIR there)
-	for _, d := range skipDirs {
-		if r, ok := relTo(roots, d); ok && r != "." {
-			inner = append(inner, filepath.Join(e.root, r))
-		}
-	}
+	e.readDirsOnce.Do(e.setReadDirs)
+	roots, skipDirs, inner := e.readRoots, e.readSkip, e.readInner
 	skipEnv := map[string]bool{"TMPDIR": true, "GOTMPDIR": true, "TMP": true, "TEMP": true}
 	for _, kv := range e.cfg.WorkerEnv {
 		name, _, _ := strings.Cut(kv, "=")
@@ -110,9 +94,8 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 	}
 	reads := map[string]bool{}
 	cwd := dir
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		op, arg, ok := strings.Cut(sc.Text(), " ")
+	for l := range bytes.Lines(b) { // a line of any length
+		op, arg, ok := strings.Cut(strings.TrimSuffix(string(l), "\n"), " ")
 		if !ok {
 			continue
 		}
@@ -149,10 +132,34 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 	return reads
 }
 
+// setReadDirs sets, once a run, the directories testLogReads takes the
+// reads against: the module's root, the directories left out, and those of
+// them inside the module (the cache, a TMPDIR there). Each also as its
+// links resolve ("" where it does not: under and relTo skip it).
+func (e *engine) setReadDirs() {
+	skip := []string{e.cache, e.goroot, e.modCache, os.TempDir(), "/dev", "/proc", "/sys"}
+	if d := os.Getenv("GOTMPDIR"); d != "" {
+		skip = append(skip, d)
+	}
+	real, _ := filepath.EvalSymlinks(e.root)
+	e.readRoots = []string{e.root, real}
+	for _, d := range slices.Clone(skip) {
+		real, _ := filepath.EvalSymlinks(d)
+		skip = append(skip, real)
+	}
+	e.readSkip = skip
+	for _, d := range skip {
+		if r, ok := relTo(e.readRoots, d); ok && r != "." {
+			e.readInner = append(e.readInner, filepath.Join(e.root, r))
+		}
+	}
+}
+
 // relTo returns p relative to the first of roots (absolute, or "") it is in.
 func relTo(roots []string, p string) (string, bool) {
 	for _, root := range roots {
-		if r, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(r, "..") { // Rel("", p) fails
+		// Rel("", p) fails; "..x" is a name in root, ".." and "../x" are not.
+		if r, err := filepath.Rel(root, p); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 			return r, true
 		}
 	}
@@ -170,7 +177,14 @@ func under(p string, dirs []string) bool {
 }
 
 // readHash hashes what a test read now: a variable's value, a file's
-// content, a directory's names.
+// content, a directory's names; of what it stat'ed, the kind and the
+// permissions (of a link, and of what it points to: the log does not tell
+// Stat from Lstat), and a regular file's content too. A directory a test
+// stat'ed counts by its kind and permissions only: its times change with
+// every file made in it (an editor saving through a rename), and the
+// directories above the module, which resolving a link stats, with every
+// temporary file. A special file (a FIFO, a device) is never opened:
+// reading it can block.
 func (e *engine) readHash(key string) string {
 	kind, name, _ := strings.Cut(key, ":")
 	if kind == "env" {
@@ -185,12 +199,30 @@ func (e *engine) readHash(key string) string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(e.root, p)
 	}
+	if kind == "stat" {
+		lst, err := os.Lstat(p)
+		if err != nil {
+			return "missing"
+		}
+		parts := []string{lst.Mode().String()}
+		if st, err := os.Stat(p); err == nil { // else a link to nothing
+			parts = append(parts, st.Mode().String())
+			if st.Mode().IsRegular() {
+				h, err := e.fileHash(p)
+				if err != nil {
+					h = "unreadable"
+				}
+				parts = append(parts, h)
+			}
+		}
+		return hashStrings(parts...)
+	}
 	st, err := os.Stat(p)
 	switch {
 	case err != nil:
 		return "missing"
-	case st.IsDir() && kind == "stat":
-		return "dir"
+	case !st.IsDir() && !st.Mode().IsRegular():
+		return hashStrings("special", st.Mode().String())
 	case st.IsDir():
 		ents, _ := os.ReadDir(p)
 		names := []string{"dir"}

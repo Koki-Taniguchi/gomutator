@@ -178,9 +178,9 @@ func TestFlushFailsWithoutDirectory(t *testing.T) {
 // reset restores the runtime's state after the test.
 func reset(t *testing.T) {
 	t.Helper()
-	dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas := Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit
+	dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas, runsWas := Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit, runs
 	t.Cleanup(func() {
-		Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit = dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas
+		Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit, runs = dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas, runsWas
 		actHits.Store(0)
 	})
 }
@@ -463,6 +463,37 @@ func TestExitingAfterAnExample(t *testing.T) {
 	Exiting(0)
 	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records of an os.Exit(0) in an example %q, %v", b, err)
+	}
+}
+
+// TestEnterNil: a helper the tests call with a nil *testing.T enters
+// nothing (its Name would panic).
+func TestEnterNil(t *testing.T) {
+	reset(t)
+	dry(t)
+	var none *fakeT
+	Enter(none)
+	if len(running) != 0 {
+		t.Errorf("running %v", running)
+	}
+}
+
+// TestRanAgain: m.Run() called a second time marks the records (R): the
+// test log holds what the first call read only.
+func TestRanAgain(t *testing.T) {
+	reset(t)
+	exit = func(int) {}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	dry(t)
+	flushed, flushErr = false, nil
+	t.Setenv("GOMUTATOR_OUT", out)
+	Ran(0)
+	if b, _ := os.ReadFile(out); strings.Contains(string(b), "\nR\n") {
+		t.Errorf("one m.Run(): %q", b)
+	}
+	Ran(0)
+	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "\nR\n") {
+		t.Errorf("m.Run() again: %q", b)
 	}
 }
 

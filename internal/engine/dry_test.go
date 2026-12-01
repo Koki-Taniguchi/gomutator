@@ -105,12 +105,16 @@ func TestParseDry(t *testing.T) {
 		t.Errorf("counts %v", dr.counts)
 	}
 
-	if dr.partial {
-		t.Error("final records read as provisional")
+	if dr.partial || dr.again {
+		t.Error("final records read as provisional, or of m.Run() again")
 	}
 	write(path, "F 0 p/a.go", "T TestA", "H 0 0 1", "P", "E")
 	if dr, err := e.parseDry(path); err != nil || !dr.partial {
 		t.Errorf("provisional records (written at m.Run()): %v", err)
+	}
+	write(path, "F 0 p/a.go", "R", "T TestA", "H 0 0 1", "E")
+	if dr, err := e.parseDry(path); err != nil || !dr.again {
+		t.Errorf("m.Run() again: %v", err)
 	}
 	write(path, "F 0 p/a.go", "T TestA", "H 0 0 1")
 	if _, err := e.parseDry(path); err == nil || !strings.Contains(err.Error(), "incomplete") {
@@ -369,5 +373,28 @@ func TestPartialRecords(t *testing.T) {
 	bin.Partial = false
 	if !e.reusable(old, "h", []string{"m/p#TestA"}) {
 		t.Error("the verdict of an unchanged binary is not reused")
+	}
+}
+
+// TestChildRecordFiles: the records of the processes a dry run's tests started,
+// found by name in the directory, whatever its path holds: a pattern's
+// characters ([ab], *, ?) match nothing else (another cache's records).
+func TestChildRecordFiles(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"c[ab]*?/x.txt", "c[ab]*?/x.txt.child.1", "c[ab]*?/x.txt.child.22", "c[ab]*?/y.txt.child.3", "ca*?/x.txt.child.9", "cb/x.txt.child.8"} {
+		p := filepath.Join(base, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := childRecords(filepath.Join(base, "c[ab]*?", "x.txt"))
+	if err != nil || len(got) != 2 || filepath.Base(got[0]) != "x.txt.child.1" || filepath.Base(got[1]) != "x.txt.child.22" {
+		t.Errorf("records %v, %v", got, err)
+	}
+	if _, err := childRecords(filepath.Join(base, "none", "x.txt")); err == nil {
+		t.Error("no directory, no error")
 	}
 }

@@ -16,10 +16,10 @@ import (
 // without it gives. Each edit changes what some mutant's tests see only
 // through a channel the cache has to follow: a function only a mutant runs,
 // a file the tests read (not in testdata, which the test hash holds), one
-// only a mutant's run reads (and then panics),
-// which variable embeds which file, an example's expected output; some set
-// the modification time back. PBT_SEED picks
-// another sequence.
+// only a mutant's run reads (and then panics), one a second m.Run() reads,
+// a file's permissions, which variable embeds which file, an example's
+// expected output, the code of a package left uninstrumented; some set the
+// modification time back. PBT_SEED picks another sequence.
 func TestCacheAgreesWithNoCache(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
@@ -27,6 +27,46 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		"calc/two.txt":  "two",
 		"calc/mode.txt": "a\n",
 		"calc/p.txt":    "a",
+		"calc/perm.txt": "",
+		// A package left as it is (a file name with a line break): its
+		// tests run its code, which no probe hashes.
+		"top/in\nput.go":  "package top\n\nfunc Input() int { return 0 }\n",
+		"top/top_test.go": "package top\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/calc\"\n)\n\nfunc TestTop(t *testing.T) {\n\tif x := Input(); calc.Pos(x) != (x > 0) {\n\t\tt.Fatal(x)\n\t}\n}\n",
+		// TestMain calls m.Run() twice: the test log holds the first call's
+		// reads, and the second reads twice.txt.
+		"twice/twice.go":  "package twice\n",
+		"twice/twice.txt": "a",
+		"twice/twice_test.go": `package twice
+
+import (
+	"os"
+	"testing"
+
+	"example.com/m/calc"
+)
+
+var pass int
+
+func TestMain(m *testing.M) {
+	pass = 1
+	m.Run()
+	pass = 2
+	os.Exit(m.Run())
+}
+
+func TestTwice(t *testing.T) {
+	if pass != 2 {
+		return
+	}
+	if b, _ := os.ReadFile("twice.txt"); string(b) == "a" {
+		if !calc.Pos(1) {
+			t.Fatal("Pos(1)")
+		}
+	} else if calc.Pos(0) {
+		t.Fatal("Pos(0)")
+	}
+}
+`,
 		"calc/calc.go": `package calc
 
 import (
@@ -97,9 +137,27 @@ import (
 	"testing"
 )
 
+func helper(*testing.T) {}
+
 func TestF(t *testing.T) {
+	helper(nil) // a nil *testing.T a helper does not use
 	if F(1) != 1 {
 		t.Fatal("F(1)")
+	}
+}
+
+// TestPerm looks at a file's permissions, which a stat sees.
+func TestPerm(t *testing.T) {
+	st, err := os.Stat("perm.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm()&0o200 != 0 {
+		if !Pos(1) {
+			t.Fatal("Pos(1)")
+		}
+	} else if Pos(0) {
+		t.Fatal("Pos(0)")
 	}
 }
 
@@ -151,13 +209,19 @@ func ExampleLines() {
 }
 `,
 	})
-	type toggle struct{ file, a, b string }
+	type toggle struct {
+		file, a, b string
+		modes      [2]os.FileMode // a chmod between them instead
+	}
 	edits := []toggle{
-		{"calc/calc.go", "func hidden() int { return 2 }", "func hidden() int { return 1 }"},
-		{"calc/mode.txt", "a\n", "b\n"},
-		{"calc/p.txt", "a", "b"},
-		{"calc/calc.go", "//go:embed one.txt\nvar A string\n\n//go:embed two.txt\nvar B string", "//go:embed two.txt\nvar A string\n\n//go:embed one.txt\nvar B string"},
-		{"calc/calc_test.go", "// Output:", "// Unordered output:"},
+		{file: "calc/perm.txt", modes: [2]os.FileMode{0o644, 0o444}},
+		{file: "top/in\nput.go", a: "return 0", b: "return 1"},
+		{file: "twice/twice.txt", a: "a", b: "b"},
+		{file: "calc/calc.go", a: "func hidden() int { return 2 }", b: "func hidden() int { return 1 }"},
+		{file: "calc/mode.txt", a: "a\n", b: "b\n"},
+		{file: "calc/p.txt", a: "a", b: "b"},
+		{file: "calc/calc.go", a: "//go:embed one.txt\nvar A string\n\n//go:embed two.txt\nvar B string", b: "//go:embed two.txt\nvar A string\n\n//go:embed one.txt\nvar B string"},
+		{file: "calc/calc_test.go", a: "// Output:", b: "// Unordered output:"},
 	}
 	seed, err := strconv.ParseInt(cmp.Or(os.Getenv("PBT_SEED"), "0"), 10, 64)
 	if err != nil {
@@ -179,9 +243,10 @@ func ExampleLines() {
 		}
 	}
 	// Nothing changed: nothing runs again but P's mutants whose run panicked
-	// (Blind: its test log was not written).
+	// (Blind: its test log was not written) and Pos's, which twice's tests
+	// cover (Blind: m.Run() twice).
 	for _, m := range run(t, dir, nil).Mutants {
-		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" && m.Func != "Pos" {
 			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
 		}
 	}
@@ -199,10 +264,22 @@ func ExampleLines() {
 			t.Fatal(err)
 		}
 		from, to := e.a, e.b
-		if !strings.Contains(string(b), from) {
+		switch {
+		case e.modes[0] != 0:
+			m := e.modes[0]
+			if st.Mode().Perm() == m {
+				m = e.modes[1]
+			}
+			if err := os.Chmod(path, m); err != nil {
+				t.Fatal(err)
+			}
+			from, to = st.Mode().Perm().String(), m.String()
+		case !strings.Contains(string(b), from):
 			from, to = to, from
+			fallthrough
+		default:
+			edit(t, path, from, to)
 		}
-		edit(t, path, from, to)
 		back := r.IntN(2) == 0 // the modification time set back, as a copy that keeps it does
 		if back {
 			if err := os.Chtimes(path, time.Time{}, st.ModTime()); err != nil {

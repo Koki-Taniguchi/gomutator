@@ -88,6 +88,7 @@ var (
 	running = map[string]int{}
 	leakers = map[string]int{} // test -> goroutines when it started
 	example string
+	runs    int // calls of m.Run() that returned (Ran)
 	credit  []string
 	hadSub  = map[string]bool{} // top-level tests that started a subtest
 
@@ -327,7 +328,10 @@ func Enter(t any) {
 	if !ok {
 		return
 	}
-	full := n.Name()
+	full, ok := testName(n)
+	if !ok {
+		return
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	st := states[t]
@@ -495,6 +499,17 @@ func Exiting(code int) int {
 	return code
 }
 
+// testName returns n.Name(); ok is false for a nil *testing.T (a helper the
+// tests call with nil), whose Name panics.
+func testName(n interface{ Name() string }) (name string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return n.Name(), true
+}
+
 // Ran wraps m.Run() in the test files: it writes the records so far, marked
 // provisional, which Flush or Exiting replaces. A TestMain that ends another
 // way (a helper outside the test files calling os.Exit) leaves them: what
@@ -503,6 +518,7 @@ func Exiting(code int) int {
 func Ran(code int) int {
 	mu.Lock()
 	endExample()
+	runs++
 	mu.Unlock()
 	_ = records(false) // the process ends as it would; missing records tell
 	if enteredOut != nil {
@@ -559,6 +575,10 @@ func flush(path string, provisional bool) error {
 	w := bufio.NewWriter(out)
 	for i, k := range keys {
 		_, _ = w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
+	}
+	if runs > 1 {
+		// m.Run() again: its test log holds what the first call read.
+		_, _ = w.WriteString("R\n")
 	}
 	for _, name := range order {
 		if top, ok := strings.CutSuffix(name, "/"); ok && !hadSub[top] {

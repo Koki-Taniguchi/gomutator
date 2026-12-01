@@ -304,8 +304,13 @@ what `golang.org/x/tools/go/packages` does internally.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,
-  `t.TempDir()`) is not tracked: a test whose result depends on what is
-  there before it runs needs `--cache-key`.
+  `t.TempDir()`) is not tracked, nor what `TestMain` reads outside
+  `m.Run()` (Go's test log covers `m.Run()` only), nor a directory's times:
+  a test whose result depends on them needs `--cache-key`.
+- A `TestMain` that calls `m.Run()` more than once: its binary collects
+  coverage at every run and its verdicts are not reused, and the mutant
+  runs' `-test.failfast` keeps a later call from running the tests after a
+  failure.
 - A test binary with no test, example or fuzz target (only a `TestMain`
   that checks something after `m.Run()`) is never run: the mutants only it
   would reach are not reached.

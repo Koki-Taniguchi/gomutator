@@ -1073,13 +1073,14 @@ func removeStale(path string) bool {
 // last RanMark). ok is false where what the run read may be missing from
 // its test log: it wrote no file (the process did not start the runtime, or
 // could not write it), a process the tests started wrote there (ChildMark),
-// or m.Run() did not return (a panic, a kill, an os.Exit in a test).
+// or m.Run() did not return (a panic, a kill, an os.Exit in a test), or
+// returned more than once.
 func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
-	child, returned := false, false
+	child, returns := false, 0
 	byRel := map[string][]string{}
 	for line := range strings.SplitSeq(string(b), "\n") {
 		if line == rtsrc.ChildMark {
@@ -1095,7 +1096,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 			continue
 		}
 		if rel == rtsrc.RanMark {
-			ran, returned = p, true
+			ran, returns = p, returns+1
 			continue
 		}
 		scopes, ok := byRel[rel]
@@ -1107,7 +1108,8 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 			entered[scopes[p]] = true
 		}
 	}
-	return ran, returned && !child
+	// m.Run() called again: the test log holds what the first call read.
+	return ran, returns == 1 && !child
 }
 
 // beyond returns, with their hashes (hash), what of in not every

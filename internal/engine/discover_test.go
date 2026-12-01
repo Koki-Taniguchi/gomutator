@@ -80,7 +80,8 @@ func TestReadPackages(t *testing.T) {
 	if g, w := strings.Join(got, "\n"), strings.Join(want, "\n"); g != w {
 		t.Errorf("packages:\n%s\nwant:\n%s", g, w)
 	}
-	if !slices.Equal(e.external, []string{"m/broken", "m/cgo", "m/empty", "m/tembeds", "m/xembeds"}) {
+	// m/gen too: not instrumented (embedded), its own tests run its code.
+	if !slices.Equal(e.external, []string{"m/broken", "m/cgo", "m/empty", "m/gen", "m/tembeds", "m/xembeds"}) {
 		t.Errorf("external %v", e.external)
 	}
 	if fmt.Sprint(e.modOf) != "map[x.org/y:x.org/y@v1.0.0 x.org/z:x.org/z@v1.0.0=>../z@]" {

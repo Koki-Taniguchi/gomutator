@@ -120,7 +120,9 @@ they happen to `GOMUTATOR_OUT.child.<pid>`, credited to those tests, and the
 engine merges them. What such a process reads is not in the test binary's
 test log, so a binary whose dry run had one (`BinaryState.Children`) runs
 its dry run again at every run, as one whose records stop at `m.Run()`
-(`Partial`) does.
+(`Partial`) does; so does one whose `TestMain` called `m.Run()` twice (the
+records say `R`): the test log holds what the first call read. A mutant run
+of such a binary is not reused either (it notes `ran` twice).
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind
@@ -189,7 +191,11 @@ always run.
   the packages in its binary, what
   the binary's tests read while they ran (files outside the temporary
   directories, GOROOT and the module cache, and environment variables, from
-  `-test.testlogfile`; per binary, since the log is per process), and the
+  `-test.testlogfile`; per binary, since the log is per process: a file
+  opened by its content, a directory by its names, a special file by its
+  kind; one stat'ed by its kind and permissions, and a regular file's
+  content, not a directory's times or names), the files of the module's
+  packages left uninstrumented that the binary links, and the
   versions of the modules the binary links (the files of a package, for a
   module replaced by a directory: it has no version that changes with them;
   a file that is a symbolic link by what it points to). A change in a function

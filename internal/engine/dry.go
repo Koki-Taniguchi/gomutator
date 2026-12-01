@@ -96,8 +96,8 @@ func (c staleCode) touch(scopes, files []string) bool {
 // again: it did not run before (bin is nil), the modules it links or what its
 // tests read outside the module changed (modules, readsChanged), or code its
 // initialization ran, which is credited to every test; or its records missed
-// the end of TestMain (Partial), or what processes its tests started read
-// (Children).
+// the end of TestMain (Partial), or its test log what processes its tests
+// started read, or what a second m.Run() did (Children).
 func (c staleCode) staleBinary(bin *BinaryState, modules string, readsChanged func(map[string]string) bool) bool {
 	return bin == nil || bin.Partial || bin.Children || bin.Modules != modules || readsChanged(bin.Reads) || c.touch(bin.Scopes, bin.Files)
 }
@@ -124,6 +124,7 @@ type dryResult struct {
 	reads     map[string]bool // what the tests read (testLogReads)
 	partial   bool            // the records were written at m.Run(): TestMain ended another way
 	children  bool            // the tests started instrumented processes
+	again     bool            // TestMain called m.Run() again: the test log holds the first call's reads
 }
 
 // dryRun collects coverage for the affected tests and carries over the
@@ -240,7 +241,10 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		return nil, err
 	}
 	// Records left from an earlier run would be read as this run's.
-	old, _ := filepath.Glob(out + ".child.*")
+	old, err := childRecords(out)
+	if err != nil {
+		return nil, err
+	}
 	for _, f := range append(old, out) {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -364,6 +368,8 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			}
 		case 'P':
 			dr.partial = true
+		case 'R':
+			dr.again = true
 		case 'E':
 			ended = true
 		}
@@ -374,7 +380,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	if !ended {
 		return nil, fmt.Errorf("dry run records are incomplete")
 	}
-	children, err := filepath.Glob(path + ".child.*")
+	children, err := childRecords(path)
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +391,23 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	}
 	dr.children = len(children) > 0
 	return dr, nil
+}
+
+// childRecords returns the records of the processes the tests started
+// (rt.go: out.child.<pid>), from the directory of out: its path is no
+// pattern (filepath.Glob would read a [ in the cache's path as one).
+func childRecords(out string) ([]string, error) {
+	ents, err := os.ReadDir(filepath.Dir(out))
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, de := range ents {
+		if strings.HasPrefix(de.Name(), filepath.Base(out)+".child.") {
+			paths = append(paths, filepath.Join(filepath.Dir(out), de.Name()))
+		}
+	}
+	return paths, nil
 }
 
 // localKeys maps an instrumented file's local indices to mutant keys and its
@@ -523,7 +546,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		reads[k] = e.readHash(k)
 	}
 	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
-		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children}
+		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again}
 	if dr.partial {
 		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))
 	}

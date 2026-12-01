@@ -83,10 +83,20 @@ The model makes these assumptions explicit. The Go code has to make them true.
   code in the record, whatever the tests print), that started an
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`
-  too. Code after `m.Run()` that left the exit code as it was, but would
-  change it once what it reads changes, is outside the model, as is what a
-  test reads besides (services, processes it does not start, uninstrumented
-  processes it starts); `--cache-key` brings it in.
+  too, as does one that called `m.Run()` twice (the log holds the first
+  call's reads; such a binary's dry run runs every time, as with `Children`).
+  What a stat sees of a file is its kind and permissions and, for a regular
+  file, its content; of a directory its kind and permissions only, not its
+  times nor its entries (an editor's save changes those, and resolving a
+  link stats the directories above the module). What `TestMain` reads
+  outside `m.Run()` (before it: the log starts in `m.Run()`; after it, where
+  the exit code was left as it was but would change once what it read
+  changes), a directory's times, and what a test reads besides (services,
+  processes it does not start, uninstrumented processes it starts) are
+  outside the model; `--cache-key` brings them in. The code of the module's
+  packages left uninstrumented (cgo, a file name with a line break) is
+  hashed by file into the fingerprints of the tests that link them, their
+  own tests too.
 - **The checks left out cannot fire** (`Impossible`), and some rest on Go
   itself rather than on the model: a selector's package name is never `""`,
   `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`
@@ -150,8 +160,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   `os.Exit(0)` and m.Run() was called outside the test files) stop where
   they were last written (`Partial`), so the mutants its tests link are run.
   Nor does it carry over the coverage of a binary whose tests started
-  instrumented processes (`Children`): what those read, which can change
-  what they reach, is not in the test log; its dry run runs every time.
+  instrumented processes, or whose `TestMain` called `m.Run()` twice
+  (`Children`): what those read, or the second call, which can change what
+  they reach, is not in the test log; its dry run runs every time.
 - Carrying a test's coverage over to the next run when its functions'
   hashes are unchanged. This needs the set of mutants in those functions to be
   unchanged too, which the token hash does not see (a removed
