@@ -141,7 +141,16 @@ func Statements(xs []int, m map[string]int, s string) (n int) {_gmF_c012fed3.S(1
 	if _gmF_c012fed3.V(210, 1) == 0 { a, b = b, a }
 	return func() int { _gmk := _gmF_c012fed3.V(211, 1); if _gmrt.Dry { var _gmo int = (a) - (b); if ((a) + (b)) != _gmo { _gmF_c012fed3.I(211) }; return _gmo }; switch _gmk { case 1: return (a) + (b); }; return (a) - (b) }()
 }
-var _gmF_c012fed3 = _gmrt.Register("p/p.go", 212, 16)
+
+// Contains calls a function that is neither swapped nor left out: its
+// condition is the only site.
+func Contains(s string) int {_gmF_c012fed3.S(16); if _gmF_c012fed3.Off(212, 222) { return _gmTc012fed3_16(s) }; switch _gmF_c012fed3.V(212, 3) { case 1: return 0; case 2: return 1; case 3: return -1; }; 
+	if func() bool { _gmk := _gmF_c012fed3.V(215, 2); if _gmk == 1 { return true }; if _gmk == 2 { return false }; _gm0 := strings.Contains(s, func() string { switch _gmF_c012fed3.V(217, 1) { case 1: return ""; }; return "a" }()); if _gmrt.Dry { var _gmo bool = _gm0; return _gmo }; return _gm0 }() {
+		return func() int { switch _gmF_c012fed3.V(218, 2) { case 1: return 2; case 2: return 0; }; return 1 }()
+	}
+	return func() int { switch _gmF_c012fed3.V(220, 2) { case 1: return 1; case 2: return -1; }; return 0 }()
+}
+var _gmF_c012fed3 = _gmrt.Register("p/p.go", 222, 17)
 
 func _gmTc012fed3_0(t *T) /*line :14:19*/{ t.n++ }
 
@@ -248,4 +257,11 @@ func _gmTc012fed3_15(xs []int, m map[string]int, s string) (n int) /*line :119:6
 	a, b := n, len(s)
 	a, b = b, a
 	return a - b
+}
+
+func _gmTc012fed3_16(s string) int /*line :147:29*/{
+	if strings.Contains(s, "a") {
+		return 1
+	}
+	return 0
 }

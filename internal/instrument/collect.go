@@ -50,8 +50,7 @@ type site struct {
 	op         token.Token // binary, unary operator; replacement of assign and inc/dec
 	orig       token.Token // original assign or inc/dec operator
 	fun        string      // callee text of a call site
-	ellipsis   bool
-	probe      int // entry: scope probe index
+	probe      int         // entry: scope probe index
 	dropped    bool
 	// entry: the function, and the call of its uninstrumented copy taken
 	// when no mutant in lo..hi-1 is active ("" for none); see fastPaths.
@@ -1118,16 +1117,14 @@ var (
 func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	var vs []variant
 	mayPanic := false
+	// None of the functions here is variadic (nor are min and max for a
+	// call with ...): their calls have no ... to keep.
 	args := func() string {
 		var parts []string
 		for _, a := range x.Args {
 			parts = append(parts, c.text(a))
 		}
-		s := strings.Join(parts, ", ")
-		if x.Ellipsis.IsValid() {
-			s += "..."
-		}
-		return s
+		return strings.Join(parts, ", ")
 	}
 	fun, targs := ast.Unparen(x.Fun), "" // slices.Min[[]int]: the type arguments kept
 	switch ix := fun.(type) {
@@ -1150,43 +1147,41 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		if b.Name() == "max" {
 			to = "min"
 		}
-		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o == nil || o.Parent() != types.Universe {
+		// The other one is predeclared: found, unless a declaration of the
+		// same name hides it.
+		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o.Parent() != types.Universe {
 			return nil, nil
 		}
 		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", fun: to, weak: true})
 	case *ast.SelectorExpr:
-		id, ok := f.X.(*ast.Ident)
+		// A function of another package (pkg.Fn); a method has no package
+		// name before it.
+		id, _ := f.X.(*ast.Ident)
+		pn, ok := c.info.Uses[id].(*types.PkgName)
 		if !ok {
 			return nil, nil
 		}
-		if _, ok := c.info.Uses[id].(*types.PkgName); !ok {
-			return nil, nil
-		}
-		fn, ok := c.info.Uses[f.Sel].(*types.Func)
-		if !ok || fn.Pkg() == nil {
-			return nil, nil
-		}
-		full := fn.Pkg().Path() + "." + fn.Name()
+		name := f.Sel.Name
+		full := pn.Imported().Path() + "." + name
 		// strings.TrimPrefix(s, ""), TrimSuffix(s, "") and s are the same.
 		empty := len(x.Args) == 2 && c.info.Types[x.Args[1]].Value != nil && c.info.Types[x.Args[1]].Value.Kind() == constant.String &&
 			constant.StringVal(c.info.Types[x.Args[1]].Value) == ""
-		same := empty && (strings.HasPrefix(fn.Name(), "Has") || strings.HasPrefix(fn.Name(), "Trim"))
+		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim"))
 		if to, ok := callSwaps[full]; ok && !same {
 			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", fun: id.Name + "." + to + targs, weak: true})
 			// slices.Min of an empty slice panics, with its own name.
 			mayPanic = full == "slices.Min" || full == "slices.Max"
 		}
-		if callDrops[full] && len(x.Args) >= 1 && !x.Ellipsis.IsValid() && !empty {
-			// The variant skips the call and the other arguments.
+		if callDrops[full] && !empty {
+			// The variant skips the call and its second argument, if any
+			// (none takes more). None of these is a swap that may panic.
 			weak := full != "strings.TrimFunc"
-			for _, a := range x.Args[1:] {
-				weak = weak && c.sideEffectFree(a)
-				mayPanic = mayPanic || !c.panicFree(a)
+			if len(x.Args) == 2 {
+				weak = weak && c.sideEffectFree(x.Args[1])
+				mayPanic = !c.panicFree(x.Args[1])
 			}
 			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), drop: true, weak: weak})
 		}
-	default:
-		return nil, nil
 	}
 	if len(vs) == 0 {
 		return nil, nil
@@ -1194,7 +1189,6 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	s := c.newSite(skCall, x)
 	s.mayPanic = mayPanic
 	s.fun = c.text(x.Fun)
-	s.ellipsis = x.Ellipsis.IsValid()
 	for _, a := range x.Args {
 		s.ops = append(s.ops, c.operand(a))
 	}

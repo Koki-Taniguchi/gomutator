@@ -104,7 +104,7 @@ func (r *renderer) origExpr(s *site, refs []string) string {
 	case skCond:
 		return refs[0]
 	case skCall:
-		return s.fun + "(" + joinArgs(refs, s.ellipsis) + ")"
+		return s.fun + "(" + strings.Join(refs, ", ") + ")"
 	}
 	panic("unreachable")
 }
@@ -114,17 +114,9 @@ func (r *renderer) variantExpr(s *site, v variant, refs []string) string {
 	case v.drop:
 		return refs[0]
 	case v.fun != "":
-		return v.fun + "(" + joinArgs(refs, s.ellipsis) + ")"
+		return v.fun + "(" + strings.Join(refs, ", ") + ")"
 	}
 	return refs[0] + " " + v.op.String() + " " + refs[1]
-}
-
-func joinArgs(refs []string, ellipsis bool) string {
-	s := strings.Join(refs, ", ")
-	if ellipsis {
-		s += "..."
-	}
-	return s
 }
 
 func (r *renderer) earlyProbes(s *site) {

@@ -210,6 +210,16 @@
 208 139:10-139:11 Statements NumberLiteral "2" -> "3"
 210 141:2-141:13 Statements AssignmentStatement "a, b = b, a" -> "(removed)"
 211 142:9-142:14 Statements ArithmeticOperator "a - b" -> "a + b" weak
+214 147:1-152:2 Contains FnValue "func Contains" -> "return -1"
+213 147:1-152:2 Contains FnValue "func Contains" -> "return 1"
+212 147:1-152:2 Contains FnValue "func Contains" -> "return 0"
+215 148:5-148:29 Contains ConditionalExpression "strings.Contains(s, \"a\")" -> "true"
+216 148:5-148:29 Contains ConditionalExpression "strings.Contains(s, \"a\")" -> "false"
+217 148:25-148:28 Contains StringLiteral "\"a\"" -> "\"\""
+219 149:10-149:11 Contains NumberLiteral "1" -> "0"
+218 149:10-149:11 Contains NumberLiteral "1" -> "2"
+221 151:9-151:10 Contains NumberLiteral "0" -> "-1"
+220 151:9-151:10 Contains NumberLiteral "0" -> "1"
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
@@ -232,3 +242,4 @@ scope p/p.go#var:Exported var:Exported 69718d20f259162c probe -1 lines 110-110 l
 scope p/p.go#Lookup Lookup b2f511258a15364d probe 13 lines 112-112 local false readers [] vars []
 scope p/p.go#key key dd654cb0c0be0ff8 probe 14 lines 114-114 local false readers [] vars []
 scope p/p.go#Statements Statements 4b734c89335ae1bb probe 15 lines 119-143 local false readers [] vars []
+scope p/p.go#Contains Contains 33acf089c28a34a7 probe 16 lines 147-152 local false readers [] vars []

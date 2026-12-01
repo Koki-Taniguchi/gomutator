@@ -141,3 +141,12 @@ func Statements(xs []int, m map[string]int, s string) (n int) {
 	a, b = b, a
 	return a - b
 }
+
+// Contains calls a function that is neither swapped nor left out: its
+// condition is the only site.
+func Contains(s string) int {
+	if strings.Contains(s, "a") {
+		return 1
+	}
+	return 0
+}

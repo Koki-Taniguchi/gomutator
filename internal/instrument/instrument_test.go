@@ -653,7 +653,10 @@ func And(on bool, ch chan bool) bool { return on && <-ch }
 func TestPanicGuardOnlyWherePanics(t *testing.T) {
 	src := `package p
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type pair struct{ n int }
 
@@ -671,6 +674,9 @@ func Shift(p bool, a int) bool { return p && a<<1 > 0 }
 func IntDiv(p bool, a, b int) bool { return p && a/b > 0 }
 func Trim(s, u string) string { return strings.TrimPrefix(s, u) }
 func TrimIndex(s string, xs []string) string { return strings.TrimPrefix(s, xs[0]) }
+func SMin(xs []int) int { return slices.Min(xs) }
+func SMax(xs []int) int { return slices.Max(xs) }
+func Lower(s string) string { return strings.ToLower(s) }
 func Cond(a, b int) int {
 	if a > b { return 1 }
 	if a/b > 0 { return 2 }
@@ -682,7 +688,7 @@ func Cond(a, b int) int {
 	guarded := map[string]bool{
 		"Add": false, "Div": true, "Rem": true, "FloatDiv": false, "Neg": false, "Field": false,
 		"Ptr": true, "Deref": true, "Index": true, "Iface": true, "Shift": true, "IntDiv": true,
-		"Trim": false, "TrimIndex": true, "a > b": false, "a/b > 0": true,
+		"Trim": false, "TrimIndex": true, "SMin": true, "SMax": true, "Lower": false, "a > b": false, "a/b > 0": true,
 	}
 	for i, l := range strings.Split(src, "\n") {
 		for name, want := range guarded {

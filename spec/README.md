@@ -71,7 +71,12 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - **The checks left out cannot fire** (`Impossible`), and some rest on Go
   itself rather than on the model: a selector's package name is never `""`,
   `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`
-  always has its writer; a type refers to itself only through a name.
+  always has its writer; a type refers to itself only through a name. In
+  `callSite`: none of the functions swapped or left out, nor `min` and `max`,
+  is variadic, so their calls have no `...`; each function left out takes one
+  or two arguments; `min` and `max` are predeclared (Go 1.21), so looking one
+  up finds it or a declaration that hides it; and a qualified function's
+  package is the one its package name imports.
 
 ## What is not modeled
 
@@ -87,6 +92,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - Timeouts beyond fuel running out, the hit limit (which the processes the
   tests start run without: the dry run does not count their hits), retries,
   and `--serial`.
+- Another process replacing the test binaries or the overlay during a run:
+  a run holds a lock on its cache, and a second run on it (one that a test
+  starts on the module itself under a mutant included) stops.
 - Tests that depend on one another (one prepares what another uses): the
   model takes each test's outcome on its own. The engine checks that the
   tests it selected, up to the one that failed, pass without the mutant, and

@@ -130,6 +130,61 @@ func More(s, u string, b []byte, xs []int) (int, int, int, int, string, string, 
 	}
 }
 
+// TestCallSiteEdges: min and max with one argument, or with the other one
+// hidden by a declaration, are not swapped; a list of type arguments is
+// kept; Index with an empty string is swapped (0 and len(s) differ); a
+// method named like a package function is not one; the call left out is
+// weak unless its second argument has side effects or it is TrimFunc (whose
+// function may).
+func TestCallSiteEdges(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+)
+
+type T struct{}
+
+func (T) HasPrefix(s, p string) bool { return false }
+
+func One(a int) int { return min(a) }
+
+func Hidden(a, b int) int {
+	max := 0
+	_ = max
+	return min(a, b)
+}
+
+func Typed(xs []int) int { return slices.Min[[]int, int](xs) }
+
+func Index(s string) int { return strings.Index(s, "") }
+
+func Method(t T, s string) bool { return t.HasPrefix(s, "x") }
+
+func Drops(s string, f func() string) (string, string, string) {
+	return strings.TrimSpace(f()), strings.Trim(s, f()), strings.TrimFunc(s, unicode.IsSpace)
+}
+`, nil)
+	var calls []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "MethodExpression" {
+			calls = append(calls, fmt.Sprintf("%s|%s|%s|%v", m.Func, m.Original, m.Replacement, m.Weak))
+		}
+	}
+	want := []string{
+		"Typed|slices.Min[[]int, int](xs)|slices.Max[[]int, int](xs)|true",
+		`Index|strings.Index(s, "")|strings.LastIndex(s, "")|true`,
+		"Drops|strings.TrimSpace(f())|f()|true",
+		"Drops|strings.Trim(s, f())|s|false",
+		"Drops|strings.TrimFunc(s, unicode.IsSpace)|s|false",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // TestKeptCalls: the call statements that are not removed: those that
 // release or finish something (Close, Unlock, Done, a context's cancel, ...),
 // those that end the program or the goroutine, and the builtins that print or
