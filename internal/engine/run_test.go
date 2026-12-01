@@ -514,6 +514,10 @@ func TestProgressLog(t *testing.T) {
 			t.Errorf("no %q in the log:\n%s", want, log)
 		}
 	}
+	tm := res.Timing
+	if tm.List <= 0 || tm.Instrument <= 0 || tm.Build <= 0 || tm.DryRun <= 0 || tm.Mutants <= 0 {
+		t.Errorf("timing %+v", tm)
+	}
 }
 
 // TestBuildFlags: the test binaries build with the overlay, without vet,
