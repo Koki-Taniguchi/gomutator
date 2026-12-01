@@ -591,6 +591,26 @@ func Ran(code int) int {
 	return code
 }
 
+// The test files take os.Exit and m.Run as values through these (e :=
+// os.Exit, r := m.Run, f := (*testing.M).Run, the call of a defer or go
+// statement): the wrapper runs as the function does. They name no type in
+// the test file, which can declare its own int.
+
+// ExitFunc wraps os.Exit: the code goes through Exiting.
+func ExitFunc(exit func(int)) func(int) {
+	return func(code int) { exit(Exiting(code)) }
+}
+
+// RunFunc wraps the method value m.Run: its code goes through Ran.
+func RunFunc(run func() int) func() int {
+	return func() int { return Ran(run()) }
+}
+
+// RunMethod wraps the method expression (*testing.M).Run.
+func RunMethod[M any](run func(M) int) func(M) int {
+	return func(m M) int { return Ran(run(m)) }
+}
+
 // endExample ends the last example, which nothing else does: m.Run() has
 // returned. Called with mu held.
 func endExample() {

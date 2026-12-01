@@ -188,7 +188,7 @@ func BenchmarkHelper(n int) {}
 		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
-		"func deferred(m *tt.M) { defer func(_gmf func(int)) func(int) { return func(_gmcode int) { _gmf(_gmrt.Exiting(_gmcode)) } }(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
+		"func deferred(m *tt.M) { defer _gmrt.ExitFunc(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
 		"func direct(m *tt.M) { sys.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n\n" +
 		"func TestHelperProcess(t *tt.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner());  if sys.Getenv(\"X\") != \"\" { sys.Exit(_gmrt.Exiting(0)) } }\n\n" +
 		"func helper(w *strings.Builder, n int, t *tt.T) {_gmrt.Enter(t); }\n\n" +
@@ -460,10 +460,10 @@ func Example() {
 `
 	res := instrumentTest(t, src)
 	out := string(res.Out)
-	if n := strings.Count(out, ".Ran("); n != 12 {
+	if n := strings.Count(out, ".Ran(") + strings.Count(out, ".RunFunc(") + strings.Count(out, ".RunMethod("); n != 12 {
 		t.Errorf("%d m.Run wrapped, want 12:\n%s", n, out)
 	}
-	if n := strings.Count(out, ".Exiting("); n != 4 {
+	if n := strings.Count(out, ".Exiting(") + strings.Count(out, ".ExitFunc("); n != 4 {
 		t.Errorf("%d os.Exit wrapped, want 4:\n%s", n, out)
 	}
 	if testing.Short() {
@@ -556,6 +556,36 @@ func TestRanWithAliasElsewhere(t *testing.T) {
 		}
 		if !strings.Contains("\n"+records, "\nR\n") {
 			t.Errorf("%s: the dry run's records do not say m.Run() ran twice:\n%s", name, records)
+		}
+	}
+}
+
+// TestWrapsWithoutTypeNames: the wrappers of os.Exit and m.Run taken as
+// values name no type, which the file can declare for itself (type int =
+// string, int := 0); os.Exit of a dot import (Exit(m.Run())) is wrapped too:
+// the records are final, and m.Run() is noted.
+func TestWrapsWithoutTypeNames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	for name, main := range map[string]string{
+		"type int":     "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\ttype int = string\n\tr := m.Run\n\tf := (*testing.M).Run\n\t_ = f\n\tos.Exit(r())\n}\n",
+		"variable int": "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tint := 0\n\t_ = int\n\tend := os.Exit\n\tend(m.Run())\n}\n",
+		"dot import":   "import (\n\t. \"os\"\n\t\"testing\"\n)\n\ntype S struct{ Exit int }\n\nfunc TestMain(m *testing.M) {\n\t_ = S{Exit: 1}\n\tExit(m.Run())\n}\n",
+	} {
+		src := "package p\n\n" + main + "\nfunc TestA(t *testing.T) {}\n\nfunc Example() {\n\t// Output:\n}\n"
+		files := map[string]string{"p/p_test.go": string(instrumentTest(t, src).Out)}
+		out, notes, _, err := goTest(t, files, false)
+		if err != nil {
+			t.Errorf("%s: %v\n%s\n%s", name, err, out, files["p/p_test.go"])
+			continue
+		}
+		if !strings.Contains(notes, rtsrc.RanMark+" 0\n") || !strings.Contains(notes, rtsrc.EndMark+" ") {
+			t.Errorf("%s: noted\n%s", name, notes)
+		}
+		out, _, records, err := goTest(t, files, true)
+		if err != nil || strings.Contains("\n"+records, "\nP\n") {
+			t.Errorf("%s: %v, provisional records:\n%s\n%s", name, err, out, records)
 		}
 	}
 }

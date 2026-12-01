@@ -6,7 +6,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"path"
 	"regexp"
 	"sort"
@@ -191,49 +190,82 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	// at once, the code is wrapped (os.Exit(Exiting(c)), Ran(m.Run()));
 	// anywhere else the function is, so that the wrapper runs as the call
 	// does: a function value (r := m.Run; r()), the call of a defer or go
-	// statement, which runs later than the statement.
+	// statement, which runs later than the statement. The runtime's
+	// wrappers (ExitFunc, RunFunc, RunMethod) name no type in the file,
+	// which can declare its own int. os.Exit is Exit too under a dot import
+	// of os, where no declaration of the file is named so (another's would
+	// clash with the import).
 	osExit := func(sel *ast.SelectorExpr) bool {
 		x, ok := sel.X.(*ast.Ident)
 		return ok && x.Name == osName && sel.Sel.Name == "Exit" && decls[off(x.Pos())] == nil
 	}
+	dotExit := func(id *ast.Ident) bool {
+		return osName == "." && id.Name == "Exit" && decls[off(id.Pos())] == nil
+	}
 	later := map[*ast.CallExpr]bool{}
-	called := map[*ast.SelectorExpr]bool{}
-	fn, code, mv := pfx+"f", pfx+"code", pfx+"m"
+	called := map[ast.Expr]bool{}
+	notExit := map[*ast.Ident]bool{} // names that are no value: a selector's, a field's, a key's, a method's
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.DeferStmt:
 			later[n.Call] = true
 		case *ast.GoStmt:
 			later[n.Call] = true
+		case *ast.FuncDecl:
+			notExit[n.Name] = true
+		case *ast.Field:
+			for _, id := range n.Names {
+				notExit[id] = true
+			}
+		case *ast.KeyValueExpr:
+			if id, ok := n.Key.(*ast.Ident); ok {
+				notExit[id] = true
+			}
 		case *ast.CallExpr:
-			sel, ok := n.Fun.(*ast.SelectorExpr)
-			switch {
-			case !ok || later[n]:
-			case osExit(sel) && len(n.Args) == 1:
-				called[sel] = true
-				add(off(n.Args[0].Pos()), rt+".Exiting(")
-				add(off(n.Args[0].End()), ")")
-			case mRun(sel, tt) != "":
-				called[sel] = true
-				add(off(n.Pos()), rt+".Ran(")
+			if later[n] {
+				break
+			}
+			switch fun := n.Fun.(type) {
+			case *ast.Ident:
+				if dotExit(fun) && len(n.Args) == 1 {
+					called[fun] = true
+					add(off(n.Args[0].Pos()), rt+".Exiting(")
+					add(off(n.Args[0].End()), ")")
+				}
+			case *ast.SelectorExpr:
+				switch {
+				case osExit(fun) && len(n.Args) == 1:
+					called[fun] = true
+					add(off(n.Args[0].Pos()), rt+".Exiting(")
+					add(off(n.Args[0].End()), ")")
+				case mRun(fun, tt) != "":
+					called[fun] = true
+					add(off(n.Pos()), rt+".Ran(")
+					add(off(n.End()), ")")
+				}
+			}
+		case *ast.Ident:
+			if !called[n] && !notExit[n] && dotExit(n) {
+				add(off(n.Pos()), rt+".ExitFunc(")
 				add(off(n.End()), ")")
 			}
 		case *ast.SelectorExpr:
+			notExit[n.Sel] = true
 			if called[n] {
 				break
 			}
 			if osExit(n) {
-				add(off(n.Pos()), "func("+fn+" func(int)) func(int) { return func("+code+" int) { "+fn+"("+rt+".Exiting("+code+")) } }(")
+				add(off(n.Pos()), rt+".ExitFunc(")
 				add(off(n.End()), ")")
 				break
 			}
-			switch k := mRun(n, tt); k {
+			switch mRun(n, tt) {
 			case "":
 			case "value":
-				add(off(n.Pos()), "func("+fn+" func() int) func() int { return func() int { return "+rt+".Ran("+fn+"()) } }(")
+				add(off(n.Pos()), rt+".RunFunc(")
 				add(off(n.End()), ")")
-			default: // (*testing.M).Run, k the type as the file spells it
-				add(off(n.Pos()), "func("+fn+" func("+k+") int) func("+k+") int { return func("+mv+" "+k+") int { return "+rt+".Ran("+fn+"("+mv+")) } }(")
+			default: // (*testing.M).Run
+				add(off(n.Pos()), rt+".RunMethod(")
 				add(off(n.End()), ")")
 			}
 		}
@@ -313,16 +345,15 @@ func declsOf(f *ast.File, src []byte, off func(token.Pos) int) map[int]any {
 type otherDecl struct{}
 
 // mRun returns what sel is if it is the Run method of a *testing.M: "value"
-// for x.Run with x a *testing.M (isM), the type as the file spells it for
-// (*testing.M).Run, which takes one; "" for anything else, and for what the
-// file does not show to be one (a struct field, an interface, a variable of
-// another file).
+// for x.Run with x a *testing.M (isM), "method" for (*testing.M).Run, which
+// takes one; "" for anything else, and for what the file does not show to
+// be one (a struct field, an interface, a variable of another file).
 func mRun(sel *ast.SelectorExpr, tt testingTypes) string {
 	if sel.Sel.Name != "Run" {
 		return ""
 	}
 	if p, ok := sel.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "M" {
-		return types.ExprString(p.X)
+		return "method"
 	}
 	if isM(sel.X, tt, map[*ast.Ident]bool{}) {
 		return "value"

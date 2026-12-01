@@ -122,13 +122,18 @@ reaches (a teardown that checks a result): `defer Flush()` at the start of
 `TestMain`, for one that returns (the package's, which takes `*M` or `*x.M`
 as go test finds it: `TestMain(t *testing.T)` is a test, and gets `Enter`),
 and the code of every `os.Exit` of the test
-files (the `os` import's, not a local name that hides it) wrapped in the
+files (the `os` import's, not a local name that hides it; `Exit` under a
+dot import of `os`) wrapped in the
 runtime's `Exiting`, which writes them. `m.Run()` is wrapped in `Ran`,
 which writes the records so far marked provisional. Called at once, the
 code is wrapped (`os.Exit(Exiting(c))`, `Ran(m.Run())`); anywhere else the
 function is, so that the wrapper runs when the call does: a function value
 (`r := m.Run; os.Exit(r())`, `e := os.Exit`), the call of a defer or go
-statement, which runs later than the statement (`defer os.Exit(m.Run())`
+statement, which runs later than the statement, through the runtime's
+`ExitFunc`, `RunFunc` and `RunMethod`, which name no type in the file (it
+can declare its own `int`); a test that looks at what such a value is
+(its function's name through `runtime.FuncForPC`) sees the wrapper
+(`defer os.Exit(m.Run())`
 runs `m.Run()` at the defer and `os.Exit` at the return; `defer m.Run()`
 runs it at the return). A `*testing.M` is what the file shows to be one,
 without type information: a parameter of that type (of a function or a
