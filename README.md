@@ -179,7 +179,10 @@ mutants there are): accept the reported ones again after an upgrade.
    active, e.g. `a + b` becomes a function literal that returns `a - b` when
    its mutant is on. The runtime is a package added to the module through the
    overlay; test files get calls that tell it which test is running. Lines are
-   kept, so line numbers in panics and `runtime.Caller` do not move.
+   kept, so line numbers in panics and `runtime.Caller` do not move; the
+   function does, for what a site's literal calls (an operand of `&&`):
+   `runtime.Caller` there sees `F.func1`, and one frame more, where go test
+   shows `F` (see Limitations).
 3. One test binary per package is built with `go test -c -overlay`. A site
    that does not compile is left out and reported as `CompileError`.
 4. The dry run (`-test.parallel=1`) records, per top-level test, the mutants
@@ -338,6 +341,12 @@ what `golang.org/x/tools/go/packages` does internally.
   that takes the name without naming it (a dot import of a package that
   exports `TestMain`, a package named so imported by its path) is not
   looked at, and the build fails.
+- What a function called from inside a mutation site (an operand of `&&`
+  or `||`, which the instrumentation wraps in a function literal) sees of
+  the stack: its caller is the literal (`F.func1`), one frame further from
+  `F`, in every run, the dry run too, so a test that checks it fails without
+  mutants; what only a mutant's path makes of it (a log's source function,
+  a frame counted up) is decided with the literal's frames, not go test's.
 - An `os.Exit` the test files take as a value (`e := os.Exit; e(m.Run())`)
   is left as it is (a test can look at which function it is), so ending
   `TestMain` through it leaves the records provisional, as a helper of
