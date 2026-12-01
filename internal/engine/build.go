@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,26 +43,8 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 		} else {
 			e.logf("building %d test binaries", len(todo))
 		}
-		// Packages whose binaries share a file name go to separate directories.
-		var batches [][]string
-		var names []map[string]bool
-		for _, ip := range todo {
-			placed := false
-			for i := range batches {
-				if !names[i][binaryName(ip)] {
-					batches[i] = append(batches[i], ip)
-					names[i][binaryName(ip)] = true
-					placed = true
-					break
-				}
-			}
-			if !placed {
-				batches = append(batches, []string{ip})
-				names = append(names, map[string]bool{binaryName(ip): true})
-			}
-		}
 		var output bytes.Buffer
-		for i, batch := range batches {
+		for i, batch := range batches(todo) {
 			dir := filepath.Join(e.cache, "bin", "tmp", strconv.Itoa(i))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, err
@@ -91,7 +74,7 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 				if _, err := os.Stat(p); err != nil {
 					continue
 				}
-				dst := filepath.Join(e.cache, "bin", hashStrings(ip)[:16], binaryName(ip))
+				dst := filepath.Join(e.cache, "bin", hashStrings(ip), binaryName(ip))
 				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 					return nil, err
 				}
@@ -119,6 +102,25 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 		todo = failed
 	}
 	return bins, nil
+}
+
+// batches splits pkgs into the fewest go test -c runs, in order, such that
+// no two packages of a run have test binaries of the same file name (they
+// would be written to the same path).
+func batches(pkgs []string) [][]string {
+	var out [][]string
+	var names []map[string]bool
+	for _, ip := range pkgs {
+		i := slices.IndexFunc(names, func(n map[string]bool) bool { return !n[binaryName(ip)] })
+		if i < 0 {
+			i = len(out)
+			out = append(out, nil)
+			names = append(names, map[string]bool{})
+		}
+		out[i] = append(out[i], ip)
+		names[i][binaryName(ip)] = true
+	}
+	return out
 }
 
 // disableFailingSites maps compiler errors in instrumented files to sites,

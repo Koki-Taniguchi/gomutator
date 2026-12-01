@@ -125,51 +125,16 @@ type dryResult struct {
 // coverage of the others.
 func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 	e.affected = affected
-	byPkg := map[string][]string{}
-	all := map[string]bool{}
-	for _, ip := range e.order {
-		d := e.pkgs[ip]
-		n := 0
-		for _, t := range d.tests {
-			if affected[testID(ip, t.Name)] {
-				byPkg[ip] = append(byPkg[ip], t.Name)
-				n++
-			}
-		}
-		if n > 0 && n == len(d.tests) {
-			all[ip] = true
-		}
-	}
-	// Carry over what is still valid.
-	for _, ip := range e.order {
-		d := e.pkgs[ip]
-		for _, t := range d.tests {
-			id := testID(ip, t.Name)
-			if old := e.snap.Tests[id]; old != nil && !affected[id] {
-				c := *old
-				c.Pkg, c.Name, c.File, c.Line, c.Hash = t.Pkg, t.Name, t.File, t.Line, t.Hash
-				e.next.Tests[id] = &c
-			}
-		}
-		if old := e.snap.Binaries[ip]; old != nil && len(byPkg[ip]) == 0 {
-			e.next.Binaries[ip] = old
-		}
-	}
-	for k, ms := range e.snap.Mutants {
-		if ms.Hits > 0 {
-			e.hits[k] = ms.Hits
-		}
-	}
+	byPkg := e.affectedByPkg(affected)
+	e.keepCoverage(affected, byPkg)
 	if len(byPkg) == 0 {
 		return nil
 	}
-	var pkgs []string
+	pkgs := slices.Sorted(maps.Keys(byPkg))
 	ntests := 0
-	for ip, names := range byPkg {
-		pkgs = append(pkgs, ip)
+	for _, names := range byPkg {
 		ntests += len(names)
 	}
-	sort.Strings(pkgs)
 	bins, err := e.build(ctx, pkgs)
 	if err != nil {
 		return err
@@ -187,8 +152,8 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 	var wg sync.WaitGroup
 	for _, ip := range pkgs {
 		names := byPkg[ip]
-		if all[ip] {
-			names = nil
+		if len(names) == len(e.pkgs[ip].tests) {
+			names = nil // all of them: no filter to match
 		}
 		wg.Add(1)
 		worker := <-workers
@@ -210,6 +175,44 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 	wg.Wait()
 	e.result.Timing.DryRun = time.Since(dryStart)
 	return firstErr
+}
+
+// affectedByPkg returns the names of the affected tests by package, in the
+// order of the package's tests.
+func (e *engine) affectedByPkg(affected map[string]bool) map[string][]string {
+	byPkg := map[string][]string{}
+	for _, ip := range e.order {
+		for _, t := range e.pkgs[ip].tests {
+			if affected[testID(ip, t.Name)] {
+				byPkg[ip] = append(byPkg[ip], t.Name)
+			}
+		}
+	}
+	return byPkg
+}
+
+// keepCoverage carries over from the snapshot the coverage of the tests not
+// affected (with the test's current position and hash), that of the binaries
+// none of whose tests run again (byPkg), and the dry run's hit counts.
+func (e *engine) keepCoverage(affected map[string]bool, byPkg map[string][]string) {
+	for _, ip := range e.order {
+		for _, t := range e.pkgs[ip].tests {
+			id := testID(ip, t.Name)
+			if old := e.snap.Tests[id]; old != nil && !affected[id] {
+				c := *old
+				c.Pkg, c.Name, c.File, c.Line, c.Hash = t.Pkg, t.Name, t.File, t.Line, t.Hash
+				e.next.Tests[id] = &c
+			}
+		}
+		if old := e.snap.Binaries[ip]; old != nil && len(byPkg[ip]) == 0 {
+			e.next.Binaries[ip] = old
+		}
+	}
+	for k, ms := range e.snap.Mutants {
+		if ms.Hits > 0 {
+			e.hits[k] = ms.Hits
+		}
+	}
 }
 
 func runFilter(names []string) string {

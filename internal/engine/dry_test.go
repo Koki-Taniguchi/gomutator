@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -206,5 +207,47 @@ func TestStaleTests(t *testing.T) {
 		if got := c.staleTest(x.old, "h"); got != x.want {
 			t.Errorf("test %s: %v", x.name, got)
 		}
+	}
+}
+
+// TestKeepCoverage: what the dry run carries over from the snapshot, by the
+// tests it runs again.
+func TestKeepCoverage(t *testing.T) {
+	snap := newSnapshot()
+	snap.Tests["m/p#TestA"] = &TestState{Pkg: "m/p", Name: "TestA", File: "p/a_test.go", Line: 1, Hash: "old", Reached: []string{"k1"}}
+	snap.Tests["m/p#TestB"] = &TestState{Pkg: "m/p", Name: "TestB", Reached: []string{"k2"}}
+	snap.Tests["m/q#TestQ"] = &TestState{Pkg: "m/q", Name: "TestQ", Reached: []string{"k3"}}
+	snap.Binaries["m/p"] = &BinaryState{Reached: []string{"init-p"}}
+	snap.Binaries["m/q"] = &BinaryState{Reached: []string{"init-q"}}
+	snap.Mutants["k1"] = &MutantState{Hits: 5}
+	snap.Mutants["k2"] = &MutantState{}
+	e := &engine{order: []string{"m/p", "m/q", "m/r"}, snap: snap, next: newSnapshot(), hits: map[string]int64{},
+		pkgs: map[string]*pkgData{
+			"m/p": {tests: []*TestState{{Pkg: "m/p", Name: "TestA", File: "p/a_test.go", Line: 3, Hash: "new"}, {Pkg: "m/p", Name: "TestB"}, {Pkg: "m/p", Name: "TestNew"}}},
+			"m/q": {tests: []*TestState{{Pkg: "m/q", Name: "TestQ"}}},
+			"m/r": {},
+		}}
+	affected := map[string]bool{"m/p#TestB": true, "m/p#TestNew": true}
+	byPkg := e.affectedByPkg(affected)
+	if fmt.Sprint(byPkg) != "map[m/p:[TestB TestNew]]" {
+		t.Errorf("affected by package %v", byPkg)
+	}
+	e.keepCoverage(affected, byPkg)
+	var got []string
+	for _, id := range slices.Sorted(maps.Keys(e.next.Tests)) {
+		x := e.next.Tests[id]
+		got = append(got, fmt.Sprintf("%s %s:%d %s %v", id, x.File, x.Line, x.Hash, x.Reached))
+	}
+	if g := strings.Join(got, "; "); g != "m/p#TestA p/a_test.go:3 new [k1]; m/q#TestQ :0  [k3]" {
+		t.Errorf("tests kept: %s", g)
+	}
+	if len(e.next.Binaries) != 1 || e.next.Binaries["m/q"] != snap.Binaries["m/q"] {
+		t.Errorf("binaries kept: %v", e.next.Binaries)
+	}
+	if fmt.Sprint(e.hits) != "map[k1:5]" {
+		t.Errorf("hits %v", e.hits)
+	}
+	if snap.Tests["m/p#TestA"].Hash != "old" {
+		t.Error("the snapshot's test changed")
 	}
 }
