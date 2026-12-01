@@ -212,3 +212,32 @@ func TestStaticTests(t *testing.T) {
 		}
 	}
 }
+
+// TestTestsReadFrames: a test file that reads the stack (by an import's
+// name, the dot import's too), or does not parse, makes the package's
+// function values possible readers.
+func TestTestsReadFrames(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"plain_test.go":   "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n",
+		"caller_test.go":  "package p\n\nimport rt \"runtime\"\n\nvar where = func() int { _, _, n, _ := rt.Caller(1); return n }\n",
+		"dot_test.go":     "package p\n\nimport . \"runtime/debug\"\n\nfunc init() { _ = Stack }\n",
+		"broken_test.go":  "package p\n\nfunc {\n",
+		"shadows_test.go": "package p\n\nfunc Caller() {}\n\nfunc f() { Caller() }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for names, want := range map[string]bool{
+		"plain_test.go":                 false,
+		"plain_test.go shadows_test.go": false,
+		"plain_test.go caller_test.go":  true,
+		"dot_test.go":                   true,
+		"broken_test.go plain_test.go":  true,
+	} {
+		if got := testsReadFrames(dir, strings.Fields(names)); got != want {
+			t.Errorf("%s: %v, want %v", names, got, want)
+		}
+	}
+}

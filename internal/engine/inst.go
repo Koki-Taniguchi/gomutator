@@ -52,6 +52,8 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
+		d.framesInTests = testsReadFrames(d.list.Dir, slices.Concat(d.list.TestGoFiles, d.list.XTestGoFiles))
+		parts = append(parts, "frames in tests", strconv.FormatBool(d.framesInTests))
 		parts = append(parts, "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
@@ -90,6 +92,21 @@ func (e *engine) instrument(ctx context.Context) error {
 	}
 	e.indexScopes()
 	return e.writeOverlay()
+}
+
+// testsReadFrames reports whether one of a package's test files (in dir)
+// reads the stack (instrument.ReadsFrames): it can have the package's
+// function values call a reader. One that does not parse might: it does not
+// build either.
+func testsReadFrames(dir string, names []string) bool {
+	fset := token.NewFileSet()
+	for _, n := range names {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, n), nil, parser.SkipObjectResolution)
+		if err != nil || instrument.ReadsFrames(f) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *engine) targetCount() int {
@@ -252,7 +269,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 			d.target, d.files = false, nil
 			continue
 		}
-		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
+		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs, TestsReadFrames: d.framesInTests}); err != nil {
 			return err
 		}
 	}

@@ -660,6 +660,22 @@ func TestExampleRecoversExit(t *testing.T) {
 	}
 }
 
+// TestFramesReadInTests: a test file that puts a reader of the stack into
+// the package's function value keeps the copies away from the functions
+// that call one: the reader sees their own names, as without gomutator.
+func TestFramesReadInTests(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nvar Via func() string\n\nfunc Name() string { return Via() }\n\nfunc Double(x int) int { return x * 2 }\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n)\n\n" +
+			"func init() {\n\tVia = func() string {\n\t\tpc, _, _, _ := runtime.Caller(1)\n\t\treturn runtime.FuncForPC(pc).Name()\n\t}\n}\n\n" +
+			"func TestDouble(t *testing.T) {\n\tif Double(2) != 4 && Name() == \"example.com/m/calc.Name\" {\n\t\tt.Fatal(Double(2))\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "Double", "ArithmeticOperator", "x / 2"); m.Status != Killed {
+		t.Errorf("x * 2 -> x / 2: %s, want Killed", m.Status)
+	}
+}
+
 // TestFileHash: a file's hash of this run or the last is taken while its
 // size, modification time and change time are the same; past an edit with
 // the modification time set back, the file is hashed again.
