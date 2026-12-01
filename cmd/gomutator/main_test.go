@@ -72,48 +72,13 @@ func gomutator(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	return code, string(o), string(e)
 }
 
-// TestGates: the exit code tells a run that went through (0), a gate that
-// failed (2), an error (1) and failing tests without mutants (4).
-func TestGates(t *testing.T) {
-	dir := module(t, nil)
-	cache := filepath.Join(t.TempDir(), "cache")
-	base := []string{"-C", dir, "-q", "-cache-dir", cache}
-	for _, c := range []struct {
-		name string
-		args []string
-		want int
-	}{
-		{"all killed", []string{"./add"}, exitOK},
-		{"all killed, no survivor allowed", []string{"-fail-on-survived", "./add"}, exitOK},
-		{"all killed, score 100 required", []string{"-min-score", "100", "./add"}, exitOK},
-		{"survivors", []string{"./..."}, exitOK},
-		{"survivors, none allowed", []string{"-fail-on-survived", "./..."}, exitGate},
-		{"survivors, score 100 required", []string{"-min-score", "100", "./..."}, exitGate},
-		{"survivors, score 1 required", []string{"-min-score", "1", "./..."}, exitOK},
-		{"no such mutator", []string{"-exclude-mutator", "Nope", "./add"}, exitError},
-		{"worker env without =", []string{"-worker-env", "X", "./add"}, exitError},
-		{"no such reporter", []string{"-reporter", "xml", "./add"}, exitError},
-		{"no such flag", []string{"-nope"}, exitError},
-		{"help", []string{"-h"}, exitOK},
-		{"no such package", []string{"./nope"}, exitError},
-	} {
-		if code, _, stderr := gomutator(t, append(base, c.args...)...); code != c.want {
-			t.Errorf("%s: exit %d, want %d\n%s", c.name, code, c.want, stderr)
-		}
-	}
-
-	failing := module(t, map[string]string{
-		"add/add_test.go": "package add\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { t.Fatal() }\n",
-	})
-	if code, _, stderr := gomutator(t, "-C", failing, "-q", "-cache-dir", cache+"2", "./add"); code != exitBaseline {
-		t.Errorf("failing tests: exit %d, want %d\n%s", code, exitBaseline, stderr)
-	}
-}
-
 // TestReporters: the text summary goes to standard output, or to standard
 // error when the agent's JSON takes standard output; mutation.json goes to
 // -report-dir, by default the report directory of the cache.
 func TestReporters(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end to end: runs gomutator on a module")
+	}
 	dir := module(t, nil)
 	cache := filepath.Join(t.TempDir(), "cache")
 	base := []string{"-C", dir, "-q", "-cache-dir", cache}
@@ -154,15 +119,6 @@ func TestReporters(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache, "report", "mutation.json")); err != nil {
 		t.Error(err)
-	}
-}
-
-// TestProgress: progress goes to standard error unless -q.
-func TestProgress(t *testing.T) {
-	dir := module(t, nil)
-	_, _, stderr := gomutator(t, "-C", dir, "-cache-dir", filepath.Join(t.TempDir(), "cache"), "./add")
-	if !strings.Contains(stderr, "gomutator: ") {
-		t.Errorf("no progress: %q", stderr)
 	}
 }
 

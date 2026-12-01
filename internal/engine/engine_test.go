@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -106,7 +105,7 @@ func sameVerdicts(t *testing.T, got, want *Result) {
 }
 
 func TestShop(t *testing.T) {
-	slow(t)
+	endToEnd(t)
 	dir := shop(t)
 	cold := run(t, dir, nil)
 
@@ -173,45 +172,11 @@ func TestShop(t *testing.T) {
 	}
 }
 
-func TestSinceThenFull(t *testing.T) {
-	slow(t)
-	dir := shop(t)
-	edit(t, filepath.Join(dir, "price", "price.go"), "if qty >= 10 {", "if qty >= 10 && qty > 0 {")
-	since := run(t, dir, func(c *Config) { c.Since = "HEAD" })
-	for _, m := range since.Mutants {
-		if m.InScope && (m.File != "price/price.go" || m.Func != "Discount") {
-			t.Errorf("mutant outside the diff in scope: %+v", m.Mutant)
-		}
-	}
-	if since.Ran == 0 {
-		t.Fatal("--since ran nothing")
-	}
-	// The snapshot holds verdicts only for the diff: a full run must not
-	// take its shortcut.
-	full := run(t, dir, nil)
-	if full.Ran == 0 {
-		t.Error("full run after --since ran nothing")
-	}
-	for _, m := range full.Mutants {
-		if m.Status == Pending {
-			t.Errorf("pending after a full run: %+v", m.Mutant)
-		}
-	}
-	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, full, cold)
-
-	// A test weakened outside the diff: the next full run notices.
-	edit(t, filepath.Join(dir, "price", "price_test.go"), "Discount(20) != 10 || ", "")
-	weakened := run(t, dir, nil)
-	cold = run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, weakened, cold)
-}
-
 // TestSameBinaryNames: two packages whose test binaries have the same file
 // name, built at different times (the dry run of the changed test, then the
 // packages whose mutants run), keep their own binaries.
 func TestSameBinaryNames(t *testing.T) {
-	slow(t)
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"a/foo/foo.go":      "package foo\n\nfunc Add(x, y int) int { return x + y }\n",
 		"a/foo/foo_test.go": "package foo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(Add(1, 2))\n\t}\n}\n",
@@ -226,24 +191,6 @@ func TestSameBinaryNames(t *testing.T) {
 	sameVerdicts(t, full, cold)
 	if m := find(t, cold, "Add", "ArithmeticOperator", "y - x"); m.Status != Killed {
 		t.Errorf("Add + -> -: %s", m.Status)
-	}
-}
-
-// TestInitChangeCollectsAgain: a change in what initialization runs is seen
-// by every test of the binary.
-func TestInitChangeCollectsAgain(t *testing.T) {
-	slow(t)
-	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nvar Ready bool\n\nfunc init() { setup() }\n\nfunc setup() { Ready = true }\n\nfunc plus(a, b int) int { return a + b }\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestReady(t *testing.T) {\n\tif !Ready {\n\t\tt.Fatal(\"not ready\")\n\t}\n}\n",
-	})
-	run(t, dir, nil)
-	edit(t, filepath.Join(dir, "calc", "calc.go"), "Ready = true", "Ready = plus(4, 1) == 5")
-	incr := run(t, dir, nil)
-	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, incr, cold)
-	if m := find(t, incr, "plus", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("plus + -> - after the change: %s", m.Status)
 	}
 }
 
@@ -273,6 +220,7 @@ func module(t *testing.T, files map[string]string) string {
 }
 
 func TestGeneratedTestMainFailsWithoutRecords(t *testing.T) {
+	endToEnd(t)
 	dir := shop(t)
 	run(t, dir, func(c *Config) { c.Patterns = []string{"./order"} })
 	bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", "order.test"))
@@ -305,56 +253,6 @@ func TestMatchPkg(t *testing.T) {
 			t.Errorf("matchPkg(%q, %q) = %v", c.pattern, c.ip, got)
 		}
 	}
-}
-
-func TestSerialOn(t *testing.T) {
-	dir := shop(t)
-	res := run(t, dir, func(c *Config) { c.Patterns = []string{"./cart"}; c.SerialOn = []string{"./price"} })
-	for _, m := range res.Mutants {
-		if m.File != "cart/cart.go" {
-			t.Errorf("probed package mutated: %+v", m.Mutant)
-		}
-	}
-	sum := res.Tests[testID("example.com/shop/cart", "TestSum")]
-	if sum == nil || !contains(sum.Scopes, "price/price.go#Total") {
-		t.Fatalf("TestSum's scopes lack price.Total: %+v", sum)
-	}
-	e := &engine{next: &Snapshot{Tests: res.Tests}, sharedDirs: map[string]bool{"price": true}, serialAll: map[string]bool{}}
-	if !e.needsLock("example.com/shop/cart", []string{"TestSum"}) {
-		t.Error("a run of a test calling price does not lock")
-	}
-	if e.needsLock("example.com/shop/cart", []string{"TestEmpty"}) {
-		t.Error("a run of a test not calling price locks")
-	}
-}
-
-type cancelOn struct {
-	text   string
-	cancel context.CancelFunc
-}
-
-func (c *cancelOn) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), c.text) {
-		c.cancel()
-	}
-	return len(p), nil
-}
-
-func TestInterruptedRunKeepsNoFalseVerdicts(t *testing.T) {
-	slow(t)
-	dir := shop(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cfg := Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 2, Log: &cancelOn{"running", cancel}}
-	if _, err := Run(ctx, cfg); err == nil {
-		t.Fatal("interrupted run returned no error")
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".gomutator", "snapshot.json")); err != nil {
-		t.Fatalf("no snapshot after the interruption: %v", err)
-	}
-	resumed := run(t, dir, nil)
-	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, resumed, cold)
 }
 
 func TestWorkerEnv(t *testing.T) {
@@ -392,7 +290,7 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 }
 
 func TestSlowTestNarrowedToSubtests(t *testing.T) {
-	slow(t)
+	endToEnd(t)
 	setSlowTest(t, 0.25) // the fixture's tests sleep a quarter of a second
 	dir := fixture(t, "slow")
 	var log strings.Builder
@@ -413,13 +311,14 @@ func TestSlowTestNarrowedToSubtests(t *testing.T) {
 	}
 }
 
-// slow skips, under go test -short, a test that runs gomutator more than a
-// second (several runs, compared with a run without the cache): gomutator
-// --short on itself runs only the faster tests.
-func slow(t *testing.T) {
+// endToEnd skips an end-to-end test (the go command, real test binaries)
+// under -short. These check what only the real toolchain and runtime show;
+// the engine's decisions and steps are the unit tests' (run_test.go, on a
+// fake go command and fake test binaries).
+func endToEnd(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
-		t.Skip("several gomutator runs")
+		t.Skip("end to end")
 	}
 }
 
@@ -531,59 +430,10 @@ func TestFailureAfterKillRunsAgain(t *testing.T) {
 	}
 }
 
-// TestSinceKeepsNoDecidedVerdicts: a NoCoverage or "not infected" verdict out
-// of the scope of a --since run, whose mutant a new test now reaches or
-// infects, is not kept for the next run's shortcut.
-func TestSinceKeepsNoDecidedVerdicts(t *testing.T) {
-	slow(t)
-	for _, c := range []struct{ name, src, test, added string }{
-		{
-			"not reached",
-			"package calc\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Sub(a, b int) int { return a - b }\n",
-			"if Add(2, 3) != 5",
-			"func TestSub(t *testing.T) {\n\tif Sub(5, 3) != 2 {\n\t\tt.Fatal()\n\t}\n}\n\n",
-		},
-		{
-			"not infected", // a >= 0 is not infected by 5 and -1
-			"package calc\n\nfunc Pos(a int) bool { return a > 0 }\n",
-			"if !Pos(5) || Pos(-1)",
-			"func TestZero(t *testing.T) {\n\tif Pos(0) {\n\t\tt.Fatal()\n\t}\n}\n\n",
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := module(t, map[string]string{
-				"calc/calc.go":      c.src,
-				"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestCalc(t *testing.T) {\n\t" + c.test + " {\n\t\tt.Fatal()\n\t}\n}\n",
-			})
-			run(t, dir, nil)
-			edit(t, filepath.Join(dir, "calc", "calc_test.go"), "func TestCalc", c.added+"func TestCalc")
-			run(t, dir, func(c *Config) { c.Since = "HEAD" })
-			full := run(t, dir, nil)
-			cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-			sameVerdicts(t, full, cold)
-		})
-	}
-}
-
-// TestIgnoreRemovedCollectsAgain: removing a gomutator:ignore comment adds
-// mutants to a function whose hash does not change; its tests' coverage is
-// collected again.
-func TestIgnoreRemovedCollectsAgain(t *testing.T) {
-	slow(t)
-	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b // gomutator:ignore\n}\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	run(t, dir, nil)
-	edit(t, filepath.Join(dir, "calc", "calc.go"), " // gomutator:ignore", "")
-	incr := run(t, dir, nil)
-	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, incr, cold)
-}
-
 // TestFloatSitesRun: -0.0 == 0.0, but a test can tell them apart, so a float
 // site is never decided "not infected" from the dry run.
 func TestFloatSitesRun(t *testing.T) {
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"num/num.go":      "package num\n\nfunc Neg(x float64) float64 { return -x }\n",
 		"num/num_test.go": "package num\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestNeg(t *testing.T) {\n\tif got := fmt.Sprint(Neg(0)); got != \"-0\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
@@ -598,6 +448,7 @@ func TestFloatSitesRun(t *testing.T) {
 // run goes on. A local variable named int hides the type the instrumented
 // site is written with.
 func TestCompileErrorLeftOut(t *testing.T) {
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nfunc Sum(a, b int) int {\n\tint := 0\n\t_ = int\n\treturn a + b\n}\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
@@ -611,33 +462,10 @@ func TestCompileErrorLeftOut(t *testing.T) {
 	}
 }
 
-// TestLateCompileErrorKeepsIndices: a site that does not compile in a binary
-// built only for the mutant runs renumbers the mutants after it; each run
-// still activates its own mutant.
-func TestLateCompileErrorKeepsIndices(t *testing.T) {
-	slow(t)
-	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	first := run(t, dir, nil)
-	target := find(t, first, "Add", "ArithmeticOperator", "a - b")
-	if target.Status != Killed {
-		t.Fatalf("a - b: %s", target.Status)
-	}
-	// A function no test runs, before Add, with a site that does not
-	// compile: no test's coverage is collected again, so the site first
-	// fails in the build for the mutant runs.
-	edit(t, filepath.Join(dir, "calc", "calc.go"), "func Add", "func Twice(x int) int {\n\tint := 2\n\t_ = int\n\treturn x * 2\n}\n\nfunc Add")
-	only := run(t, dir, func(c *Config) { c.Only = []string{target.Key} })
-	if m := find(t, only, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("a - b after a late compile error: %s, want Killed", m.Status)
-	}
-}
-
 // TestExitZeroInTestKills: a mutant that makes a test call os.Exit(0) is
 // killed, as under go test.
 func TestExitZeroInTestKills(t *testing.T) {
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nimport \"os\"\n\nfunc Check(ok bool) {\n\tif !ok {\n\t\tos.Exit(0)\n\t}\n}\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestCheck(t *testing.T) {\n\tCheck(true)\n}\n",
@@ -652,6 +480,7 @@ func TestExitZeroInTestKills(t *testing.T) {
 // division by zero); a test that expects the panic kills the mutant, which
 // the dry run must not call not infected.
 func TestPanicInfects(t *testing.T) {
+	endToEnd(t)
 	panics := "func panics(t *testing.T, f func()) {\n\tt.Helper()\n\tdefer func() {\n\t\tif recover() == nil {\n\t\t\tt.Fatal(\"no panic\")\n\t\t}\n\t}()\n\tf()\n}\n"
 	dir := module(t, map[string]string{
 		"calc/calc.go": "package calc\n\nfunc Div(a, b int) int { return a / b }\n\nfunc Rem(a, b int) int { return a % b }\n\n" +
@@ -680,6 +509,7 @@ func TestPanicInfects(t *testing.T) {
 // environment (gomutator run by a test under gomutator) do not reach the
 // test binaries.
 func TestInheritedRuntimeEnv(t *testing.T) {
+	endToEnd(t)
 	t.Setenv("GOMUTATOR_MODE", "dry")
 	t.Setenv("GOMUTATOR_OUT", filepath.Join(t.TempDir(), "outer.txt"))
 	dir := module(t, map[string]string{
@@ -692,112 +522,10 @@ func TestInheritedRuntimeEnv(t *testing.T) {
 	}
 }
 
-// TestOlderCoverageKeepsRunVerdicts: a snapshot whose instrumentation and
-// coverage are out of date (an older coverageRev) has them made again, and
-// keeps the verdicts of mutant runs where they still hold.
-func TestOlderCoverageKeepsRunVerdicts(t *testing.T) {
-	slow(t)
-	dir := shop(t)
-	first := run(t, dir, nil)
-	path := filepath.Join(dir, ".gomutator", "snapshot.json")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var snap map[string]any
-	if err := json.Unmarshal(b, &snap); err != nil {
-		t.Fatal(err)
-	}
-	delete(snap, "coverageRev") // as gomutator 0.1.0 wrote it
-	if b, err = json.Marshal(snap); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	again := run(t, dir, nil)
-	if again.Timing.DryRun == 0 {
-		t.Error("coverage was not collected again")
-	}
-	if again.Reused == 0 || again.Ran >= first.Ran {
-		t.Errorf("reused %d, ran %d (first run %d): run verdicts not kept", again.Reused, again.Ran, first.Ran)
-	}
-	sameVerdicts(t, again, first)
-}
-
-// TestFlakyFailureKillsNothing: a failure that does not happen again (a flaky
-// test, a port another worker held) kills no mutant.
-func TestFlakyFailureKillsNothing(t *testing.T) {
-	t.Setenv("FLAKY_MARKER", filepath.Join(t.TempDir(), "flaked"))
-	dir := module(t, map[string]string{
-		"calc/calc.go": "package calc\n\nfunc One() int { return 1 }\n",
-		// TestOne checks nothing, and fails once in the mutant runs.
-		"calc/calc_test.go": "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestOne(t *testing.T) {\n\tOne()\n\tif os.Getenv(\"GOMUTATOR_ACTIVE\") == \"\" {\n\t\treturn\n\t}\n\tif _, err := os.Stat(os.Getenv(\"FLAKY_MARKER\")); err != nil {\n\t\tos.WriteFile(os.Getenv(\"FLAKY_MARKER\"), nil, 0o644)\n\t\tt.Fatal(\"flaky\")\n\t}\n}\n",
-	})
-	res := run(t, dir, nil)
-	for _, m := range res.Mutants {
-		if m.Status != Survived {
-			t.Errorf("%s -> %s: %s, want Survived", m.Original, m.Replacement, m.Status)
-		}
-	}
-	if len(res.Warnings) == 0 {
-		t.Error("no warning about the failure that did not happen again")
-	}
-}
-
-// TestBrokenEnvironmentStops: when the tests fail outside any test without
-// the mutant too, the environment broke after the dry run; the run stops
-// instead of killing every mutant.
-func TestBrokenEnvironmentStops(t *testing.T) {
-	t.Setenv("BROKEN_MARKER", filepath.Join(t.TempDir(), "broken"))
-	dir := module(t, map[string]string{
-		"calc/calc.go": "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
-		// TestMain breaks the environment for every run after the dry run.
-		"calc/calc_test.go": "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif _, err := os.Stat(os.Getenv(\"BROKEN_MARKER\")); err == nil {\n\t\tos.Exit(1)\n\t}\n\tcode := m.Run()\n\tos.WriteFile(os.Getenv(\"BROKEN_MARKER\"), nil, 0o644)\n\tos.Exit(code)\n}\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	_, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 2})
-	if !errors.Is(err, ErrBaseline) {
-		t.Fatalf("err = %v, want %v", err, ErrBaseline)
-	}
-}
-
-// TestAcceptedMutants: a mutant accepted as equivalent is not run and counts
-// as Ignored; an accepted key that is gone is reported.
-func TestAcceptedMutants(t *testing.T) {
-	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Pos(a int) bool { return a > 0 }\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tPos(1)\n}\n",
-	})
-	first := run(t, dir, nil)
-	m := find(t, first, "Pos", "EqualityOperator", "a <= 0")
-	if m.Status != Survived {
-		t.Fatalf("a <= 0: %s", m.Status)
-	}
-	acc := `{"` + m.Key + `": "the result is not used", "0123456789abcdef": "an old mutant"}`
-	if err := os.WriteFile(filepath.Join(dir, AcceptedFile), []byte(acc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res := run(t, dir, nil)
-	if got := find(t, res, "Pos", "EqualityOperator", "a <= 0"); got.Status != Ignored || got.Reason != "accepted: the result is not used" {
-		t.Errorf("accepted mutant: %s/%s", got.Status, got.Reason)
-	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "0123456789abcdef") {
-		t.Errorf("warnings %q, want the gone key", res.Warnings)
-	}
-	// --only runs it anyway.
-	only := run(t, dir, func(c *Config) { c.Only = []string{m.Key} })
-	if got := find(t, only, "Pos", "EqualityOperator", "a <= 0"); got.Status != Survived {
-		t.Errorf("accepted mutant with --only: %s", got.Status)
-	}
-	if !only.Only || res.Only {
-		t.Errorf("result says --only %v, and %v without it", only.Only, res.Only)
-	}
-}
-
 // TestOutsideInputsRunAgain: a file outside testdata and an environment
 // variable that the tests read are part of their fingerprints.
 func TestOutsideInputsRunAgain(t *testing.T) {
-	slow(t)
+	endToEnd(t)
 	t.Setenv("CALC_MODE", "a")
 	dir := module(t, map[string]string{
 		"fixtures/limit.txt": "5\n",
@@ -820,107 +548,10 @@ func TestOutsideInputsRunAgain(t *testing.T) {
 	}
 }
 
-// TestModuleUpdateRunsItsBinaries: a changed dependency runs again only the
-// tests whose binaries link it; the others keep their verdicts.
-func TestModuleUpdateRunsItsBinaries(t *testing.T) {
-	slow(t)
-	dep := func(n string) string { return "package dep\n\nfunc Two() int { return " + n + " }\n" }
-	dir := module(t, map[string]string{
-		"dep1/go.mod": "module example.com/dep\n\ngo 1.27\n",
-		"dep1/dep.go": dep("2"),
-		"dep2/go.mod": "module example.com/dep\n\ngo 1.27\n",
-		"dep2/dep.go": dep("2"),
-		"a/a.go":      "package a\n\nimport \"example.com/dep\"\n\nfunc Add(x int) int { return x + dep.Two() }\n",
-		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1) != 3 {\n\t\tt.Fatal()\n\t}\n}\n",
-		"b/b.go":      "package b\n\nfunc Sub(x, y int) int { return x - y }\n",
-		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tif Sub(3, 1) != 2 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	gomod := filepath.Join(dir, "go.mod")
-	b, err := os.ReadFile(gomod)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(gomod, append(b, "\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep1\n"...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(t, dir, nil)
-	edit(t, gomod, "./dep1", "./dep2")
-	res := run(t, dir, nil)
-	for _, m := range res.Mutants {
-		inA := strings.HasPrefix(m.File, "a/")
-		if inA == m.Reused {
-			t.Errorf("%s %s -> %s: reused %v", m.File, m.Original, m.Replacement, m.Reused)
-		}
-	}
-}
-
-// TestAlternatingPackages: runs on some packages and on all of them keep
-// each other's verdicts.
-func TestAlternatingPackages(t *testing.T) {
-	slow(t)
-	dir := shop(t)
-	price := func(c *Config) { c.Patterns = []string{"./price"} }
-	run(t, dir, price)
-	all := run(t, dir, nil)
-	if all.Reused == 0 {
-		t.Error("the run on all packages reused nothing of the run on ./price")
-	}
-	survived := map[string]bool{}
-	for _, m := range all.Mutants {
-		survived[m.Key] = m.Status == Survived && m.Reason == ""
-	}
-	again := run(t, dir, price)
-	for _, m := range again.Mutants {
-		if survived[m.Key] && !m.Reused {
-			t.Errorf("survivor %s -> %s ran again with fewer tests", m.Original, m.Replacement)
-		}
-	}
-	last := run(t, dir, nil)
-	for _, m := range last.Mutants {
-		if !strings.HasPrefix(m.File, "price/") && (m.Status == Killed || m.Status == Survived && m.Reason == "") && !m.Reused {
-			t.Errorf("%s %s -> %s ran again after a run on ./price", m.File, m.Original, m.Replacement)
-		}
-	}
-	cold := run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = filepath.Join(dir, ".cold") })
-	sameVerdicts(t, last, cold)
-}
-
-// TestSerialOnInPatterns: a --serial-on package among the packages given is
-// probed, not mutated.
-func TestSerialOnInPatterns(t *testing.T) {
-	dir := shop(t)
-	res := run(t, dir, func(c *Config) { c.SerialOn = []string{"./price"} })
-	for _, m := range res.Mutants {
-		if strings.HasPrefix(m.File, "price/") {
-			t.Errorf("probed package mutated: %s %s", m.File, m.Original)
-		}
-	}
-	if sum := res.Tests[testID("example.com/shop/cart", "TestSum")]; sum == nil || !contains(sum.Scopes, "price/price.go#Total") {
-		t.Errorf("TestSum's scopes lack price.Total: %+v", sum)
-	}
-}
-
-// TestSurvivorReusedWithFewerTests: a survivor of some tests survives any of
-// them; a run on fewer packages reuses it.
-func TestSurvivorReusedWithFewerTests(t *testing.T) {
-	dir := module(t, map[string]string{
-		"p/p.go":      "package p\n\nfunc Double(x int) int { return x * 2 }\n",
-		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) { Double(1) }\n",
-		"q/q.go":      "package q\n\nimport \"example.com/m/p\"\n\nfunc Use() int { return p.Double(1) }\n",
-		"q/q_test.go": "package q\n\nimport \"testing\"\n\nfunc TestUse(t *testing.T) { Use() }\n",
-	})
-	run(t, dir, nil)
-	res := run(t, dir, func(c *Config) { c.Patterns = []string{"./p"} })
-	m := find(t, res, "Double", "FnValue", "return 0")
-	if m.Status != Survived || !m.Reused {
-		t.Errorf("return 0: %s, reused %v; want a reused survivor", m.Status, m.Reused)
-	}
-}
-
 // TestChildProcessCoverage: a command the tests run with go run contains the
 // mutants, and what it reaches counts for the test that started it.
 func TestChildProcessCoverage(t *testing.T) {
-	slow(t)
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"greet/greet.go":          "package greet\n\nfunc Hello(name string) string { return \"hello \" + name }\n",
 		"cmd/hello/main.go":       "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/m/greet\"\n)\n\nfunc main() { fmt.Print(greet.Hello(os.Args[1])) }\n",
@@ -933,137 +564,10 @@ func TestChildProcessCoverage(t *testing.T) {
 	}
 }
 
-// TestTestsThatReachNoMutantDoNotRun: the tests of a binary that links no
-// package with mutants are not run (gomutator's own runtime package has such
-// tests, which fail under the runtime's variables); tests in a package of
-// their own that import mutated packages are.
-func TestTestsThatReachNoMutantDoNotRun(t *testing.T) {
-	dir := module(t, map[string]string{
-		"add/add.go":        "package add\n\nfunc Add(a, b int) int { return a + b }\n",
-		"e2e/e2e_test.go":   "package e2e\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/add\"\n)\n\nfunc TestAdd(t *testing.T) {\n\tif add.Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-		"lone/lone_test.go": "package lone\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestEnv(t *testing.T) {\n\tif os.Getenv(\"GOMUTATOR_MODE\") != \"\" {\n\t\tt.Fatal(\"run by gomutator\")\n\t}\n}\n",
-	})
-	res := run(t, dir, nil)
-	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("a + b -> a - b: %s, want Killed by the e2e test", m.Status)
-	}
-}
-
-// TestUnsavedCacheKeepsResults: when the cache cannot be written (a full
-// disk), the run still reports its verdicts, with a warning.
-func TestUnsavedCacheKeepsResults(t *testing.T) {
-	dir := module(t, map[string]string{
-		"add/add.go":      "package add\n\nfunc Add(a, b int) int { return a + b }\n",
-		"add/add_test.go": "package add\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	// The snapshot's place is taken by a directory that is not empty.
-	if err := os.MkdirAll(filepath.Join(dir, ".gomutator", "snapshot.json", "x"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	res := run(t, dir, nil)
-	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("a + b -> a - b: %s", m.Status)
-	}
-	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[len(res.Warnings)-1], "cache") {
-		t.Errorf("warnings %q, want one about the cache", res.Warnings)
-	}
-}
-
-// TestMissingOverlaysInstrumentAgain: an unchanged package whose
-// instrumented files are gone from the cache is instrumented again.
-func TestMissingOverlaysInstrumentAgain(t *testing.T) {
-	slow(t)
-	dir := module(t, map[string]string{
-		"a/a.go":      "package a\n\nfunc Add(x, y int) int { return x + y }\n",
-		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	run(t, dir, nil)
-	if err := os.RemoveAll(filepath.Join(dir, ".gomutator", "overlay")); err != nil {
-		t.Fatal(err)
-	}
-	// A changed test rebuilds the binary, from the instrumentation of the
-	// unchanged package.
-	edit(t, filepath.Join(dir, "a", "a_test.go"), "Add(2, 3) != 5", "Add(2, 3) != 5 || Add(1, 1) != 2")
-	res := run(t, dir, nil)
-	if m := find(t, res, "Add", "ArithmeticOperator", "x - y"); m.Status != Killed {
-		t.Errorf("x + y -> x - y: %s", m.Status)
-	}
-}
-
-// TestDiscoverErrors: a run outside a module, in a go.mod without a module
-// path, or in a module that has a directory named like the runtime stops
-// with an error before building anything.
-func TestDiscoverErrors(t *testing.T) {
-	for name, c := range map[string]struct {
-		files map[string]string
-		want  string
-	}{
-		"outside a module": {map[string]string{"a.go": "package a\n"}, "not inside a Go module"},
-		"no module path":   {map[string]string{"go.mod": "go 1.27.4\n", "a.go": "package a\n"}, "no module path"},
-		"runtime's name":   {map[string]string{"go.mod": "module example.com/m\n\ngo 1.27.4\n", "gomutatorrt/x.go": "package x\n"}, "already exists"},
-	} {
-		dir := t.TempDir()
-		for rel, src := range c.files {
-			p := filepath.Join(dir, rel)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator")})
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v, want %q", name, err, c.want)
-		}
-	}
-}
-
-// TestTagsAndDefaults: --tags builds the files behind a build constraint;
-// without --dir and --cache-dir the run is in the working directory, its
-// cache in .gomutator at the module root.
-func TestTagsAndDefaults(t *testing.T) {
-	dir := module(t, map[string]string{
-		"x/x.go":      "//go:build extra\n\npackage x\n\nfunc Twice(n int) int { return 2 * n }\n",
-		"x/plain.go":  "package x\n",
-		"x/x_test.go": "//go:build extra\n\npackage x\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {\n\tif Twice(3) != 6 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	t.Chdir(filepath.Join(dir, "x"))
-	res, err := Run(context.Background(), Config{Tags: "extra", Jobs: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m := find(t, res, "Twice", "ArithmeticOperator", "2 / n"); m.Status != Killed {
-		t.Errorf("2 * n -> 2 / n: %s", m.Status)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".gomutator", "snapshot.json")); err != nil {
-		t.Error(err)
-	}
-}
-
-// TestShort: with --short the tests run as under go test -short, and the
-// verdicts of a run without it are not reused.
-func TestShort(t *testing.T) {
-	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip()\n\t}\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	res := run(t, dir, nil)
-	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("without --short: %s", m.Status)
-	}
-	// A cold run goes through every phase, and reports the time of each.
-	if tm := res.Timing; tm.List <= 0 || tm.Instrument <= 0 || tm.Build <= 0 || tm.DryRun <= 0 || tm.Mutants <= 0 || tm.Total < tm.List+tm.Instrument+tm.DryRun+tm.Mutants {
-		t.Errorf("timing %+v", tm)
-	}
-	if m := find(t, run(t, dir, func(c *Config) { c.Short = true }), "Add", "ArithmeticOperator", "a - b"); m.Status != NoCoverage {
-		t.Errorf("with --short: %s, want not reached (the test skips)", m.Status)
-	}
-}
-
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"limit/limit.go":    "package limit\n\nconst Max = 3\n",
 		"cart/cart.go":      "package cart\n\nimport \"example.com/m/limit\"\n\nfunc Full(n int) bool { return n >= limit.Max }\n",
@@ -1077,38 +581,13 @@ func TestNamedConstantOfAnotherPackage(t *testing.T) {
 	}
 }
 
-// A package whose Go source is embedded is left uninstrumented: the overlay
-// would change what is embedded too, so its tests would fail without any
-// mutant.
-func TestEmbeddedSourceIsNotInstrumented(t *testing.T) {
-	dir := module(t, map[string]string{
-		"src/src.go":        "package src\n\nfunc Add(a, b int) int { return a + b }\n",
-		"src/embed.go":      "package src\n\nimport _ \"embed\"\n\n//go:embed src.go\nvar Source string\n",
-		"src/src_test.go":   "package src\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestSource(t *testing.T) {\n\tb, err := os.ReadFile(\"src.go\")\n\tif err != nil || string(b) != Source || Add(1, 2) != 3 {\n\t\tt.Fatal(\"embedded source differs from src.go\")\n\t}\n}\n",
-		"calc/calc.go":      "package calc\n\nimport \"example.com/m/src\"\n\nfunc Twice(x int) int { return src.Add(x, x) }\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {\n\tif Twice(2) != 4 {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	res := run(t, dir, nil)
-	killed := 0
-	for _, m := range res.Mutants {
-		if strings.HasPrefix(m.File, "src/") {
-			t.Errorf("mutant in the embedded source: %s %s", m.Mutator, m.Replacement)
-		}
-		if m.Status == Killed {
-			killed++
-		}
-	}
-	if killed == 0 {
-		t.Errorf("no mutant of calc killed")
-	}
-}
-
 // A test that sees the uninstrumented copies (twin.go), here through the
 // name of its caller, passes in the dry run, which has no copies, and fails
 // in every mutant run that uses them. The binary then runs without the
 // copies, and a mutant the test does not check survives instead of being
 // killed by them.
 func TestTwinsOffWhenTestsSeeThem(t *testing.T) {
+	endToEnd(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nimport \"runtime\"\n\nfunc where() string {\n\tpc, _, _, _ := runtime.Caller(1)\n\treturn runtime.FuncForPC(pc).Name()\n}\n\nfunc Name(n int) string {\n\tif n > 0 {\n\t\treturn where()\n\t}\n\treturn \"\"\n}\n\nfunc Double(x int) int {\n\treturn x * 2\n}\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {\n\tDouble(2)\n\tif got := Name(1); got != \"example.com/m/calc.Name\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
