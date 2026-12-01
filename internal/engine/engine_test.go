@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -105,9 +106,36 @@ func sameVerdicts(t *testing.T, got, want *Result) {
 	}
 }
 
+// treeHashes hashes every file of dir but the cache and .git.
+func treeHashes(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".gomutator" || d.Name() == ".git") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			files[p] = hashStrings(string(b))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 func TestShop(t *testing.T) {
 	endToEnd(t)
 	dir := shop(t)
+	before := treeHashes(t, dir)
 	cold := run(t, dir, nil)
 
 	checks := []struct{ fn, mutator, replacement, status, reason string }{
@@ -163,8 +191,13 @@ func TestShop(t *testing.T) {
 		t.Errorf("unchanged rerun ran %d and decided %d mutants", again.Ran, again.Decided)
 	}
 	sameVerdicts(t, again, cold)
+	// Nothing but the cache is written.
+	if after := treeHashes(t, dir); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("files outside the cache changed:\n%v\nwere:\n%v", after, before)
+	}
 
-	// Changing an embedded file changes what Greeting does.
+	// Changing an embedded file changes what Greeting does; the cache
+	// answers as a run without it does.
 	if err := os.WriteFile(filepath.Join(dir, "order", "greeting.txt"), []byte("hello hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +205,7 @@ func TestShop(t *testing.T) {
 	if m := find(t, embed, "Greeting", "MethodExpression", "strings.HasSuffix(greeting, \"hello\")"); m.Status != Survived {
 		t.Errorf("after editing the embedded file: %s, want Survived", m.Status)
 	}
+	sameVerdicts(t, embed, run(t, dir, func(c *Config) { c.NoCache = true; c.CacheDir = t.TempDir() }))
 }
 
 // TestSameBinaryNames: two packages whose test binaries have the same file
@@ -752,4 +786,76 @@ func TestGenericsRun(t *testing.T) {
 			t.Errorf("%s %s: %s/%s, want Killed", c[0], c[2], m.Status, m.Reason)
 		}
 	}
+}
+
+// TestHandAppliedMutants: a verdict is what go test says of the source with
+// the mutation written in by hand: killed when the module's tests fail,
+// survived (not infected too) or not reached when they pass. One mutant of
+// each mutator whose replacement is code, and of each verdict, run on copies
+// of the fixture.
+func TestHandAppliedMutants(t *testing.T) {
+	endToEnd(t)
+	res := run(t, shop(t), nil)
+	textual := map[string]bool{"ArithmeticOperator": true, "EqualityOperator": true, "LogicalOperator": true, "BitwiseOperator": true,
+		"UnaryOperator": true, "BooleanLiteral": true, "NumberLiteral": true, "StringLiteral": true, "NamedConstant": true,
+		"MethodExpression": true, "ConditionalExpression": true, "CompositeLiteral": true, "AssignmentOperator": true, "UpdateOperator": true}
+	picked := map[string][]*MutantResult{} // a few of each, for one that compiles by hand
+	for _, m := range res.Mutants {
+		k := m.Mutator + " " + m.Status + " " + m.Reason
+		if textual[m.Mutator] && len(picked[k]) < 3 && (m.Status == Killed || m.Status == Survived || m.Status == NoCoverage) {
+			picked[k] = append(picked[k], m)
+		}
+	}
+	if len(picked) < 15 {
+		t.Fatalf("only %d kinds of mutants to apply by hand", len(picked))
+	}
+	for k, ms := range picked {
+		t.Run(k, func(t *testing.T) {
+			t.Parallel()
+			for _, m := range ms {
+				if handApplied(t, m) {
+					return
+				}
+			}
+			t.Skipf("none of %d compiles by hand (an import or a variable left unused)", len(ms))
+		})
+	}
+}
+
+// handApplied writes mutant m into a copy of the shop fixture and runs its
+// tests, which must fail exactly when m is killed. False when the mutated
+// source does not compile.
+func handApplied(t *testing.T, m *MutantResult) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/shop")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.FromSlash(m.File))
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(line, col int) int {
+		off := 0
+		for range line - 1 {
+			off += bytes.IndexByte(src[off:], '\n') + 1
+		}
+		return off + col - 1
+	}
+	a, b := at(m.Line, m.Col), at(m.EndLine, m.EndCol)
+	mutated := append(append(append([]byte(nil), src[:a]...), m.Replacement...), src[b:]...)
+	if err := os.WriteFile(path, mutated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "test", "-vet=off", "-count=1", "./...")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if bytes.Contains(out, []byte("and not used")) {
+		return false
+	}
+	if failed := err != nil; failed != (m.Status == Killed) {
+		t.Errorf("%s %s %q -> %q: %s/%s, but go test failed %v:\n%s", m.File, m.Func, m.Original, m.Replacement, m.Status, m.Reason, failed, out)
+	}
+	return true
 }
