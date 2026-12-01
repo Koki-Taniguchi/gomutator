@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -1041,5 +1042,44 @@ func Str(s string) int {
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("line %d: %q, want %q", line, got, want)
 		}
+	}
+}
+
+// TestDisabledSites: a site with a disabled mutant (one that did not
+// compile) is left out whole: its mutants are compile errors without a local
+// index, and the others are numbered from 0 without a gap, which the file
+// registers.
+func TestDisabledSites(t *testing.T) {
+	src := "package p\n\nfunc Add(a, b int) int { return a + b*2 }\n"
+	var disabled string
+	for _, m := range instrumentSrc(t, src, nil).Mutants {
+		if m.Mutator == "ArithmeticOperator" && m.Original == "a + b*2" {
+			disabled = m.Key
+		}
+	}
+	res := instrumentSrc(t, src, &Options{Disabled: map[string]bool{disabled: true}})
+	var locals []int
+	compileErrors := 0
+	for _, m := range res.Mutants {
+		switch {
+		case m.Original == "a + b*2" && m.Mutator == "ArithmeticOperator":
+			if !m.CompileError || m.Local != -1 {
+				t.Errorf("a mutant of the disabled site: %+v", m)
+			}
+			compileErrors++
+		case m.CompileError:
+			t.Errorf("another site disabled: %+v", m)
+		default:
+			locals = append(locals, m.Local)
+		}
+	}
+	sort.Ints(locals)
+	for i, l := range locals {
+		if l != i {
+			t.Fatalf("local indices %v", locals)
+		}
+	}
+	if compileErrors == 0 || !strings.Contains(string(res.Out), "}\nvar _gmF_") || !strings.Contains(string(res.Out), fmt.Sprintf(`.Register("p/p.go", %d, `, len(locals))) {
+		t.Errorf("%d compile errors, output:\n%s", compileErrors, res.Out)
 	}
 }
