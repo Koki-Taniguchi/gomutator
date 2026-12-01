@@ -48,6 +48,9 @@ func run(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The reports are written while the run holds its cache, where
+	// mutation.json goes by default: another run cannot replace it.
+	cfg.Report = func(res *engine.Result) error { return writeReports(res, cfg.CacheDir, opts) }
 	res, err := runEngine(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
@@ -56,6 +59,15 @@ func run(args []string) int {
 		}
 		return exitError
 	}
+	code, msg := gate(report.Count(res), opts)
+	if msg != "" {
+		fmt.Fprintf(os.Stderr, "gomutator: %s\n", msg)
+	}
+	return code
+}
+
+// writeReports writes the reports the command line asks for (opts).
+func writeReports(res *engine.Result, cacheDir string, opts options) error {
 	for _, r := range opts.reporters {
 		switch r {
 		case "text":
@@ -64,28 +76,21 @@ func run(args []string) int {
 				out = os.Stderr // the agent's JSON takes stdout
 			}
 			if err := report.Text(out, res); err != nil {
-				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
-				return exitError
+				return err
 			}
 		case "json":
-			path, err := report.MTE(jsonDir(opts.reportDir, cfg.CacheDir, res.Root), res)
+			path, err := report.MTE(jsonDir(opts.reportDir, cacheDir, res.Root), res)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
-				return exitError
+				return err
 			}
 			fmt.Fprintf(os.Stderr, "gomutator: wrote %s\n", path)
 		case "agent":
 			if err := report.Agent(os.Stdout, res); err != nil {
-				fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
-				return exitError
+				return err
 			}
 		}
 	}
-	code, msg := gate(report.Count(res), opts)
-	if msg != "" {
-		fmt.Fprintf(os.Stderr, "gomutator: %s\n", msg)
-	}
-	return code
+	return nil
 }
 
 // options is what the command line asks for besides the engine's

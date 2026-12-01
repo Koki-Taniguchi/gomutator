@@ -470,6 +470,32 @@ func TestCacheInUse(t *testing.T) {
 	}
 }
 
+// TestReportHoldsCache: the run has its result reported (Config.Report)
+// while it still holds the cache, where mutation.json goes, and the
+// report's error is the run's.
+func TestReportHoldsCache(t *testing.T) {
+	if !canLock {
+		t.Skip("no file lock on this platform")
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	held := false
+	_, err := f.run(func(c *Config) {
+		c.Report = func(res *Result) error {
+			lf, err := os.OpenFile(filepath.Join(f.root, ".gomutator", "lock"), os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = lf.Close() }()
+			held = lockFile(lf) != nil && len(res.Mutants) > 0 && res.Timing.Total > 0
+			return errors.New("report failed")
+		}
+	})
+	if !held || err == nil || err.Error() != "report failed" {
+		t.Errorf("held %v during the report, run error %v", held, err)
+	}
+	f.mustRun(nil) // let go of after the report
+}
+
 // TestExportData: the packages' imports come from the export data go list
 // -export builds (with the build tags), and its error stops the run; a file
 // that does not parse stops it too.

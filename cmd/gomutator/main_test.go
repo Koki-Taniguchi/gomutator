@@ -226,14 +226,18 @@ func TestGate(t *testing.T) {
 	}
 }
 
-// fakeEngine replaces the engine for the test: it returns res and err, and
-// keeps the configuration it was given.
+// fakeEngine replaces the engine for the test: it returns res and err, has
+// res reported as the engine does (Config.Report), and keeps the
+// configuration it was given.
 func fakeEngine(t *testing.T, res *engine.Result, err error) *engine.Config {
 	t.Helper()
 	var got engine.Config
 	old := runEngine
 	runEngine = func(_ context.Context, cfg engine.Config) (*engine.Result, error) {
 		got = cfg
+		if err == nil && cfg.Report != nil {
+			return res, cfg.Report(res)
+		}
 		return res, err
 	}
 	t.Cleanup(func() { runEngine = old })

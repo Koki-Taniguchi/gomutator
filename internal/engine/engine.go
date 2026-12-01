@@ -81,6 +81,10 @@ type Config struct {
 	// besides the files (environment variables, services).
 	CacheKey string
 	Log      io.Writer
+	// Report, if set, is called with the result while the run still holds
+	// its cache, so that what it writes there (mutation.json) is this run's;
+	// its error is the run's.
+	Report func(*Result) error
 }
 
 // ErrBaseline is returned when tests fail without mutants.
@@ -222,12 +226,7 @@ type engine struct {
 
 // Run runs mutation testing.
 func Run(ctx context.Context, cfg Config) (*Result, error) {
-	start := time.Now()
-	res, err := newEngine(cfg).run(ctx)
-	if res != nil {
-		res.Timing.Total = time.Since(start)
-	}
-	return res, err
+	return newEngine(cfg).run(ctx)
 }
 
 // newEngine returns an engine for cfg that runs the real go command and
@@ -256,9 +255,24 @@ func (e *engine) logf(format string, args ...any) {
 	_, _ = fmt.Fprintf(e.log, "gomutator: "+format+"\n", args...) // progress only
 }
 
+// run decides the mutants and has them reported (Config.Report) while it
+// holds the cache.
 func (e *engine) run(ctx context.Context) (*Result, error) {
-	t := time.Now()
+	start := time.Now()
 	defer func() { _ = e.cacheLock.Close() }() // lets go of the lock (nil: none taken)
+	res, err := e.decide(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res.Timing.Total = time.Since(start)
+	if e.cfg.Report != nil {
+		err = e.cfg.Report(res)
+	}
+	return res, err
+}
+
+func (e *engine) decide(ctx context.Context) (*Result, error) {
+	t := time.Now()
 	if err := e.discover(ctx); err != nil {
 		return nil, err
 	}
