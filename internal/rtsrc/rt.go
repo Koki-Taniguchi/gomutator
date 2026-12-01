@@ -1,9 +1,12 @@
 // Package rtsrc is the runtime that instrumented sources call into.
 //
-// It is not imported by gomutator itself at run time: its source is embedded
-// (see embed.go) and written into the target module through the build overlay
-// as a new package, so that every instrumented package and every test file of
-// one test binary share a single copy of this state.
+// Its source is embedded (see embed.go) and written into the target module
+// through the build overlay as a new package, so that every instrumented
+// package and every test file of one test binary share a single copy of this
+// state. Only that copy sets itself up from the environment as it starts
+// (Source adds the init): this package, which the engine links, keeps out of
+// the records of the binaries that link the engine (its own tests'), where it
+// would be a second runtime, one the tests did not start, writing ChildMark.
 //
 // Environment:
 //
@@ -120,8 +123,6 @@ type entry struct {
 	local int32
 	n     int32
 }
-
-func init() { configure() }
 
 // configure sets the runtime up from the environment (see the package
 // documentation).

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -489,6 +490,29 @@ func TestEntered(t *testing.T) {
 	enteredOut = nil
 	if g := Register("p/r.go", 0, 1); g.entered != nil {
 		t.Error("recording without GOMUTATOR_ENTERED")
+	}
+}
+
+// TestNoInit: this package, which the engine links, does not set itself up
+// as it starts; the copy written into a module does. A binary that links the
+// engine and is instrumented had two runtimes: the second found
+// GOMUTATOR_CHILD, which the first set, and wrote ChildMark into
+// GOMUTATOR_ENTERED, so that no verdict of its tests was reused.
+func TestNoInit(t *testing.T) {
+	if os.Getenv("RTSRC_NOINIT") != "" {
+		return
+	}
+	path := filepath.Join(t.TempDir(), "entered")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestNoInit$")
+	cmd.Env = append(os.Environ(), "RTSRC_NOINIT=1", "GOMUTATOR_MODE=", "GOMUTATOR_ENTERED="+path, "GOMUTATOR_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the package set itself up: %v", err)
+	}
+	if !strings.HasSuffix(Source(), "\nfunc init() { configure() }\n") {
+		t.Error("the copy does not set itself up")
 	}
 }
 
