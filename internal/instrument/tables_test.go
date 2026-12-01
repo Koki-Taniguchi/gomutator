@@ -41,6 +41,7 @@ func All(xs []int, s string, ok bool) (int, error) {
 			n++
 			n = n &^ 1
 			record(n)
+			xs = []int{n}
 			continue
 		} else {
 			n--
@@ -587,5 +588,45 @@ func TestFloatLiterals(t *testing.T) {
 	want := "[Big|FnValue|func Big|return 0 Big|FnValue|func Big|return 1 Half|NumberLiteral|0.5|-0.5 Half|NumberLiteral|0.5|1.5 One|NumberLiteral|1.0|0.0 One|NumberLiteral|1.0|2.0]"
 	if fmt.Sprint(ks) != want {
 		t.Errorf("mutants:\n%v\nwant:\n%s", ks, want)
+	}
+}
+
+// TestCompositeLiterals: a composite literal with elements and a type
+// written out is emptied, as its type is written ([...]T{a, b} → [2]T{});
+// not under &, not with its type elided, not beside an error that is not
+// nil. Sites inside it stay.
+func TestCompositeLiterals(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+import "errors"
+
+type T struct{ X int }
+
+func F(a, b int) (int, error) {
+	xs := []int{a + b}
+	m := map[string]int{"a": 1}
+	ts := []T{{X: 1}}
+	p := &T{X: 2}
+	arr := [...]string{"a", "b"}
+	if a > b {
+		return 0, errors.New("x")
+	}
+	_ = []int{}
+	return len(xs) + len(m) + len(ts) + p.X + len(arr) + T{X: 3}.X, nil
+}
+`, nil))
+	var cl []string
+	for k := range got {
+		if strings.Contains(k, "|CompositeLiteral|") {
+			cl = append(cl, k[strings.Index(k, "|CompositeLiteral|")+len("|CompositeLiteral|"):])
+		}
+	}
+	sort.Strings(cl)
+	want := `[T{X: 3}|T{} [...]string{"a", "b"}|[2]string{} []T{{X: 1}}|[]T{} []int{a + b}|[]int{} map[string]int{"a": 1}|map[string]int{}]`
+	if fmt.Sprint(cl) != want {
+		t.Errorf("composite literals:\n%v\nwant:\n%s", cl, want)
+	}
+	if !got["F|ArithmeticOperator|a + b|a - b"] {
+		t.Error("the site inside a composite literal is gone")
 	}
 }

@@ -190,7 +190,7 @@ var Mutators = []string{
 	"ArithmeticOperator", "BitwiseOperator", "EqualityOperator", "LogicalOperator", "ConditionalExpression",
 	"UnaryOperator", "BooleanLiteral", "StringLiteral", "MethodExpression", "AssignmentOperator",
 	"UpdateOperator", "CallStatement", "FnValue", "AssignmentStatement", "BlockStatement", "LoopControl",
-	"ErrorReturn", "NumberLiteral", "NamedConstant",
+	"ErrorReturn", "NumberLiteral", "NamedConstant", "CompositeLiteral",
 }
 
 type ignoredFunc struct {
@@ -823,6 +823,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		vs = append(vs, variant{mutator: mut, display: c.text(x.X), drop: true, weak: true})
 	case *ast.CallExpr:
 		s, vs = c.callSite(x)
+	case *ast.CompositeLit:
+		c.compositeLit(x, tv)
+		return
 	}
 	if cond != 0 {
 		if s == nil {
@@ -853,6 +856,36 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 	}
 	s.typ = typ
 	c.addVariants(s, e, vs...)
+}
+
+// compositeLit empties a composite literal that has elements and its type
+// written out ([]int{1, 2} → []int{}, T{X: 1} → T{}): that the tests look at
+// what it holds. Not the operand of &, which a call's result cannot be, nor
+// one returned beside an error that is not nil.
+func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
+	c.needs = nil
+	if x.Type == nil || len(x.Elts) == 0 || c.besideError(x) {
+		return
+	}
+	for up := 0; ; up++ {
+		p := c.parent(up)
+		if _, ok := p.(*ast.ParenExpr); ok {
+			continue
+		}
+		if u, ok := p.(*ast.UnaryExpr); ok && u.Op == token.AND {
+			return
+		}
+		break
+	}
+	typ, ok := c.typeExpr(tv.Type, x.Pos())
+	if !ok {
+		c.needs = nil
+		return
+	}
+	s := c.newSite(skLiteral, x)
+	s.typ = typ
+	// The type as typeExpr writes it: [...]T{a, b} is a [2]T.
+	c.addVariants(s, x, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}"})
 }
 
 var pureBuiltins = map[string]bool{"len": true, "cap": true, "min": true, "max": true, "real": true, "imag": true, "complex": true}

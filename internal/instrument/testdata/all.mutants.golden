@@ -152,19 +152,20 @@
 151 103:9-103:16 Nil ArithmeticOperator "p.n % 3" -> "p.n * 3" weak
 152 103:15-103:16 Nil NumberLiteral "3" -> "4"
 153 103:15-103:16 Nil NumberLiteral "3" -> "2"
-155 106:19-106:20 var:table NumberLiteral "1" -> "0"
-154 106:19-106:20 var:table NumberLiteral "1" -> "2"
-156 106:22-106:23 var:table NumberLiteral "2" -> "3"
-157 106:22-106:23 var:table NumberLiteral "2" -> "1"
-159 106:25-106:26 var:table NumberLiteral "3" -> "2"
-158 106:25-106:26 var:table NumberLiteral "3" -> "4"
-160 108:12-108:26 var:size ArithmeticOperator "len(table) * 2" -> "len(table) / 2" weak
-161 108:25-108:26 var:size NumberLiteral "2" -> "3"
-162 108:25-108:26 var:size NumberLiteral "2" -> "1"
-165 112:1-112:50 Lookup FnValue "func Lookup" -> "return -1"
-163 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
-164 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
-166 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
+154 106:13-106:27 var:table CompositeLiteral "[]int{1, 2, 3}" -> "[]int{}"
+156 106:19-106:20 var:table NumberLiteral "1" -> "0"
+155 106:19-106:20 var:table NumberLiteral "1" -> "2"
+157 106:22-106:23 var:table NumberLiteral "2" -> "3"
+158 106:22-106:23 var:table NumberLiteral "2" -> "1"
+160 106:25-106:26 var:table NumberLiteral "3" -> "2"
+159 106:25-106:26 var:table NumberLiteral "3" -> "4"
+161 108:12-108:26 var:size ArithmeticOperator "len(table) * 2" -> "len(table) / 2" weak
+162 108:25-108:26 var:size NumberLiteral "2" -> "3"
+163 108:25-108:26 var:size NumberLiteral "2" -> "1"
+166 112:1-112:50 Lookup FnValue "func Lookup" -> "return -1"
+164 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
+165 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
+167 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []

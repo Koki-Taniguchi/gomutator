@@ -103,14 +103,14 @@ func Nil(p *T) int {_gmF_c012fed3.S(12); if _gmF_c012fed3.Off(145, 154) { return
 	return func() int { _gmk := _gmF_c012fed3.V(151, 1); if _gmrt.Dry { defer func() { if _gmk == 0 { _gmF_c012fed3.I(151); } }() }; var _gm1 int = func() int { switch _gmF_c012fed3.V(152, 2) { case 1: return 4; case 2: return 2; }; return 3 }(); if _gmrt.Dry { var _gmo int = (p.n) % _gm1; if ((p.n) * _gm1) != _gmo { _gmF_c012fed3.I(151) }; _gmk = -1; return _gmo }; switch _gmk { case 1: return (p.n) * _gm1; }; return (p.n) % _gm1 }()
 }
 
-var table = []int{func() int { switch _gmF_c012fed3.V(154, 2) { case 1: return 2; case 2: return 0; }; return 1 }(), func() int { switch _gmF_c012fed3.V(156, 2) { case 1: return 3; case 2: return 1; }; return 2 }(), func() int { switch _gmF_c012fed3.V(158, 2) { case 1: return 4; case 2: return 2; }; return 3 }()}
+var table = func() []int { switch _gmF_c012fed3.V(154, 1) { case 1: return []int{}; }; return []int{func() int { switch _gmF_c012fed3.V(155, 2) { case 1: return 2; case 2: return 0; }; return 1 }(), func() int { switch _gmF_c012fed3.V(157, 2) { case 1: return 3; case 2: return 1; }; return 2 }(), func() int { switch _gmF_c012fed3.V(159, 2) { case 1: return 4; case 2: return 2; }; return 3 }()} }()
 
-var size = func() int { _gmk := _gmF_c012fed3.V(160, 1); _gm0 := len(table); var _gm1 int = func() int { switch _gmF_c012fed3.V(161, 2) { case 1: return 3; case 2: return 1; }; return 2 }(); if _gmrt.Dry { var _gmo int = _gm0 * _gm1; if _gm1 == 0 || (_gm0 / _gm1) != _gmo { _gmF_c012fed3.I(160) }; return _gmo }; switch _gmk { case 1: return _gm0 / _gm1; }; return _gm0 * _gm1 }()
+var size = func() int { _gmk := _gmF_c012fed3.V(161, 1); _gm0 := len(table); var _gm1 int = func() int { switch _gmF_c012fed3.V(162, 2) { case 1: return 3; case 2: return 1; }; return 2 }(); if _gmrt.Dry { var _gmo int = _gm0 * _gm1; if _gm1 == 0 || (_gm0 / _gm1) != _gmo { _gmF_c012fed3.I(161) }; return _gmo }; switch _gmk { case 1: return _gm0 / _gm1; }; return _gm0 * _gm1 }()
 
 var Exported = "e" + "x"
 
-func Lookup(i int) int {_gmF_c012fed3.S(13); if _gmF_c012fed3.Off(163, 167) { return _gmTc012fed3_13(i) }; switch _gmF_c012fed3.V(163, 3) { case 1: return 0; case 2: return 1; case 3: return -1; };  return func() int { _gmk := _gmF_c012fed3.V(166, 1); _gm0 := table[i]; if _gmrt.Dry { var _gmo int = _gm0 + (size); if (_gm0 - (size)) != _gmo { _gmF_c012fed3.I(166) }; return _gmo }; switch _gmk { case 1: return _gm0 - (size); }; return _gm0 + (size) }() }
-var _gmF_c012fed3 = _gmrt.Register("p/p.go", 167, 14)
+func Lookup(i int) int {_gmF_c012fed3.S(13); if _gmF_c012fed3.Off(164, 168) { return _gmTc012fed3_13(i) }; switch _gmF_c012fed3.V(164, 3) { case 1: return 0; case 2: return 1; case 3: return -1; };  return func() int { _gmk := _gmF_c012fed3.V(167, 1); _gm0 := table[i]; if _gmrt.Dry { var _gmo int = _gm0 + (size); if (_gm0 - (size)) != _gmo { _gmF_c012fed3.I(167) }; return _gmo }; switch _gmk { case 1: return _gm0 - (size); }; return _gm0 + (size) }() }
+var _gmF_c012fed3 = _gmrt.Register("p/p.go", 168, 14)
 
 func _gmTc012fed3_0(t *T) /*line :14:19*/{ t.n++ }
 

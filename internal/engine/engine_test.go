@@ -146,7 +146,8 @@ func TestShop(t *testing.T) {
 			coverage[m.Func] = map[string]bool{}
 		}
 		coverage[m.Func][strings.Join(names, ",")] = true
-		if want := m.Original == `"tea"` || m.Original == `"cup"` || m.Original == `"L"`; want != (m.Status == Killed) {
+		// Emptied, either breaks what its readers' tests check.
+		if want := m.Mutator == "CompositeLiteral" || m.Original == `"tea"` || m.Original == `"cup"` || m.Original == `"L"`; want != (m.Status == Killed) {
 			t.Errorf("%s %s: %s", m.Func, m.Original, m.Status)
 		}
 	}

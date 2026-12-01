@@ -237,7 +237,9 @@ func (r *renderer) render(s *site, i int) {
 		for j, v := range s.vars {
 			r.w("case %d: return %s; ", j+1, v.text)
 		}
-		r.w("}; return %s }()", r.src[s.start:s.end])
+		r.w("}; return ")
+		r.emit(s.start, s.end, i+1) // the sites in a composite literal
+		r.w(" }()")
 	case skBranch:
 		r.w("if %s.V(%d, 1) == 1 { %s }; %s", r.file, s.first, s.op, s.orig)
 	case skReturn:
