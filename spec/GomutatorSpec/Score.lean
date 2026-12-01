@@ -45,6 +45,43 @@ theorem score_eq_reach_mul_strength (c : Counts) : c.score = c.reach * c.strengt
     rw [h, hd]; grind
   · grind
 
+/-- `--min-score p/q` (a percentage, `64.4` is `644/10`) passes when there is
+no valid mutant, or when the detected share is at least it, compared exactly
+as `main.go` does with `big.Rat`: `p · valid ≤ 100 · detected · q`. -/
+def passes (c : Counts) (p q : Nat) : Bool := c.valid == 0 || decide (p * c.valid ≤ 100 * c.detected * q)
+
+theorem div_le_div (a b q v : Rat) (hq : 0 < q) (hv : 0 < v) :
+    a * v ≤ b * q ↔ a / q ≤ b / v := by
+  have hq1 : q * q⁻¹ = 1 := Rat.mul_inv_cancel q (by grind)
+  have hv1 : v * v⁻¹ = 1 := Rat.mul_inv_cancel v (by grind)
+  have hqi : 0 ≤ q⁻¹ := Rat.le_of_lt (Rat.inv_pos.mpr hq)
+  have hvi : 0 ≤ v⁻¹ := Rat.le_of_lt (Rat.inv_pos.mpr hv)
+  simp only [Rat.div_def]
+  constructor
+  · intro h
+    have := Rat.mul_le_mul_of_nonneg_left h (Rat.mul_nonneg hqi hvi)
+    grind
+  · intro h
+    have := Rat.mul_le_mul_of_nonneg_left h (Rat.mul_nonneg (Rat.le_of_lt hq) (Rat.le_of_lt hv))
+    grind
+
+/-- That is the score against the threshold. -/
+theorem passes_iff (c : Counts) (p q : Nat) (hq : 0 < q) (hv : 0 < c.valid) :
+    passes c p q = true ↔ (p : Rat) / q ≤ 100 * c.score := by
+  have hv' : c.valid ≠ 0 := by omega
+  simp only [passes, score, Bool.or_eq_true, beq_iff_eq, hv', false_or, decide_eq_true_eq]
+  have e : (100 : Rat) * (c.detected / c.valid) = (100 * c.detected) / c.valid := by
+    simp only [Rat.div_def]; grind
+  rw [e, ← div_le_div _ _ _ _ (by exact_mod_cast hq) (by exact_mod_cast hv)]
+  constructor
+  · intro h; exact_mod_cast h
+  · intro h; exact_mod_cast h
+
+/-- 161 of 250 detected is 64.4% exactly: `--min-score 64.4` passes, where
+`64.4 × 250` in float64 is `16100.000000000002 > 16100`. -/
+theorem passes_exact : passes ⟨161, 0, 89, 0, 0⟩ 644 10 = true ∧ passes ⟨160, 0, 90, 0, 0⟩ 644 10 = false := by
+  decide
+
 end Counts
 
 end GomutatorSpec

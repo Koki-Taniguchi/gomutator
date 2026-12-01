@@ -413,11 +413,11 @@ func TestTestBinaryFlags(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.fails = killAdd
 	f.mustRun(nil)
-	const dry = `^args calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.v=test2json -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
-	mutant := regexp.MustCompile(`^args calc -test\.count=1 -test\.paniconexit0 -test\.failfast -test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
+	const dry = `^test calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.v=test2json -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
+	mutant := regexp.MustCompile(`^test calc -test\.count=1 -test\.paniconexit0 -test\.failfast -test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
 	count := func(re *regexp.Regexp) int {
 		n := 0
-		for _, a := range f.ran("args ") {
+		for _, a := range f.flagged("test ") {
 			if re.MatchString(a) {
 				n++
 			}
@@ -425,15 +425,15 @@ func TestTestBinaryFlags(t *testing.T) {
 		return n
 	}
 	if n := count(regexp.MustCompile(dry + "$")); n != 1 || len(f.ran("dry")) != 1 {
-		t.Errorf("%d dry runs with the flags of %d:\n%s", n, len(f.ran("dry")), strings.Join(f.ran("args "), "\n"))
+		t.Errorf("%d dry runs with the flags of %d:\n%s", n, len(f.ran("dry")), strings.Join(f.flagged("test "), "\n"))
 	}
 	if n := count(mutant); n == 0 || n != len(f.ran("run ")) {
-		t.Errorf("%d mutant runs with the flags of %d:\n%s", n, len(f.ran("run ")), strings.Join(f.ran("args "), "\n"))
+		t.Errorf("%d mutant runs with the flags of %d:\n%s", n, len(f.ran("run ")), strings.Join(f.flagged("test "), "\n"))
 	}
 	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
 	f.mustRun(nil)
 	if n := count(regexp.MustCompile(dry + ` -test\.run=\^\(TestMore\)\$$`)); n != 1 {
-		t.Errorf("the dry run of the new test only:\n%s", strings.Join(f.ran("args "), "\n"))
+		t.Errorf("the dry run of the new test only:\n%s", strings.Join(f.flagged("test "), "\n"))
 	}
 }
 
@@ -459,8 +459,8 @@ func TestBuildFlags(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.compileError = "Add ArithmeticOperator a - b"
 	f.mustRun(func(c *Config) { c.Tags = "integration" })
-	want := "buildargs -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e -tags integration example.com/m/calc"
-	if got := f.ran("buildargs "); len(got) != 2 || got[0] != want || got[1] != want {
+	want := "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e -tags integration example.com/m/calc"
+	if got := f.flagged("build "); len(got) != 2 || got[0] != want || got[1] != want {
 		t.Errorf("builds:\n%s\nwant twice:\n%s", strings.Join(got, "\n"), want)
 	}
 }

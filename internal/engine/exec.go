@@ -667,9 +667,9 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 				}
 			}
 		}
-		st.Entered = e.enteredBeyond(j.entered, st)
+		st.Entered = e.beyond(j.entered, st, e.scopesOf, func(s string) string { return e.scopeHash[s] })
 		st.Blind = j.blind
-		st.Reads = e.readsBeyond(j.reads, st)
+		st.Reads = e.beyond(j.reads, st, e.readsOf, e.readHash)
 	}()
 	for _, r := range e.plan(j) {
 		status, killer := e.runTests(ctx, j, r, worker, serial[r.pkg])
@@ -1071,77 +1071,56 @@ func (e *engine) readEntered(path string, entered map[string]bool) bool {
 	return true
 }
 
-// enteredBeyond returns, with their hashes, the scopes the mutant runs
-// entered that the fingerprints st's verdict is reused by do not hash: those
-// of the killer, or of the covering tests; for a survivor, which any of its
-// covering tests reuse, of every one of them. A mutant can take its tests
-// into code the original never runs (a branch it turns), and the verdict
-// holds only while that code is the same.
-func (e *engine) enteredBeyond(entered map[string]bool, st *MutantState) map[string]string {
-	tests := slices.Sorted(maps.Keys(st.Covering))
+// beyond returns, with their hashes (hash), what of in not every
+// fingerprint st's verdict is reused by hashes (hashed: what a test's
+// hashes): the killer's, or every covering test's, any of which may be all
+// that is left to reuse a survivor (spec/GomutatorSpec/Entered.lean). A
+// mutant can take its tests into code the original never runs (a branch it
+// turns), or have them read what they did not; the verdict holds only while
+// that is the same.
+func (e *engine) beyond(in map[string]bool, st *MutantState, hashed func(*TestState) []string, hash func(string) string) map[string]string {
+	tests := slices.Collect(maps.Keys(st.Covering))
 	if st.Killer != "" {
 		tests = []string{st.Killer}
 	}
-	var known map[string]bool
+	by := map[string]int{} // how many of the tests hash it
+	n := 0
 	for _, id := range tests {
-		t := e.next.Tests[id]
-		if t == nil {
-			continue
-		}
-		hashed := map[string]bool{}
-		for _, s := range t.Scopes {
-			hashed[s] = true
-		}
-		if b := e.next.Binaries[t.Pkg]; b != nil {
-			for _, s := range b.Scopes {
-				hashed[s] = true
+		if t := e.next.Tests[id]; t != nil {
+			n++
+			for _, k := range slices.Compact(slices.Sorted(slices.Values(hashed(t)))) {
+				by[k]++
 			}
-		}
-		switch {
-		case known == nil:
-			known = hashed
-		case st.Status == Survived:
-			maps.DeleteFunc(known, func(s string, _ bool) bool { return !hashed[s] })
-		default:
-			maps.Copy(known, hashed)
 		}
 	}
 	var out map[string]string
-	for s := range entered {
-		if !known[s] {
+	for k := range in {
+		if n == 0 || by[k] < n {
 			if out == nil {
 				out = map[string]string{}
 			}
-			out[s] = e.scopeHash[s]
+			out[k] = hash(k)
 		}
 	}
 	return out
 }
 
-// readsBeyond returns, with their hashes, what the mutant runs read (files,
-// environment variables) that the binaries of st's covering tests did not
-// read in the dry run: a mutant can make its tests read what they did not.
-func (e *engine) readsBeyond(reads map[string]bool, st *MutantState) map[string]string {
-	known := map[string]bool{}
-	for id := range st.Covering {
-		if t := e.next.Tests[id]; t != nil {
-			if b := e.next.Binaries[t.Pkg]; b != nil {
-				for k := range b.Reads {
-					known[k] = true
-				}
-			}
-		}
-	}
-	var out map[string]string
-	for k := range reads {
-		if !known[k] {
-			if out == nil {
-				out = map[string]string{}
-			}
-			out[k] = e.readHash(k)
-		}
+// scopesOf are the functions a test's fingerprint hashes: those it ran,
+// and those its binary's initialization ran.
+func (e *engine) scopesOf(t *TestState) []string {
+	out := slices.Clone(t.Scopes)
+	if b := e.next.Binaries[t.Pkg]; b != nil {
+		out = append(out, b.Scopes...)
 	}
 	return out
+}
+
+// readsOf is what a test's fingerprint hashes of what its binary read.
+func (e *engine) readsOf(t *TestState) []string {
+	if b := e.next.Binaries[t.Pkg]; b != nil {
+		return slices.Collect(maps.Keys(b.Reads))
+	}
+	return nil
 }
 
 // linkingTests returns, sorted, the tests of this run's binaries that link

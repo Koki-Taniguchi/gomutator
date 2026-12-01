@@ -29,8 +29,18 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Cache` | `reuse_sound`: a reused verdict is the verdict a run would give now, if the hashes are `Adequate` | `reusable` |
 | `Cache` | `step_inconsistent`: `execute` keeps an out-of-scope `NoCoverage` that coverage no longer supports, which the shortcut then reports | `execute`, `cachedVerdicts` |
 | `Cache` | `stepFixed_consistent`: keeping only run verdicts out of scope keeps the snapshot consistent | (fix) |
+| `Entered` | `survivor_reuse_sound`: a survivor reused by any of its covering tests that are left is right, when what its runs entered or read beyond the fingerprints is kept against what every covering test hashes | `beyond`, `reusable` |
+| `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
+| `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate` |
 | `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed | `gitdiff.Parse`, `Changes.Touches` |
+| `Logical` | `probes_complete`: the `inner` and `outer` probes of `&&`/`\|\|` mark every variant (swap, left alone, right alone) whose value differs | `render.go`, `skLogical` |
+| `Logical` | `right_drops_left`: the right operand alone also leaves the left one's side effect out: weak only when it has none | `collect.go`, logical site |
+| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
+| `Equivalent` | `float_zero_then_add`, `slice_zero_elements`: why not for floats (`+0 + -0`) and slices (a length) | |
+| `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
+| `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |
+| `Impossible` | `nameableSeen_eq`: a set of the types seen changes nothing in walking a type | `nameable` |
 
 ## Assumptions
 
@@ -50,10 +60,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   functions it ran, and the declarations of its binary's packages. A mutant
   can take a test into functions the original never runs; the hashes of those
   its runs entered are kept with the verdict (`MutantState.Entered`) and
-  checked with the fingerprints, which the model folds into `fp`. A run that
-  ends in a panic or a timeout notes none of them. What else
-  a test reads (environment, services, files outside testdata) is outside the
+  checked with the fingerprints, which `Cache` folds into `fp` and `Entered`
+  makes explicit. The runtime writes a function as it enters it, so a run that
+  panics or is killed and the commands the tests run note theirs too; a run
+  whose runtime did not start notes none (`Blind`), and its verdict is not
+  reused. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
+  run saw its binary read is kept the same way (`MutantState.Reads`). What a
+  test reads besides (services, processes it does not start) is outside the
   model; `--cache-key` brings it in.
+- **The checks left out cannot fire** (`Impossible`), and some rest on Go
+  itself rather than on the model: a selector's package name is never `""`,
+  `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`
+  always has its writer; a type refers to itself only through a name.
 
 ## What is not modeled
 
@@ -66,7 +84,14 @@ The model makes these assumptions explicit. The Go code has to make them true.
   hashes are unchanged. This needs the set of mutants in those functions to be
   unchanged too, which the token hash does not see (a removed
   `gomutator:ignore` comment).
-- Timeouts beyond fuel running out, the hit limit, retries, and `--serial`.
+- Timeouts beyond fuel running out, the hit limit (which the processes the
+  tests start run without: the dry run does not count their hits), retries,
+  and `--serial`.
+- Tests that depend on one another (one prepares what another uses): the
+  model takes each test's outcome on its own. The engine checks that the
+  tests it selected, up to the one that failed, pass without the mutant, and
+  else lets all the binary's tests decide; such a verdict is reused only
+  while all of them are the same (`MutantState.Whole`).
 - Confirming a failure by running again (a flaky test), and the records of
   processes the tests start: both only make the outcomes `fails` and the
   coverage `cov` that the model takes as given closer to the truth.

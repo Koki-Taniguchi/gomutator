@@ -134,9 +134,13 @@ dereference in an operand) counts as infecting its weak mutants, since a
 variant need not panic; a deferred probe, registered only in the dry run
 and only at sites that can panic (a closure with a defer is not inlined),
 records it. `spec/` proves in Lean that these rules make "not infected" and
-"not reached" sound. Mutations that skip evaluation (a constant
-condition, swapping `&&`/`||`, dropping a call) only use weak mutation when the
-skipped code has no calls or receives; otherwise they always run.
+"not reached" sound, that the probes of `&&`/`||` mark every variant whose
+value differs, that the variants left out as the same program are, and that
+the checks the code leaves out cannot fire (`spec/README.md`). Mutations that
+skip evaluation (a constant condition, swapping `&&`/`||`, dropping a call, the
+right operand alone, which skips the left one) only use weak mutation when
+the skipped code has no calls or receives and cannot panic; otherwise they
+always run.
 
 ## Identity and reuse
 

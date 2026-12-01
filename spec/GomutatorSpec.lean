@@ -4,5 +4,9 @@ import GomutatorSpec.Weak
 import GomutatorSpec.Panic
 import GomutatorSpec.Verdict
 import GomutatorSpec.Cache
+import GomutatorSpec.Entered
 import GomutatorSpec.Score
 import GomutatorSpec.Diff
+import GomutatorSpec.Equivalent
+import GomutatorSpec.Logical
+import GomutatorSpec.Impossible

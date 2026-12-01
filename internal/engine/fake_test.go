@@ -77,6 +77,7 @@ type fakeModule struct {
 	mu         sync.Mutex
 	e          *engine
 	runs       []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
+	flags      []string // "build <go test -c arguments>", "test <dir> <test binary arguments>"
 	mutantRuns int
 }
 
@@ -166,6 +167,26 @@ func (f *fakeModule) record(s string) {
 }
 
 // ran returns the runs recorded that start with prefix, sorted.
+func (f *fakeModule) recordFlags(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.flags = append(f.flags, s)
+}
+
+// flagged returns the arguments recorded that start with prefix, sorted.
+func (f *fakeModule) flagged(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.flags {
+		if strings.HasPrefix(r, prefix) {
+			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (f *fakeModule) ran(prefix string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -280,7 +301,7 @@ func (f *fakeModule) build(args []string) (stderr string) {
 		}
 	}
 	f.record("build " + strings.Join(pkgs, " "))
-	f.record("buildargs " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	f.recordFlags("build " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
 	out, rel := f.rejected()
 	for _, ip := range pkgs {
 		if out != "" && path.Dir(rel) == strings.TrimPrefix(ip, fakeModPath+"/") {
@@ -351,7 +372,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		f.t.Error(err)
 	}
 	rel = filepath.ToSlash(rel)
-	f.record("args " + rel + " " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	f.recordFlags("test " + rel + " " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
 	filter, full, short := ".*", "", false
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {

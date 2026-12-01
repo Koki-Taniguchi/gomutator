@@ -394,3 +394,45 @@ func TestInShard(t *testing.T) {
 		}
 	}
 }
+
+// TestBeyond: what a verdict keeps beyond its tests' fingerprints: what not
+// every covering test hashes (its functions, its binary's initialization and
+// reads), for a kill by a test what the killer's does not; all of it when
+// none of the tests is left.
+func TestBeyond(t *testing.T) {
+	e := &engine{next: newSnapshot(), scopeHash: map[string]string{"f": "hf", "g": "hg", "i": "hi"}}
+	e.next.Tests["p#A"] = &TestState{Pkg: "p", Scopes: []string{"f"}}
+	e.next.Tests["p#B"] = &TestState{Pkg: "p", Scopes: []string{"f", "g", "g"}}
+	e.next.Tests["q#C"] = &TestState{Pkg: "q", Scopes: []string{"g"}}
+	e.next.Binaries["p"] = &BinaryState{Scopes: []string{"i"}, Reads: map[string]string{"a.txt": "x"}}
+	e.next.Binaries["q"] = &BinaryState{Reads: map[string]string{"b.txt": "y"}}
+	hash := func(s string) string { return e.scopeHash[s] }
+	in := map[string]bool{"f": true, "g": true, "i": true}
+	for _, c := range []struct {
+		st   *MutantState
+		want string
+	}{
+		{&MutantState{Status: Survived, Covering: map[string]string{"p#A": "", "p#B": ""}}, "map[g:hg]"},
+		{&MutantState{Status: Survived, Covering: map[string]string{"p#A": "", "q#C": ""}}, "map[f:hf g:hg i:hi]"},
+		{&MutantState{Status: Killed, Killer: "p#B", Covering: map[string]string{"p#B": ""}}, "map[]"},
+		{&MutantState{Status: Killed, Killer: "p#A", Covering: map[string]string{"p#A": ""}}, "map[g:hg]"},
+		{&MutantState{Status: Survived, Covering: map[string]string{"p#gone": ""}}, "map[f:hf g:hg i:hi]"},
+	} {
+		if got := fmt.Sprint(e.beyond(in, c.st, e.scopesOf, hash)); got != c.want {
+			t.Errorf("%+v: %s, want %s", c.st, got, c.want)
+		}
+	}
+	reads := map[string]bool{"a.txt": true, "b.txt": true}
+	if got := fmt.Sprint(e.beyond(reads, &MutantState{Status: Survived, Covering: map[string]string{"p#A": "", "q#C": ""}}, e.readsOf, func(k string) string { return "h" + k })); got != "map[a.txt:ha.txt b.txt:hb.txt]" {
+		t.Errorf("reads of two binaries: %s", got)
+	}
+	if got := fmt.Sprint(e.beyond(reads, &MutantState{Status: Survived, Covering: map[string]string{"p#A": ""}}, e.readsOf, func(k string) string { return "h" + k })); got != "map[b.txt:hb.txt]" {
+		t.Errorf("reads of one binary: %s", got)
+	}
+	if got := fmt.Sprint(e.beyond(map[string]bool{"x": true}, &MutantState{Status: Survived}, e.scopesOf, hash)); got != "map[x:]" {
+		t.Errorf("no covering test: %s", got)
+	}
+	if e.readsOf(&TestState{Pkg: "none"}) != nil {
+		t.Error("reads of a binary not known")
+	}
+}
