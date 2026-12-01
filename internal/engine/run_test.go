@@ -206,7 +206,7 @@ func TestTimeoutRun(t *testing.T) {
 		return m.Func == "Pos" && m.Mutator == "FnValue" && m.Replacement == "return true"
 	}
 	res := f.mustRun(nil)
-	if s := status(res, "Pos", "FnValue", "return true"); s != Timeout+"/" {
+	if s := status(res, "Pos", "FnValue", "return true"); s != Timeout+"/"+ReasonTimeLimit {
 		t.Errorf("hanging mutant: %s", s)
 	}
 	n := 0

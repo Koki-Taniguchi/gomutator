@@ -19,6 +19,7 @@ type runs func(mutant bool, timeout time.Duration) *procResult
 // runVerdict is what the runs of a mutant's tests decided.
 type runVerdict struct {
 	status, killer string
+	reason         string        // of a timeout
 	own            bool          // a failure that no subtest reported
 	stop           error         // the whole run stops: a binary that did not run, a broken environment
 	passed         *procResult   // the passing run, whose time scales the time limits (observe)
@@ -42,11 +43,11 @@ func decideRuns(run runs, timeout time.Duration, canceled func() bool, bin, pkg 
 			// nothing about the mutant, and the run stops with the error.
 			return runVerdict{status: Pending, stop: fmt.Errorf("running %s: %w", bin, r.err), timeout: timeout}
 		case r.timedOut && attempt == 2:
-			return runVerdict{status: Timeout, timeout: timeout}
+			return runVerdict{status: Timeout, reason: ReasonTimeLimit, timeout: timeout}
 		case r.timedOut:
 			timeout *= 3
 		case r.exit == rtsrc.HitLimitExit:
-			return runVerdict{status: Timeout, timeout: timeout}
+			return runVerdict{status: Timeout, reason: ReasonHitLimit, timeout: timeout}
 		case r.exit == 0:
 			return runVerdict{status: Survived, passed: r, timeout: timeout}
 		default:

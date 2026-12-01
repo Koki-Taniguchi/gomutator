@@ -271,7 +271,11 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 		tests[testID("m/p", name)] = &TestState{Pkg: "m/p", Name: name, Duration: d}
 	}
 	tests[testID("m/q", "TestQ")] = &TestState{Pkg: "m/q", Name: "TestQ", Duration: 0.1}
-	e := &engine{next: &Snapshot{Tests: tests}, scopeKillers: map[string]map[string]bool{"f#F": {testID("m/p", "TestSib"): true, testID("m/p", "TestGone"): true}}}
+	for name, d := range map[string]float64{"TestR1": 3, "TestR2": 50} {
+		tests[testID("m/r", name)] = &TestState{Pkg: "m/r", Name: name, Duration: d}
+	}
+	bins := map[string]*BinaryState{"m/p": {Startup: 1}, "m/r": {Startup: 3}}
+	e := &engine{next: &Snapshot{Tests: tests, Binaries: bins}, scopeKillers: map[string]map[string]bool{"f#F": {testID("m/p", "TestSib"): true, testID("m/p", "TestGone"): true}}}
 	var cands []string
 	for id := range tests {
 		cands = append(cands, id)
@@ -283,8 +287,9 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 		got = append(got, r.pkg+":"+strings.Join(r.names, ","))
 	}
 	// The quick test first, alone; then the fast tests, the cheaper binary
-	// first; then the slow tests one by one.
-	want := "m/p:TestKiller m/p:TestSib m/p:TestUnit m/q:TestQ m/p:TestA,TestB m/p:TestMid m/p:TestSlow"
+	// first; then the slow tests one by one, but for those of a binary whose
+	// startup takes as long as the shortest of them, together.
+	want := "m/p:TestKiller m/p:TestSib m/p:TestUnit m/q:TestQ m/p:TestA,TestB m/p:TestMid m/r:TestR1,TestR2 m/p:TestSlow"
 	if strings.Join(got, " ") != want {
 		t.Errorf("plan = %s\nwant   %s", strings.Join(got, " "), want)
 	}

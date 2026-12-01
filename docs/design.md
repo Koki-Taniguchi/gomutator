@@ -206,8 +206,12 @@ are split into processes by the chance of an early kill: the previous killer
 alone, then the tests that killed other mutants of the same function (known
 from the snapshot or found earlier in this run), then the tests under 0.1
 second together, then those under a second, then each slower test alone,
-shortest first. Within a step, each binary's tests run in one process, the
-cheapest binary first (not in the order of the package names). One 40-second
+shortest first (but together for a binary whose startup, such as a
+`TestMain` that sets a database up, takes as long as the shortest of them: a
+process per test would cost more than the order saves). Within a step, each
+binary's tests run in one process, the cheapest binary first (not in the
+order of the package names). The text report gives how many processes a run
+started. One 40-second
 test in a package no longer runs for a mutant that a 0.1-second test kills,
 nor do a binary's half-second end-to-end tests, declared first, for a mutant
 that a millisecond unit test of another file or binary kills.

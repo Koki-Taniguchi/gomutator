@@ -187,14 +187,14 @@ func TestTextWhole(t *testing.T) {
 	r.Mutants[4].InScope = true
 	r.Mutants = append(r.Mutants, &engine.MutantResult{Key: "k6", File: "a.go", Func: "F", Status: engine.Ignored, InScope: true})
 	r.Since = "main"
-	r.Ran, r.Reused, r.Decided = 3, 2, 1
+	r.Ran, r.Reused, r.Decided, r.Processes = 3, 2, 1, 7
 	r.Timing = engine.Timing{Total: 1500 * time.Millisecond, List: 100 * time.Millisecond, Instrument: 200 * time.Millisecond,
 		Build: 300 * time.Millisecond, DryRun: 400 * time.Millisecond, Mutants: 500 * time.Millisecond}
 	r.Warnings = []string{"w1", "w2"}
 	want := "gomutator " + engine.Version + ": 6 mutants (in git diff main)\n" +
 		"  killed 1, timeout 0, not detected 1, not infected 1, not reached 1, compile error 0, pending 1, accepted 1\n" +
 		"  score 25.0% = reach 75.0% x strength 33.3%\n" +
-		"  ran 3, reused 2, decided without running 1; 1.50s (list 0.10s, instrument 0.20s, build 0.30s, dry run 0.40s, mutants 0.50s)\n" +
+		"  ran 3, reused 2, decided without running 1; 7 processes; 1.50s (list 0.10s, instrument 0.20s, build 0.30s, dry run 0.40s, mutants 0.50s)\n" +
 		"  warning: w1\n  warning: w2\n" +
 		"\nnot detected (1) - " + fixes[NotDetected] + ":\n  a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k2]\n" +
 		"\nnot infected (1) - " + fixes[NotInfected] + ":\n  a.go:4:9  F  EqualityOperator: x > 0 -> x >= 0  [k3]\n" +
@@ -293,6 +293,17 @@ func TestMTEWhole(t *testing.T) {
 			t.Errorf("mutant %d: reason %q", i, m.StatusReason)
 		}
 	}
+	// Any other reason, as it is: an accepted mutant's, a timeout's.
+	r.Mutants[1].Status, r.Mutants[1].Reason = engine.Timeout, engine.ReasonHitLimit
+	if path, err = MTE(filepath.Join(t.TempDir(), "again"), r); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"statusReason":"hit limit"`) {
+		t.Errorf("a timeout's reason: %s", b)
+	}
 	var tests []string
 	for _, f := range []string{"a_test.go", "b_test.go"} {
 		for _, tt := range rep.TestFiles[f].Tests {
@@ -304,10 +315,12 @@ func TestMTEWhole(t *testing.T) {
 	}
 }
 
-// TestAgentWhole: each gap with its fix and the source of its function,
-// indented JSON; no source when the scope's lines are not in the file.
+// TestAgentWhole: each gap with its fix and the source of its function, and
+// the warnings, indented JSON; no source when the scope's lines are not in
+// the file.
 func TestAgentWhole(t *testing.T) {
 	r := result(t)
+	r.Warnings = []string{"p: left out"}
 	var b bytes.Buffer
 	if err := Agent(&b, r); err != nil {
 		t.Fatal(err)
@@ -316,10 +329,14 @@ func TestAgentWhole(t *testing.T) {
 		t.Errorf("not indented: %.40q", b.String())
 	}
 	var out struct {
-		Gaps []AgentGap `json:"gaps"`
+		Warnings []string   `json:"warnings"`
+		Gaps     []AgentGap `json:"gaps"`
 	}
 	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
 		t.Fatal(err)
+	}
+	if len(out.Warnings) != 1 || out.Warnings[0] != "p: left out" {
+		t.Errorf("warnings %q", out.Warnings)
 	}
 	for _, g := range out.Gaps {
 		if g.FunctionSource != "func F(x int) bool {\n\treturn x > 0\n}" || g.Fix != fixes[g.Gap] {

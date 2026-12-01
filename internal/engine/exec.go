@@ -186,7 +186,7 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 		// A survivor holds while its tests are among the unchanged tests it
 		// survived: fewer tests kill no more. A kill without a failing test
 		// (a crash outside any test) and a timeout need the same tests.
-		if old.Reason != "" || old.Status != Survived && len(cands) != len(old.Covering) {
+		if old.Reason == ReasonNotInfected || old.Status != Survived && len(cands) != len(old.Covering) {
 			return false
 		}
 		for _, id := range cands {
@@ -274,6 +274,7 @@ type job struct {
 	scopeHash string
 	cost      float64
 	entered   map[string]bool // scope keys the mutant runs entered
+	reason    string          // of a timeout
 }
 
 // execute decides every mutant: from coverage, from the cache, or by running it.
@@ -501,7 +502,7 @@ func (e *engine) plan(j *job) []testRun {
 	}
 	e.mu.Unlock()
 	sort.Strings(siblings)
-	return planRuns(j.cands, j.killer, siblings, e.next.Tests)
+	return planRuns(j.cands, j.killer, siblings, e.next.Tests, e.next.Binaries)
 }
 
 // planRuns orders the runs of a mutant's tests cands so that a likely killer
@@ -512,8 +513,11 @@ func (e *engine) plan(j *job) []testRun {
 // first. The tests of one binary in a step run together in one process, the
 // cheapest binary first: a process runs its tests in the order of the
 // source, so a unit test that kills the mutant at once must not wait behind
-// slower tests, of its own binary or of another.
-func planRuns(cands []string, killer string, siblings []string, tests map[string]*TestState) []testRun {
+// slower tests, of its own binary or of another. A binary whose startup
+// (TestMain, a database to set up) takes as long as the shortest of its slow
+// tests runs them together: a process per test would cost more than the
+// order saves.
+func planRuns(cands []string, killer string, siblings []string, tests map[string]*TestState, bins map[string]*BinaryState) []testRun {
 	done := map[string]bool{}
 	var runs []testRun
 	add := func(ids []string) {
@@ -561,6 +565,17 @@ func planRuns(cands []string, killer string, siblings []string, tests map[string
 	add(fast)
 	sort.SliceStable(slow, func(a, b int) bool { return tests[slow[a]].Duration < tests[slow[b]].Duration })
 	for _, id := range slow {
+		t := tests[id]
+		if b := bins[t.Pkg]; b != nil && b.Startup >= t.Duration {
+			var same []string
+			for _, o := range slow {
+				if tests[o].Pkg == t.Pkg {
+					same = append(same, o)
+				}
+			}
+			add(same)
+			continue
+		}
 		add([]string{id})
 	}
 	return runs
@@ -597,7 +612,7 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 			}
 			return st
 		case Timeout:
-			st.Status = Timeout
+			st.Status, st.Reason = Timeout, j.reason
 			return st
 		}
 	}
@@ -804,7 +819,10 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 	}
 	e.mu.Unlock()
 	args = e.withShort(args)
-	run := func() *procResult { return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
+	run := func() *procResult {
+		e.processes.Add(1)
+		return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)
+	}
 	r := run()
 	if e.killed[w] && !r.timedOut && r.exit != 0 && ctx.Err() == nil {
 		r = run()
@@ -840,6 +858,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		return r
 	}
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
+	j.reason = v.reason
 	switch {
 	case v.stop != nil:
 		e.mu.Lock()

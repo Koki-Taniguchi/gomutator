@@ -49,14 +49,14 @@ func TestDecideRuns(t *testing.T) {
 		name     string
 		results  []*procResult
 		canceled bool
-		want     string // status killer own unconfirmed passed timeout
+		want     string // status killer own unconfirmed passed timeout, and a timeout's reason
 		calls    string
 		stop     string // part of the error that stops the run
 	}{
 		{"passes", []*procResult{pass}, false, "Survived  false false true 1s", "mutant 1s", ""},
 		{"times out, then passes", []*procResult{timedOut, pass}, false, "Survived  false false true 3s", "mutant 1s, mutant 3s", ""},
-		{"times out twice", []*procResult{timedOut, timedOut}, false, "Timeout  false false false 3s", "mutant 1s, mutant 3s", ""},
-		{"hit limit", []*procResult{hitLimit}, false, "Timeout  false false false 1s", "mutant 1s", ""},
+		{"times out twice", []*procResult{timedOut, timedOut}, false, "Timeout  false false false 3s time limit", "mutant 1s, mutant 3s", ""},
+		{"hit limit", []*procResult{hitLimit}, false, "Timeout  false false false 1s hit limit", "mutant 1s", ""},
 		{"fails twice", []*procResult{failA, failA}, false, "Killed TestA true false false 1s", "mutant 1s, mutant 1s", ""},
 		{"fails in a subtest", []*procResult{failSub, failSub}, false, "Killed TestA false false false 1s", "mutant 1s, mutant 1s", ""},
 		{"fails, then times out", []*procResult{failA, timedOut}, false, "Killed TestA true false false 1s", "mutant 1s, mutant 1s", ""},
@@ -75,6 +75,9 @@ func TestDecideRuns(t *testing.T) {
 		s := &script{results: c.results}
 		v := decideRuns(s.run, time.Second, func() bool { return c.canceled }, "p.test", "p")
 		got := fmt.Sprintf("%s %s %v %v %v %s", v.status, v.killer, v.own, v.unconfirmed, v.passed != nil, v.timeout)
+		if v.reason != "" {
+			got += " " + v.reason
+		}
 		if got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}

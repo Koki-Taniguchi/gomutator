@@ -124,8 +124,8 @@ func Text(out io.Writer, r *engine.Result) error {
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "  score %.1f%% = reach %.1f%% x strength %.1f%%\n", c.Score, c.Reach, c.Strength)
 	t := r.Timing
-	fmt.Fprintf(w, "  ran %d, reused %d, decided without running %d; %.2fs (list %.2fs, instrument %.2fs, build %.2fs, dry run %.2fs, mutants %.2fs)\n",
-		r.Ran, r.Reused, r.Decided, t.Total.Seconds(), t.List.Seconds(), t.Instrument.Seconds(), t.Build.Seconds(), t.DryRun.Seconds(), t.Mutants.Seconds())
+	fmt.Fprintf(w, "  ran %d, reused %d, decided without running %d; %d processes; %.2fs (list %.2fs, instrument %.2fs, build %.2fs, dry run %.2fs, mutants %.2fs)\n",
+		r.Ran, r.Reused, r.Decided, r.Processes, t.Total.Seconds(), t.List.Seconds(), t.Instrument.Seconds(), t.Build.Seconds(), t.DryRun.Seconds(), t.Mutants.Seconds())
 	for _, warn := range r.Warnings {
 		fmt.Fprintf(w, "  warning: %s\n", warn)
 	}
@@ -233,8 +233,11 @@ func MTE(dir string, r *engine.Result) (string, error) {
 			CoveredBy: m.CoveredBy,
 			Duration:  int(m.Duration * 1000),
 		}
-		if Gap(m) == NotInfected {
+		switch {
+		case Gap(m) == NotInfected:
 			mm.StatusReason = "not infected: no test reaches it with a value it changes"
+		case m.Reason != "":
+			mm.StatusReason = m.Reason // accepted, and why; a timeout's limit
 		}
 		f.Mutants = append(f.Mutants, mm)
 	}
@@ -286,9 +289,10 @@ type AgentGap struct {
 // and the tests that reach it. Re-check one with --only <id>.
 func Agent(w io.Writer, r *engine.Result) error {
 	out := struct {
-		Summary Counts     `json:"summary"`
-		Gaps    []AgentGap `json:"gaps"`
-	}{Summary: Count(r), Gaps: []AgentGap{}}
+		Summary  Counts     `json:"summary"`
+		Warnings []string   `json:"warnings,omitempty"` // packages left out, accepted mutants gone, ...
+		Gaps     []AgentGap `json:"gaps"`
+	}{Summary: Count(r), Warnings: r.Warnings, Gaps: []AgentGap{}}
 	sources := map[string][]string{}
 	for _, m := range r.Mutants {
 		gap := Gap(m)

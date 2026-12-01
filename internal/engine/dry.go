@@ -245,6 +245,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	}
 	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out)
 	start := time.Now()
+	e.processes.Add(1)
 	r := e.runBin(ctx, bin, e.withShort(args), d.list.Dir, env, 0)
 	wall := time.Since(start).Seconds()
 	if r.err != nil && ctx.Err() != nil {

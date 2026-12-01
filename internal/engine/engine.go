@@ -90,20 +90,30 @@ const (
 // ReasonNotInfected marks survivors no test reached with a value they change.
 const ReasonNotInfected = "not infected"
 
+// The reasons of a timeout: the runs went past the time limit twice, or the
+// mutant ran 100 times more often than in the whole dry run.
+const (
+	ReasonTimeLimit = "time limit"
+	ReasonHitLimit  = "hit limit"
+)
+
 // Result is the outcome of a run.
 type Result struct {
-	Root     string
-	Module   string
-	Mutants  []*MutantResult
-	Tests    map[string]*TestState
-	Scopes   map[string]instrument.Scope
-	Since    string
-	Only     bool
-	Reused   int // in-scope verdicts reused from the cache
-	Ran      int // mutants executed
-	Decided  int // mutants decided from coverage without running
-	Timing   Timing
-	Warnings []string
+	Root    string
+	Module  string
+	Mutants []*MutantResult
+	Tests   map[string]*TestState
+	Scopes  map[string]instrument.Scope
+	Since   string
+	Only    bool
+	Reused  int // in-scope verdicts reused from the cache
+	Ran     int // mutants executed
+	Decided int // mutants decided from coverage without running
+	// Processes is how many times a test binary was started: dry runs,
+	// mutant runs and their checks.
+	Processes int
+	Timing    Timing
+	Warnings  []string
 }
 
 // MutantResult is a mutant with its verdict.
@@ -169,6 +179,7 @@ type engine struct {
 	affected  map[string]bool   // test ids whose coverage was re-collected
 	bins      map[string]string // import path -> test binary
 	hits      map[string]int64  // mutant key -> dry run evaluations
+	processes atomic.Int64      // test binaries started
 
 	reusedSet, ranSet, decidedSet map[string]bool
 	serialAll                     map[string]bool // binaries whose mutants never overlap
@@ -290,6 +301,7 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	e.saveSnapshot()
+	e.result.Processes = int(e.processes.Load())
 	return e.result, nil
 }
 
