@@ -143,8 +143,8 @@ func TestEnvHash(t *testing.T) {
 	fields := []string{"go1.27", "darwin", "arm64", "", "", ""}
 	goMod := []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.0.0\n")
 	base := envHash(fields, false, goMod, nil)
-	// Fixed: a change starts every cache over (bump verdictRev for that).
-	if base != "0943b7866cfb967b" {
+	// Fixed: a change starts every cache over (bump cacheRev for that).
+	if base != "ba1169f9bf0e8e65" {
 		t.Errorf("hash %s", base)
 	}
 	differ := func(name, h string) {
@@ -168,25 +168,21 @@ func TestEnvHash(t *testing.T) {
 	}
 }
 
-// TestCachedSnapshot: a snapshot of another environment is dropped; one of
-// another coverage revision keeps the verdicts from runs only.
+// TestCachedSnapshot: a snapshot of another environment (another cacheRev
+// among them) is dropped whole, the verdicts of mutant runs too.
 func TestCachedSnapshot(t *testing.T) {
-	loaded := func(rev int) *Snapshot {
+	loaded := func() *Snapshot {
 		s := newSnapshot()
-		s.Env, s.CoverageRev = "env", rev
+		s.Env = "env"
 		s.Mutants["run"] = &MutantState{Status: Killed}
-		s.Mutants["decided"] = &MutantState{Status: NoCoverage}
 		return s
 	}
-	same := loaded(coverageRev)
+	same := loaded()
 	if got := cachedSnapshot(same, "env"); got != same {
-		t.Errorf("same environment and revision: %+v", got)
+		t.Errorf("same environment: %+v", got)
 	}
-	if got := cachedSnapshot(loaded(coverageRev), "other"); len(got.Mutants) != 0 || got.Env != "" {
+	if got := cachedSnapshot(loaded(), "other"); len(got.Mutants) != 0 || got.Env != "" {
 		t.Errorf("another environment: %+v", got)
-	}
-	if got := cachedSnapshot(loaded(coverageRev-1), "env"); len(got.Mutants) != 1 || got.Mutants["run"] == nil {
-		t.Errorf("another revision: %v", got.Mutants)
 	}
 }
 

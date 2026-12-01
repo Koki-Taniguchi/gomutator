@@ -210,7 +210,9 @@ mutants there are): accept the reported ones again after an upgrade.
    only the mutants those tests cover; an updated dependency only the tests
    whose binaries link it. Runs on different packages keep each other's
    verdicts: the module's packages a run is not given are probed, not
-   mutated, and a survivor holds for any of the tests it survived.
+   mutated, and a survivor holds for any of the tests it survived. A
+   snapshot made by a gomutator whose instrumentation or records differ is
+   not used: the first run after such an upgrade runs every mutant.
 
 Hits are credited to every test that is running at the time (between entering
 the test and its cleanup, excluding the time a parallel test waits) and to

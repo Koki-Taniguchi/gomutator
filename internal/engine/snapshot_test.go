@@ -25,7 +25,7 @@ func TestLoadSnapshot(t *testing.T) {
 		}
 		s := loadSnapshot(path)
 		if name == "no maps" {
-			if s.Env != "x" || s.CoverageRev != 0 || s.Hashes == nil || s.Packages == nil || s.Tests == nil || s.Binaries == nil || s.Mutants == nil {
+			if s.Env != "x" || s.Hashes == nil || s.Packages == nil || s.Tests == nil || s.Binaries == nil || s.Mutants == nil {
 				t.Errorf("%s: %+v", name, s)
 			}
 			continue

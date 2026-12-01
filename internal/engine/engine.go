@@ -34,15 +34,15 @@ import (
 // Version is the tool version.
 const Version = "0.1.1"
 
-// What a newer gomutator keeps of a snapshot. Bump verdictRev when what a
-// mutant does in a run changes: every cached verdict goes. Bump coverageRev
-// when the instrumentation or the dry run's records change: instrumentation
-// and coverage are made again, and the verdicts of mutant runs are kept, to be
-// reused only where the new coverage and fingerprints still support them.
-const (
-	verdictRev  = "5" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL
-	coverageRev = 26  // 2: NamedConstant; 3: no permissions, usage texts; 4: nor beside an error; 5: hits by site; 6: log.Fatal, stdout, errors that may be nil; 7: no FnValue a literal makes; 8: keys hash the original; 9: TestMain's end, quiet initializers; 10: io counts; 11: generic operators; 12: logical operands; 13: assignment operators; 14: float literals; 15: composite literals; 16: more swaps; 17: float literals by kind; 18: every os.Exit of the test files; 19: multiplications by a variable are not quiet; 20: the right operand alone; 21: calls with type arguments, slices.Min panics; 22: fewer equivalent mutants; 23: distinct keys, semicolons, the file's own lines, Examples end at m.Run(); 24: Ran in every TestMain, unnamed test parameters, any in unions, frames through function values, stat reads; 25: examples end only with m.Run(), outputs as go/doc reads them, directives hashed, calls are never the same operand, numbered alike variants; 26: stat reads by kind and permissions, m.Run() again, uninstrumented packages in their tests, tests as go test finds them, exact type sets, frames through values and in tests
-)
+// cacheRev is in the environment key (envHash): a snapshot made with another
+// starts over. Bump it with every change to the instrumentation, the runtime,
+// the dry run's records, what a mutant's run records, or the fingerprints.
+// Until 6, a second revision for the instrumentation and the dry run kept the
+// verdicts of mutant runs across its changes, to be reused where the new
+// coverage and fingerprints supported them; but changes to what a run
+// records or runs (stat reads, m.Run() again, function copies) went under it
+// too, and old verdicts were reused that the new version would not have made.
+const cacheRev = "6" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26)
 
 // Config is the configuration of a run.
 type Config struct {
@@ -631,15 +631,15 @@ func (e *engine) readPackages(list []*listPkg) error {
 	return nil
 }
 
-// envHash hashes what every verdict depends on: gomutator's verdict
-// revision, then fields (the Go version and platform, GOFLAGS, the build
+// envHash hashes what every verdict depends on: gomutator's cacheRev,
+// then fields (the Go version and platform, GOFLAGS, the build
 // tags, the cache key, the variables of --worker-env), --short, go.mod without its requirements (they count
 // by binary, inputs.go) and go.work. The packages given and the
 // instrumentation options are not here: they change which mutants there
 // are, not what a mutant does in a test.
 func envHash(fields []string, short bool, goMod, goWork []byte) string {
 	h := sha256.New()
-	for _, s := range append([]string{verdictRev}, fields...) {
+	for _, s := range append([]string{cacheRev}, fields...) {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
@@ -653,15 +653,11 @@ func envHash(fields []string, short bool, goMod, goWork []byte) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// cachedSnapshot returns what of the snapshot loaded holds in the
-// environment env: nothing if it was made in another, its verdicts from runs
-// if it was made with another coverage revision, else all of it.
+// cachedSnapshot returns the snapshot loaded if it was made in the
+// environment env (and so with this cacheRev), else an empty one.
 func cachedSnapshot(loaded *Snapshot, env string) *Snapshot {
-	switch {
-	case loaded.Env != env:
+	if loaded.Env != env {
 		return newSnapshot()
-	case loaded.CoverageRev != coverageRev:
-		return loaded.runVerdicts()
 	}
 	return loaded
 }

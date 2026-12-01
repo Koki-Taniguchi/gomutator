@@ -263,11 +263,14 @@ declarations without function bodies) of the module packages it depends on,
 the versions of the other modules it imports, whether it is only probed, and
 the instrumentation options.
 
-Two revisions decide what a newer gomutator keeps of a snapshot:
-`verdictRev` (what a mutant does in a run changed: every verdict goes) and
-`coverageRev` (the instrumentation or the dry run's records changed: they are
-made again, and the verdicts of mutant runs are kept where the new coverage
-and fingerprints support them).
+A newer gomutator keeps a snapshot only if `cacheRev` is the same (it is in
+the environment key): any change to the instrumentation, the runtime, the dry
+run's records, what a mutant's run records, or the fingerprints starts every
+cache over. A second revision once kept the verdicts of mutant runs across
+changes to the instrumentation and the dry run; but which changes leave an
+old verdict valid is hard to tell (a change to what a run reads or records
+leaves the old verdict without what the new one would have seen), and it
+kept some that the new version would not have made.
 
 ## Execution
 
