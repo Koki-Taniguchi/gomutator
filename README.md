@@ -99,7 +99,7 @@ with `--only <id>` after writing a test.
 | ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
 | StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |
-| MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s`; `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
+| MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s` (none with an empty prefix, suffix or cutset: the same call); `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts) |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |

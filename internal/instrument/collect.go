@@ -1023,7 +1023,18 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		}
 		return s
 	}
-	switch f := ast.Unparen(x.Fun).(type) {
+	fun, targs := ast.Unparen(x.Fun), "" // slices.Min[[]int]: the type arguments kept
+	switch ix := fun.(type) {
+	case *ast.IndexExpr:
+		fun, targs = ix.X, "["+c.text(ix.Index)+"]"
+	case *ast.IndexListExpr:
+		var parts []string
+		for _, t := range ix.Indices {
+			parts = append(parts, c.text(t))
+		}
+		fun, targs = ix.X, "["+strings.Join(parts, ", ")+"]"
+	}
+	switch f := fun.(type) {
 	case *ast.Ident:
 		b, ok := c.info.Uses[f].(*types.Builtin)
 		if !ok || (b.Name() != "min" && b.Name() != "max") || len(x.Args) < 2 {
@@ -1050,10 +1061,16 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			return nil, nil
 		}
 		full := fn.Pkg().Path() + "." + fn.Name()
-		if to, ok := callSwaps[full]; ok {
-			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + "(" + args() + ")", fun: id.Name + "." + to, weak: true})
+		// strings.TrimPrefix(s, ""), TrimSuffix(s, "") and s are the same.
+		empty := len(x.Args) == 2 && c.info.Types[x.Args[1]].Value != nil && c.info.Types[x.Args[1]].Value.Kind() == constant.String &&
+			constant.StringVal(c.info.Types[x.Args[1]].Value) == ""
+		same := empty && (strings.HasPrefix(fn.Name(), "Has") || strings.HasPrefix(fn.Name(), "Trim"))
+		if to, ok := callSwaps[full]; ok && !same {
+			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", fun: id.Name + "." + to + targs, weak: true})
+			// slices.Min of an empty slice panics, with its own name.
+			mayPanic = full == "slices.Min" || full == "slices.Max"
 		}
-		if callDrops[full] && len(x.Args) >= 1 && !x.Ellipsis.IsValid() {
+		if callDrops[full] && len(x.Args) >= 1 && !x.Ellipsis.IsValid() && !empty {
 			// The variant skips the call and the other arguments.
 			weak := full != "strings.TrimFunc"
 			for _, a := range x.Args[1:] {

@@ -70,8 +70,22 @@ func All(xs []int, s string, ok bool) (int, error) {
 	}
 }
 
-// TestCallSwaps: each swap of MethodExpression, both ways.
+// TestCallSwaps: each swap of MethodExpression, both ways, with the type
+// arguments written out; none where it is the same call (an empty prefix or
+// suffix).
 func TestCallSwaps(t *testing.T) {
+	res := instrumentSrc(t, "package p\n\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n\n"+
+		"func Typed(xs []int) int { return slices.Min[[]int](xs) }\n\n"+
+		"func Empty(s string) (string, bool, string) { return strings.TrimPrefix(s, \"\"), strings.HasSuffix(s, \"\"), strings.Trim(s, \"\") }\n", nil)
+	var calls []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "MethodExpression" {
+			calls = append(calls, m.Func+"|"+m.Replacement)
+		}
+	}
+	if fmt.Sprint(calls) != "[Typed|slices.Max[[]int](xs)]" {
+		t.Errorf("calls %v", calls)
+	}
 	got := mutantsOf(instrumentSrc(t, `package p
 
 import (

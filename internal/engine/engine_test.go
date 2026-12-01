@@ -625,6 +625,21 @@ func TestHotLoopInACommand(t *testing.T) {
 	}
 }
 
+// TestSwapThatPanicsOtherwise: slices.Min of an empty slice panics with its
+// own name, which a test can check: the swap to slices.Max is run, not
+// decided not infected.
+func TestSwapThatPanicsOtherwise(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nimport \"slices\"\n\nfunc M(v []int) int { return slices.Min(v) }\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n\t\"testing\"\n)\n\n" +
+			"func TestEmpty(t *testing.T) {\n\tdefer func() {\n\t\tif r := recover(); !strings.Contains(fmt.Sprint(r), \"Min\") {\n\t\t\tt.Fatal(r)\n\t\t}\n\t}()\n\tM(nil)\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "M", "MethodExpression", "slices.Max(v)"); m.Status != Killed {
+		t.Errorf("slices.Max(v): %s/%s, want Killed", m.Status, m.Reason)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {
