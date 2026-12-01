@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +38,44 @@ func NegI[T I](a T) T { return -a }
 	}
 	if fmt.Sprint(weak) != "map[Neg:false NegI:true]" {
 		t.Errorf("weak %v", weak)
+	}
+}
+
+// TestCopiesOnTheWayToCaller: a function from which the package's own calls
+// reach runtime.Caller (or another reader of the stack) gets no copy: the
+// reader sees its frame, by name. The others keep theirs.
+func TestCopiesOnTheWayToCaller(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import (
+	"runtime"
+	"runtime/debug"
+)
+
+type T struct{ n int }
+
+func where() string {
+	pc, _, _, _ := runtime.Caller(1)
+	return runtime.FuncForPC(pc).Name() + "x"
+}
+
+func Name(n int) string { return where() + "y" }
+
+func Outer(n int) string { return Name(n+1) + "z" }
+
+func (t T) Method() string { return Outer(t.n + 1) }
+
+func Stack(n int) int { return len(debug.Stack()) + n }
+
+func Double(x int) int { return x * 2 }
+`, nil)
+	var withCopy []string
+	for _, l := range strings.Split(string(res.Out), "\n") {
+		if strings.HasPrefix(l, "func ") && strings.Contains(l, ".Off(") {
+			withCopy = append(withCopy, strings.Fields(l)[1])
+		}
+	}
+	if fmt.Sprint(withCopy) != "[Double(x]" {
+		t.Errorf("copies of %v, want Double only", withCopy)
 	}
 }

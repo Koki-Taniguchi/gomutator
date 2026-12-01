@@ -157,6 +157,10 @@ func Instrument(pkg *Package, opts *Options) []*FileResult {
 		cs[i].collect()
 	}
 	setReaders(pkg, cs)
+	framed := framesSeen(pkg)
+	for _, c := range cs {
+		c.framed = framed
+	}
 	var out []*FileResult
 	for i, f := range pkg.Files {
 		out = append(out, instrumentFile(f, opts, cs[i]))

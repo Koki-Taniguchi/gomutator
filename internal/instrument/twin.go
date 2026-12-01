@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"go/ast"
+	"go/types"
 	"strconv"
 	"strings"
 )
@@ -42,9 +43,10 @@ func (c *collector) fastPaths(live []*site) string {
 // the statement that returns its result, or none ("" and "") when the copy
 // would differ in a way a test can see: a type-parameterized function or receiver, a
 // directive, an unnamed parameter, a direct recover (it only works in the
-// deferred function itself) or runtime.Caller (the copy adds a frame).
+// deferred function itself), or a frame a reader of the stack sees by name
+// (framesSeen: the copy is another function).
 func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
-	if d.Type.TypeParams != nil || d.Recv == nil && (d.Name.Name == "init" || d.Name.Name == "main") {
+	if d.Type.TypeParams != nil || d.Recv == nil && (d.Name.Name == "init" || d.Name.Name == "main") || c.framed[c.info.Defs[d.Name]] {
 		return "", ""
 	}
 	if d.Doc != nil {
@@ -56,7 +58,7 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 	}
 	src := func(n ast.Node) string { return string(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())]) }
 	body := src(d.Body)
-	if strings.Contains(body, "recover(") || strings.Contains(body, "runtime.Call") {
+	if strings.Contains(body, "recover(") {
 		return "", ""
 	}
 	if d.Recv != nil {
@@ -109,4 +111,63 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 		return decl, call + "; return"
 	}
 	return decl, "return " + call
+}
+
+// framesSeen returns the package's functions from which a reader of the
+// stack (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack)
+// is reached through the package's own functions: it sees their frames, and
+// a copy's is another function's. A reference counts as a call (a function
+// value may be called). Calls through an interface, and frames a function of
+// another package reads (a logger's source), are not followed.
+func framesSeen(pkg *Package) map[types.Object]bool {
+	callers := map[types.Object][]types.Object{} // a function -> the package's functions that refer to it
+	seen := map[types.Object]bool{}
+	var queue []types.Object
+	for _, f := range pkg.Files {
+		for _, d := range f.AST.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			fn := pkg.Info.Defs[fd.Name]
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				id, _ := n.(*ast.Ident)
+				g, ok := pkg.Info.Uses[id].(*types.Func)
+				switch {
+				case !ok:
+				case readsFrames(g):
+					if !seen[fn] {
+						seen[fn] = true
+						queue = append(queue, fn)
+					}
+				case g.Pkg() == pkg.Types:
+					callers[g.Origin()] = append(callers[g.Origin()], fn)
+				}
+				return true
+			})
+		}
+	}
+	for len(queue) > 0 {
+		g := queue[0]
+		queue = queue[1:]
+		for _, fn := range callers[g] {
+			if !seen[fn] {
+				seen[fn] = true
+				queue = append(queue, fn)
+			}
+		}
+	}
+	return seen
+}
+
+// readsFrames reports whether f reads the stack, with the functions' names.
+func readsFrames(f *types.Func) bool {
+	if f.Pkg() == nil {
+		return false // a method of error
+	}
+	switch f.Pkg().Path() + "." + f.Name() {
+	case "runtime.Caller", "runtime.Callers", "runtime.Stack", "runtime/debug.Stack", "runtime/debug.PrintStack":
+		return true
+	}
+	return false
 }

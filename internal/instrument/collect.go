@@ -85,16 +85,17 @@ type variant struct {
 }
 
 type collector struct {
-	pkg   *Package
-	info  *types.Info
-	file  *SourceFile
-	opts  *Options
-	tf    *token.File
-	tag   string
-	pfx   string // prefix of every identifier the instrumenter declares
-	arid  *aridMatcher
-	gen   bool
-	sites []*site
+	pkg    *Package
+	framed map[types.Object]bool // functions whose frames a reader of the stack sees (framesSeen)
+	info   *types.Info
+	file   *SourceFile
+	opts   *Options
+	tf     *token.File
+	tag    string
+	pfx    string // prefix of every identifier the instrumenter declares
+	arid   *aridMatcher
+	gen    bool
+	sites  []*site
 
 	scopes []Scope
 	decls  []ast.Node // the declaration of each scope
