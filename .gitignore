@@ -1,2 +1,5 @@
 .gomutator/
 /gomutator
+# a mutant of the -report-dir default ("" to "gomutator") writes here when
+# gomutator runs on itself
+/cmd/gomutator/gomutator/
