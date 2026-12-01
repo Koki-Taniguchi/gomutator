@@ -705,9 +705,14 @@ func typeSetBasics(iface *types.Interface) (bs []*types.Basic, only, restricted 
 		var ebs []*types.Basic
 		eonly := true
 		basic := func(t types.Type) {
-			if b, ok := t.Underlying().(*types.Basic); ok {
-				ebs = append(ebs, b)
-			} else {
+			switch u := t.Underlying().(type) {
+			case *types.Basic:
+				ebs = append(ebs, u)
+			case *types.Interface: // a constraint as a term (Floats | ~int): its types
+				sbs, sonly, r := typeSetBasics(u)
+				ebs = append(ebs, sbs...)
+				eonly = eonly && sonly && r
+			default:
 				eonly = false
 			}
 		}
