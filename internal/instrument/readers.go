@@ -100,10 +100,10 @@ func setReaders(pkg *Package, cs []*collector) {
 
 // quiet reports whether evaluating the initializers es does nothing but make
 // their values: no call (but a conversion of a basic value, len and cap), no
-// receive, nothing that can panic (an index or a slice of what is not a map,
-// a type assertion, a dereference, an integer division or a shift by a
-// variable, a comparison of values that are not basic). Function literals
-// are not run by it.
+// receive, nothing that can panic, once mutated too (an index or a slice of
+// what is not a map, a type assertion, a dereference, an integer division,
+// multiplication or shift by a variable, a comparison of values that are not
+// basic). Function literals are not run by it.
 func quiet(info *types.Info, es []ast.Expr) bool {
 	ok := true
 	for _, e := range es {
@@ -129,7 +129,7 @@ func quiet(info *types.Info, es []ast.Expr) bool {
 				ok = x.Op != token.ARROW
 			case *ast.BinaryExpr:
 				switch x.Op {
-				case token.QUO, token.REM:
+				case token.QUO, token.REM, token.MUL: // a mutant divides by what multiplies
 					ok = info.Types[x.Y].Value != nil || !isInteger(info.TypeOf(x))
 				case token.SHL, token.SHR:
 					ok = info.Types[x.Y].Value != nil

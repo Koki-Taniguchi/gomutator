@@ -212,8 +212,8 @@ package-level variable: its mutants are credited to the tests that ran a
 function reading the variable (or a variable initialized from it), as long as
 no such function runs during initialization, no test file names the variable,
 and the initializers only make their values (no call but a conversion, `len`
-and `cap`, nothing that can panic): a call can keep the value elsewhere, and
-a panic stops every test.
+and `cap`, nothing that can panic, once mutated too: `2 * n` becomes
+`2 / n`): a call can keep the value elsewhere, and a panic stops every test.
 
 ### Tests that share state
 

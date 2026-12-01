@@ -550,6 +550,10 @@ var list = []int{1}
 
 var first = list[0]
 
+var zero int
+
+var product = 2 * zero
+
 func Get(k string) int { return get(k) }
 
 func Size() int { return size }
@@ -564,8 +568,9 @@ func record(n int) int { return n }
 	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Get,p/p.go#Size" || strings.Join(tbl.Vars, ",") != "conv,get,idx,size,table" {
 		t.Errorf("table: %+v", tbl)
 	}
-	// What a call is given, it can keep; an index of a slice can panic.
-	for _, name := range []string{"var:limit", "var:registered", "var:list", "var:first"} {
+	// What a call is given, it can keep; an index of a slice can panic, and
+	// so can 2 / zero, a mutant of 2 * zero.
+	for _, name := range []string{"var:limit", "var:registered", "var:list", "var:first", "var:product"} {
 		if sc, ok := scopes[name]; !ok || sc.Local {
 			t.Errorf("%s: %+v, found %v", name, sc, ok)
 		}
