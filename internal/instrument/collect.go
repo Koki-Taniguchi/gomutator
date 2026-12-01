@@ -637,18 +637,74 @@ func underBasic(t types.Type) *types.Basic {
 // test can: the dry run decides infection with !=. Floats are not (-0.0 ==
 // 0.0, while 1/x and fmt tell them apart), nor are types without ==.
 func observable(t types.Type) bool {
-	b := underBasic(t)
-	return b != nil && b.Info()&(types.IsInteger|types.IsString|types.IsBoolean) != 0
+	return allBasic(t, types.IsInteger|types.IsString|types.IsBoolean)
 }
 
-func isNumeric(t types.Type) bool {
-	b := underBasic(t)
-	return b != nil && b.Info()&types.IsNumeric != 0
+func isNumeric(t types.Type) bool { return allBasic(t, types.IsNumeric) }
+
+func isInteger(t types.Type) bool { return allBasic(t, types.IsInteger) }
+
+// allBasic reports whether every type t can be is a basic type with one of
+// the info bits: t's underlying type, or every term of a type parameter's
+// type set (an operator valid for all of them is valid in generic code).
+func allBasic(t types.Type, info types.BasicInfo) bool {
+	bs, ok := basicsOf(t)
+	for _, b := range bs {
+		ok = ok && b.Info()&info != 0
+	}
+	return ok
 }
 
-func isInteger(t types.Type) bool {
-	b := underBasic(t)
-	return b != nil && b.Info()&types.IsInteger != 0
+// basicsOf returns the basic types t can be: its underlying type, or the
+// terms of a type parameter's type set; false when one is not basic, or the
+// set has no terms (any, a method set).
+func basicsOf(t types.Type) ([]*types.Basic, bool) {
+	if tp, ok := t.(*types.TypeParam); ok {
+		iface, ok := tp.Constraint().Underlying().(*types.Interface)
+		if !ok {
+			return nil, false
+		}
+		bs, ok := termBasics(iface)
+		return bs, ok && len(bs) > 0
+	}
+	if b := underBasic(t); b != nil {
+		return []*types.Basic{b}, true
+	}
+	return nil, false
+}
+
+// termBasics returns the basic types of the terms of iface's embedded
+// elements (a superset of its type set when several restrict it), or false
+// for a term that is not basic.
+func termBasics(iface *types.Interface) ([]*types.Basic, bool) {
+	var out []*types.Basic
+	for i := range iface.NumEmbeddeds() {
+		var terms []types.Type
+		switch e := iface.EmbeddedType(i).(type) {
+		case *types.Union:
+			for j := range e.Len() {
+				terms = append(terms, e.Term(j).Type())
+			}
+		default:
+			if sub, ok := e.Underlying().(*types.Interface); ok {
+				bs, ok := termBasics(sub)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, bs...)
+				continue
+			}
+			terms = append(terms, e)
+		}
+		for _, t := range terms {
+			b, ok := t.Underlying().(*types.Basic)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, b)
+		}
+	}
+	return out, true
 }
 
 func isZero(tv types.TypeAndValue) bool {
@@ -1204,6 +1260,15 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 // candidates are the values a function-value mutant returns for type t.
 func (c *collector) candidates(t types.Type) []string {
 	if _, ok := t.(*types.TypeParam); ok {
+		// Values of every type of its type set.
+		switch {
+		case allBasic(t, types.IsBoolean):
+			return []string{"true", "false"}
+		case allBasic(t, types.IsString):
+			return []string{`""`, `"xyzzy"`}
+		case allBasic(t, types.IsNumeric):
+			return []string{"0", "1"}
+		}
 		return nil
 	}
 	if types.Identical(t, types.Universe.Lookup("error").Type()) {

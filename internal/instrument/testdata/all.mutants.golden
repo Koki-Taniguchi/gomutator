@@ -119,29 +119,32 @@
 117 80:19-80:24 Kinds NamedConstant "limit" -> "4"
 119 81:3-81:49 Kinds ErrorReturn "return 0, \"\", errors.New(\"too long: \" + label)" -> "return 0, \"\", nil"
 120 81:28-81:40 Kinds StringLiteral "\"too long: \"" -> "\"\""
-121 93:23-95:3 Generic BlockStatement "{ sum += x }" -> "{}"
-124 99:1-104:2 Nil FnValue "func Nil" -> "return -1"
-123 99:1-104:2 Nil FnValue "func Nil" -> "return 1"
-122 99:1-104:2 Nil FnValue "func Nil" -> "return 0"
-127 100:5-100:13 Nil ConditionalExpression "p == nil" -> "false" weak
-126 100:5-100:13 Nil ConditionalExpression "p == nil" -> "true" weak
-125 100:5-100:13 Nil EqualityOperator "p == nil" -> "p != nil" weak
-128 103:9-103:16 Nil ArithmeticOperator "p.n % 3" -> "p.n * 3" weak
-129 103:15-103:16 Nil NumberLiteral "3" -> "4"
-130 103:15-103:16 Nil NumberLiteral "3" -> "2"
-132 106:19-106:20 var:table NumberLiteral "1" -> "0"
-131 106:19-106:20 var:table NumberLiteral "1" -> "2"
-133 106:22-106:23 var:table NumberLiteral "2" -> "3"
-134 106:22-106:23 var:table NumberLiteral "2" -> "1"
-136 106:25-106:26 var:table NumberLiteral "3" -> "2"
-135 106:25-106:26 var:table NumberLiteral "3" -> "4"
-137 108:12-108:26 var:size ArithmeticOperator "len(table) * 2" -> "len(table) / 2" weak
-138 108:25-108:26 var:size NumberLiteral "2" -> "3"
-139 108:25-108:26 var:size NumberLiteral "2" -> "1"
-142 112:1-112:50 Lookup FnValue "func Lookup" -> "return -1"
-140 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
-141 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
-143 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
+121 91:1-97:2 Generic FnValue "func Generic" -> "return 0"
+122 91:1-97:2 Generic FnValue "func Generic" -> "return 1"
+123 93:23-95:3 Generic BlockStatement "{ sum += x }" -> "{}"
+124 94:3-94:11 Generic AssignmentOperator "sum += x" -> "sum -= x"
+127 99:1-104:2 Nil FnValue "func Nil" -> "return -1"
+126 99:1-104:2 Nil FnValue "func Nil" -> "return 1"
+125 99:1-104:2 Nil FnValue "func Nil" -> "return 0"
+130 100:5-100:13 Nil ConditionalExpression "p == nil" -> "false" weak
+129 100:5-100:13 Nil ConditionalExpression "p == nil" -> "true" weak
+128 100:5-100:13 Nil EqualityOperator "p == nil" -> "p != nil" weak
+131 103:9-103:16 Nil ArithmeticOperator "p.n % 3" -> "p.n * 3" weak
+132 103:15-103:16 Nil NumberLiteral "3" -> "4"
+133 103:15-103:16 Nil NumberLiteral "3" -> "2"
+135 106:19-106:20 var:table NumberLiteral "1" -> "0"
+134 106:19-106:20 var:table NumberLiteral "1" -> "2"
+136 106:22-106:23 var:table NumberLiteral "2" -> "3"
+137 106:22-106:23 var:table NumberLiteral "2" -> "1"
+139 106:25-106:26 var:table NumberLiteral "3" -> "2"
+138 106:25-106:26 var:table NumberLiteral "3" -> "4"
+140 108:12-108:26 var:size ArithmeticOperator "len(table) * 2" -> "len(table) / 2" weak
+141 108:25-108:26 var:size NumberLiteral "2" -> "3"
+142 108:25-108:26 var:size NumberLiteral "2" -> "1"
+145 112:1-112:50 Lookup FnValue "func Lookup" -> "return -1"
+143 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
+144 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
+146 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []

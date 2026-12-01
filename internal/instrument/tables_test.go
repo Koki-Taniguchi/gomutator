@@ -480,3 +480,51 @@ func TestStartingIn(t *testing.T) {
 		}
 	}
 }
+
+// TestGenericOperators: in generic code, an operator is mutated when the
+// replacement is valid for every type of the type set; FnValue returns
+// values of every type of it.
+func TestGenericOperators(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type Stringer interface{ String() string }
+
+type Ints interface {
+	comparable
+	~int | ~int64
+}
+
+func Any[T any](a T) T { return a }
+
+func Concat[T ~int | ~string](a, b T) T { return a + b }
+
+func Rem[T Ints](a, b T) T { return a % b }
+
+func Quo[T ~int | ~float64](a, b T) T { return a / b }
+
+func Bits[T interface{ ~uint8; Stringer }](a, b T) T { return a & b }
+
+func Words[T ~string](a, b T) T { return a + b }
+`, nil))
+	var ops []string
+	for k := range got {
+		if !strings.Contains(k, "|FnValue|") {
+			ops = append(ops, k)
+		}
+	}
+	sort.Strings(ops)
+	want := "[Bits|BitwiseOperator|a & b|a | b Quo|ArithmeticOperator|a / b|a * b Rem|ArithmeticOperator|a % b|a * b]"
+	if fmt.Sprint(ops) != want {
+		t.Errorf("operators:\n%v\nwant:\n%s", ops, want)
+	}
+	for _, k := range []string{"Words|FnValue|func Words|return \"xyzzy\"", "Rem|FnValue|func Rem|return 1"} {
+		if !got[k] {
+			t.Errorf("missing %s", k)
+		}
+	}
+	for k := range got {
+		if strings.HasPrefix(k, "Any|") || strings.HasPrefix(k, "Concat|FnValue") {
+			t.Errorf("a value not of every type: %s", k)
+		}
+	}
+}

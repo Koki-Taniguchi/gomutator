@@ -109,6 +109,11 @@ with `--only <id>` after writing a test.
 | NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, a file permission, nor a value another `case` has) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
+In generic code, an operator on a type parameter is mutated when the
+replacement is valid for every type of its type set (`a + b`→`a - b` for
+`T ~int | ~float64`, not for `T ~int | ~string`), and FnValue returns a value
+of every type of it.
+
 Literals returned beside an error that is not nil are not mutated: a caller
 that checks the error never looks at them. The error is known not to be nil
 when it is new (`errors.New`, `fmt.Errorf`, a composite literal), a

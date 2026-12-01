@@ -735,3 +735,20 @@ func TestEnteredOnlyUnderMutant(t *testing.T) {
 		t.Errorf("x != 0 once hidden returns 1: %s/%s, want Survived", m.Status, m.Reason)
 	}
 }
+
+// TestGenericsRun: the operators valid for every type of a type parameter's
+// type set are mutated in generic code, which compiles and runs.
+func TestGenericsRun(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"num/num.go": "package num\n\ntype Number interface{ ~int | ~float64 }\n\nfunc Add[T Number](a, b T) T { return a + b }\n\n" +
+			"func Sum[T ~int](xs []T) T {\n\tvar s T\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn s\n}\n",
+		"num/num_test.go": "package num\n\nimport \"testing\"\n\nfunc TestNum(t *testing.T) {\n\tif Add(2, 3) != 5 || Add(0.5, 1.0) != 1.5 || Sum([]int{1, 2}) != 3 {\n\t\tt.Fatal(Add(2, 3), Sum([]int{1, 2}))\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, c := range [][3]string{{"Add", "ArithmeticOperator", "a - b"}, {"Sum", "AssignmentOperator", "s -= x"}, {"Add", "FnValue", "return 1"}} {
+		if m := find(t, res, c[0], c[1], c[2]); m.Status != Killed {
+			t.Errorf("%s %s: %s/%s, want Killed", c[0], c[2], m.Status, m.Reason)
+		}
+	}
+}
