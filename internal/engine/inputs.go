@@ -79,28 +79,48 @@ func goModHeader(b []byte) string {
 	return strings.Join(keep, "\n")
 }
 
-// testLogReads parses a test log written in dir by a process of worker: the files the tests opened
-// (file:) or stat'ed (stat:) and the environment variables they read (env:),
-// as keys for readHash. Temporary directories, the cache, GOROOT, the module
-// cache (its files change with the module versions) and the runtime's own
-// variables are left out. A path can be named through a symbolic link or
-// after it (filepath.EvalSymlinks: /var and /private/var on macOS): both
-// count.
+// testLogReads parses a test log written in dir by a process of worker: the
+// files the tests opened (file:) or stat'ed (stat:), the directories they
+// changed to (stat:, as go test's cache takes them: what they are, not what
+// they hold) and the environment variables they read (env:), as keys for
+// readHash. Temporary directories, the cache, GOROOT, the module cache (its
+// files change with the module versions) are left out, and so are the
+// variables that pick the temporary directory and the worker's own
+// (--worker-env). A path can be named through a symbolic link or after it
+// (filepath.EvalSymlinks: /var and /private/var on macOS): both count. ok
+// is false for a log that is not whole as go test's cache takes it: its
+// header, then lines of an operation it knows and a name, the last with its
+// line break.
 func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bool, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false // removed, or never written: what the tests read is not known
 	}
-	// Whole as go test's cache takes it: the header testing writes first,
-	// and a line break last (testlogMagic in cmd/go/internal/test).
-	if !bytes.HasPrefix(b, []byte("# test log\n")) || b[len(b)-1] != '\n' {
+	// The header testing writes first, and a line break last (testlogMagic
+	// and computeTestInputsID in cmd/go/internal/test).
+	b, ok = bytes.CutPrefix(b, []byte("# test log\n"))
+	if !ok || len(b) > 0 && b[len(b)-1] != '\n' {
 		return nil, false
 	}
 	e.readDirsOnce.Do(e.setReadDirs)
 	roots := e.readRoots
-	skipDirs := slices.Concat(e.readSkip, e.readTemp[worker%len(e.readTemp)])
-	inner := slices.Concat(e.readInner, e.readTempInner[worker%len(e.readTempInner)])
-	skipEnv := map[string]bool{"TMPDIR": true, "GOTMPDIR": true, "TMP": true, "TEMP": true}
+	// The worker's temporary directories, a relative one as its tests have
+	// it: under the directory they run in.
+	var temp []string
+	for _, d := range e.readTemp[worker%len(e.readTemp)] {
+		if !filepath.IsAbs(d) {
+			d = filepath.Join(dir, d)
+		}
+		temp = append(temp, d)
+	}
+	tempAll, tempInner := e.resolvedDirs(temp)
+	skipDirs := slices.Concat(e.readSkip, tempAll)
+	inner := slices.Concat(e.readInner, tempInner)
+	// os.TempDir reads TMPDIR on Unix (Windows asks the system: TMP and
+	// TEMP are read by no one but a test), and t.TempDir GOTMPDIR, for a
+	// test that only makes a temporary file; the worker's own variables
+	// have values readHash cannot see.
+	skipEnv := map[string]bool{"GOTMPDIR": true, "TMPDIR": runtime.GOOS != "windows"}
 	for _, kv := range e.cfg.WorkerEnv {
 		name, _, _ := strings.Cut(kv, "=")
 		skipEnv[name] = true
@@ -108,11 +128,17 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 	reads = map[string]bool{}
 	cwd := dir
 	for l := range bytes.Lines(b) { // a line of any length
-		op, arg, ok := strings.Cut(strings.TrimSuffix(string(l), "\n"), " ")
+		line := strings.TrimSuffix(string(l), "\n")
+		if line == "" {
+			continue // as go test's cache does: testing writes none
+		}
+		op, arg, ok := strings.Cut(line, " ")
 		if !ok {
-			continue
+			return nil, false
 		}
 		switch op {
+		default:
+			return nil, false
 		case "getenv":
 			if !skipEnv[arg] && !strings.HasPrefix(arg, "GOMUTATOR_") {
 				reads["env:"+arg] = true
@@ -122,68 +148,112 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 			if !filepath.IsAbs(raw) {
 				raw = cwd + string(filepath.Separator) + raw
 			}
-			p := filepath.Clean(raw)
-			// A ".." after a link names the parent of where the link leads,
-			// as the OS resolves it, not the link's: Clean would name another
-			// file. Such a path is kept as the test named it, for readHash to
-			// open as the test did (as the links are then); where it leads
-			// now decides whether it is left out.
-			named := "" // the key's path, where not where it leads
-			if slices.Contains(strings.Split(filepath.ToSlash(arg), "/"), "..") {
-				real, err := filepath.EvalSymlinks(raw)
-				if clean, _ := filepath.EvalSymlinks(p); err == nil && real != clean {
-					p, named = real, raw
-				}
+			if op == "chdir" { // os.Getwd's name, as the next relative ones are under
+				cwd = raw
 			}
-			if op == "chdir" {
-				cwd = p
+			key, at, known := e.readKey(raw, arg, roots)
+			switch {
+			case !known: // where a ".." leads is not known: kept
+			case at != "":
+				if under(at, inner) {
+					continue
+				}
+			case under(outside(raw, arg), skipDirs):
 				continue
 			}
-			// A stat sees that a directory is one, not what it holds.
-			kind := map[string]string{"open": "file:", "stat": "stat:"}[op]
-			// The module's files count even where the module is under a
-			// directory skipped (a module in the temporary directory).
-			if r, ok := relTo(roots, p); ok {
-				if !under(filepath.Join(e.root, r), inner) {
-					reads[kind+cmp.Or(named, filepath.ToSlash(r))] = true
-				}
-				continue
-			}
-			if !under(p, skipDirs) {
-				reads[kind+cmp.Or(named, p)] = true
-			}
+			// A stat sees that a directory is one, not what it holds; so
+			// does a chdir.
+			reads[map[string]string{"open": "file:", "stat": "stat:", "chdir": "stat:"}[op]+key] = true
 		}
 	}
 	return reads, true
 }
 
+// dotDot reports whether name has a ".." element.
+func dotDot(name string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(name), "/"), "..")
+}
+
+// readKey returns the key of path raw (absolute, as the OS opens it), which
+// the test named arg: relative to the module's root where it is there.
+// at is, for a module's file, where it is in the module (the root joined to
+// it), for the directories inside it left out; "" for one outside.
+//
+// A path with a ".." element is kept as the test named it (only the root
+// left out), whether where it leads is there yet or not, or is the file
+// Clean names now: after a link, the OS takes ".." from where the link
+// leads, so for readHash to open what the test did, as the links are then,
+// the name must stay. Where it leads now decides whether it is left out:
+// known is false where it leads nowhere (it is kept).
+func (e *engine) readKey(raw, arg string, roots []string) (key, at string, known bool) {
+	if !dotDot(arg) {
+		p := filepath.Clean(raw)
+		// The module's files count even where the module is under a
+		// directory skipped (a module in the temporary directory).
+		if r, ok := relTo(roots, p); ok {
+			return filepath.ToSlash(r), filepath.Join(e.root, r), true
+		}
+		return p, "", true
+	}
+	key = raw
+	for _, root := range roots {
+		if prefix := strings.TrimSuffix(root, string(filepath.Separator)) + string(filepath.Separator); root != "" && strings.HasPrefix(raw, prefix) {
+			key = filepath.ToSlash(strings.TrimPrefix(raw, prefix))
+			break
+		}
+	}
+	real, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		return key, "", false
+	}
+	if r, ok := relTo(roots, real); ok {
+		return key, filepath.Join(e.root, r), true
+	}
+	return key, "", true
+}
+
+// outside returns where path raw, which the test named arg, is outside the
+// module, for the directories left out: where it leads for a ".." path
+// (readKey found it leads somewhere), else its clean name.
+func outside(raw, arg string) string {
+	if dotDot(arg) {
+		if real, err := filepath.EvalSymlinks(raw); err == nil {
+			return real
+		}
+	}
+	return filepath.Clean(raw)
+}
+
 // setReadDirs sets, once a run, the directories testLogReads takes the
 // reads against: the module's root, the directories left out, and those of
 // them inside the module (the cache, a TMPDIR there); for each worker, its
-// temporary directories (workerTemp), which only its tests' logs leave out.
-// Each also as its links resolve ("" where it does not: under and relTo skip
-// it).
+// temporary directories (workerTemp), which only its tests' logs leave out,
+// as the tests have them (testLogReads resolves them: a relative one is
+// under the directory the tests run in).
 func (e *engine) setReadDirs() {
 	real, _ := filepath.EvalSymlinks(e.root)
 	e.readRoots = []string{e.root, real}
-	resolved := func(dirs []string) (all, inner []string) {
-		for _, d := range dirs {
-			real, _ := filepath.EvalSymlinks(d)
-			all = append(all, d, real)
-		}
-		for _, d := range all {
-			if r, ok := relTo(e.readRoots, d); ok && r != "." {
-				inner = append(inner, filepath.Join(e.root, r))
-			}
-		}
-		return all, inner
-	}
-	e.readSkip, e.readInner = resolved([]string{e.cache, e.goroot, e.modCache, "/dev", "/proc", "/sys"})
+	e.readSkip, e.readInner = e.resolvedDirs([]string{e.cache, e.goroot, e.modCache, "/dev", "/proc", "/sys"})
 	n := max(e.cfg.Jobs, 1)
-	e.readTemp, e.readTempInner = make([][]string, n), make([][]string, n)
+	e.readTemp = make([][]string, n)
 	for w := range n {
-		e.readTemp[w], e.readTempInner[w] = resolved(workerTemp(e.workerEnv(w)))
+		e.readTemp[w] = workerTemp(e.workerEnv(w))
 	}
+}
+
+// resolvedDirs returns dirs, each also as its links resolve ("" where it
+// does not: under and relTo skip it), and those of them inside the module.
+func (e *engine) resolvedDirs(dirs []string) (all, inner []string) {
+	for _, d := range dirs {
+		real, _ := filepath.EvalSymlinks(d)
+		all = append(all, d, real)
+	}
+	for _, d := range all {
+		if r, ok := relTo(e.readRoots, d); ok && r != "." {
+			inner = append(inner, filepath.Join(e.root, r))
+		}
+	}
+	return all, inner
 }
 
 // workerTemp returns the temporary directories of a process with
@@ -254,7 +324,8 @@ func (e *engine) readHash(key string) string {
 	}
 	p := filepath.FromSlash(name)
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(e.root, p)
+		// Not Join, which would Clean a ".." away (readKey).
+		p = strings.TrimSuffix(e.root, string(filepath.Separator)) + string(filepath.Separator) + p
 	}
 	if kind == "stat" {
 		lst, err := os.Lstat(p)

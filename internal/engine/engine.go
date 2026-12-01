@@ -208,7 +208,7 @@ type engine struct {
 	hashMu                         sync.Mutex                 // next.Hashes and hashesChanged (fileHash)
 	readDirsOnce                   sync.Once                  // setReadDirs
 	readRoots, readSkip, readInner []string                   // testLogReads
-	readTemp, readTempInner        [][]string                 // by worker (setReadDirs)
+	readTemp                       [][]string                 // by worker, as the tests have them (setReadDirs)
 	scopeKillers                   map[string]map[string]bool // scope key -> tests that killed its mutants
 	sharedDirs                     map[string]bool            // package dirs of SerialOn packages
 	hashesChanged                  bool
@@ -779,13 +779,17 @@ func (e *engine) hashInputs() (string, error) {
 // last one while its size, modification time and change time are the same.
 // What is not a regular file (a directory a link names, a named pipe, a
 // device) is hashed by its kind: it holds no content to read, and reading a
-// pipe blocks until someone writes.
+// pipe blocks until someone writes. A path with ".." is kept by its name:
+// rel would Clean it to another file's (readKey).
 func (e *engine) fileHash(path string) (string, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
 	rel := e.rel(path)
+	if dotDot(path) {
+		rel = filepath.ToSlash(path)
+	}
 	fh := FileHash{Size: st.Size(), ModTime: st.ModTime().UnixNano(), CTime: changeTime(st)}
 	// The workers hash what their mutant runs read at once (runJob): they
 	// share the table, not the reading.

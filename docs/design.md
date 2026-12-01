@@ -292,7 +292,10 @@ always run.
   opened by its content, a directory by its entries' names and kinds and
   whether it could be read, a special file by its
   kind; one stat'ed by its kind and permissions, and a regular file's
-  content, not a directory's times or names), the files of the module's
+  content, not a directory's times or names, and so a directory changed to;
+  a path with `..` as the test named it, which after a link is not what
+  Clean names; a log with a line testing does not write is not whole, as
+  for go test's cache), the files of the module's
   packages left uninstrumented that the binary links and the files besides
   Go (C, assembly, headers) of every package it links, and the
   versions of the modules the binary links (the files of a package, for a

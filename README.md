@@ -313,7 +313,10 @@ what `golang.org/x/tools/go/packages` does internally.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,
-  `t.TempDir()`) is not tracked, nor what `TestMain` reads outside
+  `t.TempDir()`; a relative one under the package's directory) is not
+  tracked, nor the values of the variables that pick it (`TMPDIR` but on
+  Windows, `GOTMPDIR`; `TMP` and `TEMP` count: only the system reads them,
+  on Windows) and of those `--worker-env` sets, nor what `TestMain` reads outside
   `m.Run()` (Go's test log covers `m.Run()` only), nor the times of files
   and directories (`ModTime`), nor where a link points (`os.Readlink`, which
   the test log does not name), nor the names of files read that hold a line

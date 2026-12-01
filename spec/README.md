@@ -106,8 +106,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   writes as the binary ends, and which counts one `*testing.M` only),
   and one that left no log to read, or one cut short (`TestMain` removed or
   cut it: the log must start with testing's header and end with a line
-  break, as go test's own cache takes it; the same for its dry run; a log
-  cut back to whole lines is outside the model). A run that ended at the
+  break, and each line be an operation testing writes and a name, as go
+  test's own cache takes it; the same for its dry run; a log cut back to
+  whole lines is outside the model). A run that ended at the
   panic of a test, or of a literal given to `t.Run`, which no cleanup of it
   skipped (the runtime notes both), is the exception: the runtime writes
   the test log out as the top-level test's last cleanup runs, the last of
@@ -122,7 +123,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   that test (`PanicMark`), and the dry run reads testing's own lines only (the
   marked ones of `-test.v=test2json`). What a worker's tests read under
   the temporary directories that worker's processes get counts for no other
-  worker; and a path through a link and `..` is kept as the test named it.
+  worker; a path with `..` is kept as the test named it, whatever it leads
+  to as the log is read (a link can point elsewhere later, the file be made);
+  a directory a test changed to counts as a stat of it, as go test's cache
+  takes it.
   What a stat sees of a file is its kind and permissions and, for a regular
   file, its content; of a directory its kind and permissions only, not its
   times nor its entries (an editor's save changes those, and resolving a

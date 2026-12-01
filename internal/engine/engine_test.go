@@ -1284,6 +1284,141 @@ func TestPos(t *testing.T) {
 	}
 }
 
+// TestTestLogInputs: what a mutant's tests read only under it, as the test
+// log has it, decides whether its verdict holds after a change, as the
+// mutant applied by hand decides: a file through a link and "..", not there
+// yet; a directory changed to; TEMP, which on Unix picks no temporary
+// directory; a file read, in a log TestMain garbled after m.Run() (it is
+// not whole: blind).
+func TestTestLogInputs(t *testing.T) {
+	endToEnd(t)
+	const calc = "package calc\n\nfunc F(x int) bool { return x == 0 }\n"
+	for _, c := range []struct {
+		name, test string
+		setup      func(t *testing.T, dir string) // before the first run
+		change     func(t *testing.T, dir string) // after it: x != 0 survives
+	}{
+		{"a path through a link and ..", `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestF(t *testing.T) {
+	if F(1) {
+		b, err := os.ReadFile("redir/../mode")
+		if err != nil || string(b) == "a" {
+			t.Fatal("mode")
+		}
+	}
+}
+`, func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "calc", "mode"), []byte("a"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "calc", "d", "inner"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join("d", "inner"), filepath.Join(dir, "calc", "redir")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "calc", "d", "mode"), []byte("b"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory changed to", `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestF(t *testing.T) {
+	if F(1) {
+		wd, _ := os.Getwd()
+		if os.Chdir("gate") == nil {
+			t.Cleanup(func() { _ = os.Chdir(wd) })
+			t.Fatal("gate")
+		}
+	}
+}
+`, func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "calc", "gate"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "calc", "gate")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"TEMP", `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestF(t *testing.T) {
+	if F(1) && os.Getenv("TEMP") == "a" {
+		t.Fatal("TEMP")
+	}
+}
+`, func(t *testing.T, _ string) { t.Setenv("TEMP", "a") }, func(t *testing.T, _ string) { t.Setenv("TEMP", "b") }},
+		{"a log TestMain garbled", `package calc
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if f := flag.Lookup("test.testlogfile"); f != nil && f.Value.String() != "" {
+		if b, err := os.ReadFile(f.Value.String()); err == nil {
+			_ = os.WriteFile(f.Value.String(), bytes.ReplaceAll(b, []byte("open mode\n"), []byte("xpen mode\n")), 0o644)
+		}
+	}
+	os.Exit(code)
+}
+
+func TestF(t *testing.T) {
+	if F(1) {
+		if b, _ := os.ReadFile("mode"); string(b) == "a" {
+			t.Fatal("mode a")
+		}
+	}
+}
+`, func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "calc", "mode"), []byte("a"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "calc", "mode"), []byte("b"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := module(t, map[string]string{"calc/calc.go": calc, "calc/calc_test.go": c.test})
+			c.setup(t, dir)
+			if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
+				t.Fatalf("x != 0: %s, want Killed", s)
+			}
+			c.change(t, dir)
+			if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+				t.Errorf("x != 0 after the change: %s (reused %v), want Survived", m.Status, m.Reused)
+			}
+			if s := find(t, run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() }), "F", "EqualityOperator", "x != 0").Status; s != Survived {
+				t.Errorf("x != 0 without the cache: %s, want Survived", s)
+			}
+		})
+	}
+}
+
 // TestPanicInATestReused: a mutant that makes a subtest panic (a division
 // by zero) kills it, and the run goes on to its end: its records and test
 // log are whole, and the verdict is reused when nothing changed.
