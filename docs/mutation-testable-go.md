@@ -154,6 +154,11 @@ cache tests skip, so the hashes they relied on got unit tests
 (`TestHashInputs`, `TestStaleTests`), and the differential test of the
 instrumentation got a golden file (pattern 4).
 
+An assertion added to an end-to-end test that already runs costs nothing:
+the test reached the code anyway. `TestShort` does a cold run; it now also
+checks that every phase reports its time, which no test looked at, and kills
+the mutants that drop a timing.
+
 ### 7. Both sides of every boundary
 
 `x > 0` has the mutants `x >= 0`, `x <= 0`, `true`, `false`. A test with
