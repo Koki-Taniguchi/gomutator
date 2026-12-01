@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Koki-Taniguchi/gomutator/internal/engine"
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 	"github.com/Koki-Taniguchi/gomutator/internal/report"
 )
 
@@ -243,5 +247,73 @@ func TestGate(t *testing.T) {
 		if code, msg := gate(c.counts, c.opts); code != c.code || msg != c.msg {
 			t.Errorf("%+v %+v: %d %q", c.counts, c.opts, code, msg)
 		}
+	}
+}
+
+// fakeEngine replaces the engine for the test: it returns res and err, and
+// keeps the configuration it was given.
+func fakeEngine(t *testing.T, res *engine.Result, err error) *engine.Config {
+	t.Helper()
+	var got engine.Config
+	old := runEngine
+	runEngine = func(_ context.Context, cfg engine.Config) (*engine.Result, error) {
+		got = cfg
+		return res, err
+	}
+	t.Cleanup(func() { runEngine = old })
+	return &got
+}
+
+// TestRun: what the command does with the engine's result: the reports, on
+// which stream, and the exit code. The engine is a fake.
+func TestRun(t *testing.T) {
+	root := t.TempDir()
+	res := &engine.Result{Root: root, Module: "example.com/m", Mutants: []*engine.MutantResult{
+		{Mutant: instrument.Mutant{Key: "k1", File: "p/p.go", Func: "F", Mutator: "ArithmeticOperator", Original: "a + b", Replacement: "a - b", Line: 3, Col: 9}, Status: engine.Killed, InScope: true, KilledBy: []string{"p#TestF"}},
+		{Mutant: instrument.Mutant{Key: "k2", File: "p/p.go", Func: "F", Mutator: "FnValue", Original: "func F", Replacement: "return 0", Line: 3, Col: 1}, Status: engine.Survived, InScope: true},
+	}}
+	cfg := fakeEngine(t, res, nil)
+
+	code, stdout, stderr := gomutator(t, "-q", "./p")
+	if code != exitOK || !strings.HasPrefix(stdout, "gomutator ") || stderr != "" || fmt.Sprint(cfg.Patterns) != "[./p]" {
+		t.Errorf("text: exit %d\nstdout %q\nstderr %q\npatterns %v", code, stdout, stderr, cfg.Patterns)
+	}
+	code, stdout, stderr = gomutator(t, "-q", "-reporter", "agent", "-reporter", "text")
+	if code != exitOK || !strings.HasPrefix(stdout, "{") || !strings.Contains(stderr, "gomutator ") {
+		t.Errorf("agent and text: exit %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	code, _, stderr = gomutator(t, "-q", "-reporter", "json")
+	if _, err := os.Stat(filepath.Join(root, ".gomutator", "report", "mutation.json")); err != nil || code != exitOK || !strings.Contains(stderr, "gomutator: wrote ") {
+		t.Errorf("json: exit %d, %v\n%s", code, err, stderr)
+	}
+	if code, _, _ := gomutator(t, "-q", "-fail-on-survived"); code != exitGate {
+		t.Errorf("-fail-on-survived: exit %d", code)
+	}
+	if code, _, stderr := gomutator(t, "-q", "-min-score", "60"); code != exitGate || stderr != "gomutator: score 50.0% is below -min-score 60.0%\n" {
+		t.Errorf("-min-score: exit %d, %q", code, stderr)
+	}
+	if code, _, _ := gomutator(t, "-reporter", "nope"); code != exitError {
+		t.Errorf("a bad command line: exit %d", code)
+	}
+
+	// A report that cannot be written is an error.
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := gomutator(t, "-q", "-reporter", "json", "-report-dir", filepath.Join(blocked, "dir")); code != exitError || !strings.HasPrefix(stderr, "gomutator: ") {
+		t.Errorf("unwritable report: exit %d, %q", code, stderr)
+	}
+}
+
+// TestRunErrors: an engine error exits 1, failing tests without mutants 4.
+func TestRunErrors(t *testing.T) {
+	fakeEngine(t, nil, errors.New("go list: broken"))
+	if code, _, stderr := gomutator(t, "-q"); code != exitError || stderr != "gomutator: go list: broken\n" {
+		t.Errorf("error: exit %d, %q", code, stderr)
+	}
+	fakeEngine(t, nil, fmt.Errorf("example.com/m/p: %w (exit 1)", engine.ErrBaseline))
+	if code, _, _ := gomutator(t, "-q"); code != exitBaseline {
+		t.Errorf("baseline: exit %d", code)
 	}
 }

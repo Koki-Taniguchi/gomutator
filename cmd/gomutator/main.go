@@ -37,6 +37,9 @@ const (
 
 func main() { os.Exit(run(os.Args[1:])) }
 
+// runEngine is engine.Run; the tests replace it.
+var runEngine = engine.Run
+
 func run(args []string) int {
 	cfg, opts, code, ok := parseArgs(args, os.Stderr)
 	if !ok {
@@ -44,7 +47,7 @@ func run(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	res, err := engine.Run(ctx, cfg)
+	res, err := runEngine(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
 		if strings.Contains(err.Error(), engine.ErrBaseline.Error()) {

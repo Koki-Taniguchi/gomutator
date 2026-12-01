@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/token"
+	"go/types"
 	"io"
 	"io/fs"
 	"os"
@@ -188,6 +190,9 @@ type engine struct {
 	goRun  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 	runBin func(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult
 	diff   func(ctx context.Context, dir, ref string) (*gitdiff.Changes, error) // gitdiff.Diff
+	// importer imports the packages that the packages type-checked import,
+	// given the export data files go list -export named (gcImporter).
+	importer func(fset *token.FileSet, exports map[string]string) types.Importer
 }
 
 // Run runs mutation testing.
@@ -217,7 +222,7 @@ func newEngine(cfg Config) *engine {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") })
 	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
 		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{},
-		runBin: runProcess, diff: gitdiff.Diff}
+		runBin: runProcess, diff: gitdiff.Diff, importer: gcImporter}
 	e.goRun = e.execGo
 	return e
 }

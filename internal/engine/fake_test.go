@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/importer"
+	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"path"
@@ -107,6 +110,8 @@ func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
 	}
 	e := newEngine(cfg)
 	e.goRun, e.runBin = f.goRun, f.runBin
+	// The standard library from its source: no export data without go.
+	e.importer = func(fset *token.FileSet, _ map[string]string) types.Importer { return importer.ForCompiler(fset, "source", nil) }
 	e.diff = func(context.Context, string, string) (*gitdiff.Changes, error) {
 		if f.changes == nil {
 			return nil, errors.New("git diff: not a git repository")

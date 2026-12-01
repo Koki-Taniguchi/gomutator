@@ -38,3 +38,21 @@ func TestLoadSnapshot(t *testing.T) {
 		t.Error("missing: not empty")
 	}
 }
+
+// TestSaveFails: a snapshot that cannot be written says why.
+func TestSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := newSnapshot().save(filepath.Join(file, "snapshot.json")); err == nil {
+		t.Error("saved under a file")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "snapshot.json.tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := newSnapshot().save(filepath.Join(dir, "snapshot.json")); err == nil {
+		t.Error("saved over a directory")
+	}
+}

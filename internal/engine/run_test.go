@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -467,5 +468,34 @@ func TestGoFails(t *testing.T) {
 		if _, err := e.run(context.Background()); err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// TestImportsRun: a package that imports others is type-checked with them
+// (imported through the package's import map).
+func TestImportsRun(t *testing.T) {
+	p := calc()
+	p.src["calc.go"] = "package calc\n\nimport \"unicode/utf8\"\n\nfunc Width(r rune) int { return utf8.RuneLen(r) + 1 }\n"
+	p.calls = map[string][]string{"TestAdd": {"Width"}}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	res := f.mustRun(nil)
+	if s := status(res, "Width", "ArithmeticOperator", "utf8.RuneLen(r) - 1"); s != Survived+"/" || len(res.Warnings) != 0 {
+		t.Errorf("Width: %q, warnings %q", s, res.Warnings)
+	}
+}
+
+// TestGCImporter: a package without export data, or with data that is not
+// export data, cannot be imported.
+func TestGCImporter(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.a")
+	if err := os.WriteFile(bad, []byte("not export data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imp := gcImporter(token.NewFileSet(), map[string]string{"bad": bad})
+	if _, err := imp.Import("missing"); err == nil || !strings.Contains(err.Error(), "no export data for missing") {
+		t.Errorf("missing: %v", err)
+	}
+	if _, err := imp.Import("bad"); err == nil {
+		t.Error("bad export data imported")
 	}
 }

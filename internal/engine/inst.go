@@ -180,6 +180,18 @@ func langVersion(goLine string) string {
 	return ""
 }
 
+// gcImporter imports packages from the export data the go command built
+// (exports, by import path): the engine's importer.
+func gcImporter(fset *token.FileSet, exports map[string]string) types.Importer {
+	return importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		f := exports[path]
+		if f == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(f)
+	})
+}
+
 // typecheck type-checks the packages from source, importing their
 // dependencies from the export data the go command builds.
 func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
@@ -198,13 +210,7 @@ func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
 		}
 	}
 	fset := token.NewFileSet()
-	gc := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		f := exports[path]
-		if f == "" {
-			return nil, fmt.Errorf("no export data for %s", path)
-		}
-		return os.Open(f)
-	})
+	gc := e.importer(fset, exports)
 	goVersion := langVersion(e.modGo)
 	for _, d := range need {
 		var files []*ast.File

@@ -2,10 +2,13 @@ package gitdiff
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	mrand "math/rand"
 	"math/rand/v2"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,4 +100,48 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 	}
 	c.Rand = mrand.New(mrand.NewSource(seed))
 	return &c
+}
+
+// TestDiff: the lines changed in the working tree against a ref, untracked
+// files whole, and the error of a ref git does not know. It runs git.
+func TestDiff(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@example.com", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(name, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("p/a.go", "1\n2\n3\n4\n")
+	write(".gitignore", "ignored.go\n")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	write("p/a.go", "1\ntwo\n3\n4\nfive\n")
+	write("p/new.go", "x\n")
+	write("ignored.go", "x\n")
+	c, err := Diff(context.Background(), filepath.Join(dir, "p"), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(c.Ranges) != "map[a.go:[[2 2] [5 5]]]" || fmt.Sprint(c.Whole) != "map[new.go:true]" {
+		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
+	}
+	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") {
+		t.Errorf("unknown ref: %v", err)
+	}
 }
