@@ -76,10 +76,14 @@ The model makes these assumptions explicit. The Go code has to make them true.
   run saw its binary read is kept the same way (`MutantState.Reads`). The
   test log is written out as `m.Run()` returns, and holds nothing of what
   the processes the tests start read: a run that ended before (a panic, a
-  kill, an `os.Exit` in a test) or that started an instrumented process may
-  miss reads, and keeps `Blind` too. What a test reads besides (services,
-  processes it does not start, uninstrumented processes it starts) is outside
-  the model; `--cache-key` brings it in.
+  kill, an `os.Exit` in a test; the runtime notes `m.Run()`'s return and its
+  code in the record, whatever the tests print), that started an
+  instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
+  changed (what it read is past the log) may miss reads, and keeps `Blind`
+  too. Code after `m.Run()` that left the exit code as it was, but would
+  change it once what it reads changes, is outside the model, as is what a
+  test reads besides (services, processes it does not start, uninstrumented
+  processes it starts); `--cache-key` brings it in.
 - **The checks left out cannot fire** (`Impossible`), and some rest on Go
   itself rather than on the model: a selector's package name is never `""`,
   `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`

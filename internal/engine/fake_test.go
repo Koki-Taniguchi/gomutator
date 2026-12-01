@@ -67,10 +67,13 @@ type fakeModule struct {
 	dryHangs  bool     // the dry run does not end
 	// exits returns the code mutant m's runs exit with in their first test,
 	// before m.Run() returns and writes the test log out (2: a panic, 1:
-	// os.Exit), or 0 for runs that get there. spawns reports whether mutant
-	// m's runs start an instrumented process (ChildMark).
+	// os.Exit), or 0 for runs that get there; a panic follows a test that
+	// printed PASS, as m.Run() does. spawns reports whether mutant m's runs
+	// start an instrumented process (ChildMark). after returns the code that
+	// TestMain's code after m.Run() exits with, or 0 for m.Run()'s.
 	exits  func(m instrument.Mutant) int
 	spawns func(m instrument.Mutant) bool
+	after  func(m instrument.Mutant) int
 	// dryNoStart: the dry run's binary does not start; dryCancel is called
 	// as it starts (an interruption); child returns the records a process
 	// the tests started writes, if any.
@@ -572,15 +575,16 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 				return res
 			}
 		}
-		if out := getenv("GOMUTATOR_ENTERED"); out != "" && !f.noRuntime {
-			f.writeEntered(e, rel, m, run, out)
+		entered := getenv("GOMUTATOR_ENTERED")
+		if entered != "" && !f.noRuntime {
+			f.writeEntered(e, rel, m, run, entered)
 		}
 		if f.hangs != nil && f.hangs(m) {
 			return &procResult{exit: -1, timedOut: true} // what it entered is written
 		}
 		if f.exits != nil && f.exits(m) != 0 && len(run) > 0 {
 			if res.exit = f.exits(m); res.exit == 2 {
-				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\npanic: boom\n", run[0])
+				_, _ = fmt.Fprintf(w, "PASS\n--- FAIL: %s (0.00s)\npanic: boom\n", run[0])
 			}
 			return res
 		}
@@ -617,8 +621,14 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
 		}
 		_, _ = fmt.Fprintln(w, map[int]string{0: "PASS", 1: "FAIL"}[res.exit]) // m.Run() returns
+		if entered != "" && !f.noRuntime {
+			f.noteRan(entered, res.exit)
+		}
 		if f.twinExits && getenv("GOMUTATOR_NOTWIN") == "" {
 			res.exit = 1
+		}
+		if f.after != nil && f.after(m) != 0 {
+			res.exit = f.after(m)
 		}
 	default:
 		twins := getenv("GOMUTATOR_NOTWIN") == ""
@@ -661,6 +671,19 @@ func (f *fakeModule) writeEntered(e *engine, rel string, m instrument.Mutant, ru
 		}
 	}
 	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+		f.t.Error(err)
+	}
+}
+
+// noteRan appends what the runtime notes as m.Run() returns code (RanMark).
+func (f *fakeModule) noteRan(out string, code int) {
+	file, err := os.OpenFile(out, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		f.t.Error(err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := fmt.Fprintf(file, "%s %d\n", rtsrc.RanMark, code); err != nil {
 		f.t.Error(err)
 	}
 }

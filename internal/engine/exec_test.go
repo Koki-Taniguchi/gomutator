@@ -471,7 +471,9 @@ func TestTestsUpTo(t *testing.T) {
 
 // TestReadEntered: the scopes a mutant run entered, from "<file> <probe>"
 // lines (a file name can hold spaces); a line that names no known scope
-// adds nothing; no file at all is a blind run.
+// adds nothing; the code m.Run() returned, the last "ran" line's. A run is
+// blind with no file, with no "ran" line (m.Run() did not return) or with a
+// process the tests started ("child").
 func TestReadEntered(t *testing.T) {
 	scopes := func(keys ...string) []instrument.Scope {
 		var out []instrument.Scope
@@ -485,17 +487,27 @@ func TestReadEntered(t *testing.T) {
 		"e.go":       {Scopes: scopes("e.go#H")},
 	}}
 	path := filepath.Join(t.TempDir(), "entered")
-	if err := os.WriteFile(path, []byte("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nother.go 0\ne.go 0\n"), 0o644); err != nil {
-		t.Fatal(err)
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
+	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\nran 0\ne.go 1\nother.go 0\ne.go 0\nran 1\n")
 	got := map[string]bool{}
-	if !e.readEntered(path, got) {
-		t.Fatal("blind")
+	if ran, ok := e.readEntered(path, got); !ok || ran != 1 {
+		t.Fatalf("blind %v, ran %d", !ok, ran)
 	}
 	if fmt.Sprint(got) != "map[a b/c d.go#G:true e.go#H:true]" {
 		t.Errorf("entered %v", got)
 	}
-	if e.readEntered(filepath.Join(t.TempDir(), "none"), got) {
+	for _, s := range []string{"e.go 0\n", "e.go 0\nchild\nran 0\n", "ran x\n"} {
+		write(s)
+		if _, ok := e.readEntered(path, got); ok {
+			t.Errorf("%q: not blind", s)
+		}
+	}
+	if _, ok := e.readEntered(filepath.Join(t.TempDir(), "none"), got); ok {
 		t.Error("no file: not blind")
 	}
 }

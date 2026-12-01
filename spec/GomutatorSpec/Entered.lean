@@ -18,9 +18,10 @@ test's fingerprint hashes (`knownAny`, the union) is not enough: when that
 test is gone, nothing checks it (`union_unsound`).
 
 A run that wrote none of what it entered (the runtime did not start), or
-whose reads the test log may miss (it ended before `m.Run()` returned, or
-started an instrumented process), keeps `Blind`, and its verdict is not
-reused: the inputs it entered or read are unknown.
+whose reads the test log may miss (it ended before `m.Run()` returned,
+started an instrumented process, or exited with a code `TestMain` set after
+`m.Run()`), keeps `Blind`, and its verdict is not reused: the inputs it
+entered or read are unknown.
 -/
 
 namespace GomutatorSpec.Entered

@@ -304,10 +304,17 @@ run does not replace another's `mutation.json` either; it is taken where
 
 The records of a mutant run that may miss what it read keep the verdict
 from being reused (`Blind`): the test log (`-test.testlogfile`) is written
-out as `m.Run()` returns, so a run that printed no `PASS` or `FAIL` (a panic,
-a kill, an `os.Exit` in a test, a fatal error) has none of it, and the
-processes the tests start read outside it (an instrumented one writes a mark
-into `GOMUTATOR_ENTERED`). Such a verdict is decided again at every run.
+out as `m.Run()` returns, so a run where it did not return (a panic, a kill,
+an `os.Exit` in a test, a fatal error) has none of it, and the processes the
+tests start read outside it (an instrumented one writes a mark into
+`GOMUTATOR_ENTERED`). That `m.Run()` returned is not read from the output,
+where a test can print `PASS`: `Ran`, which wraps it (the generated
+`TestMain`'s too), writes its code into `GOMUTATOR_ENTERED`. A run that
+exits with another code was decided by `TestMain`'s code after `m.Run()` (a
+leak check, a file it reads), whose reads the closed log misses: `Blind`
+too. Such a verdict is decided again at every run. Code after `m.Run()`
+that left the exit code alone this time, but would change it once what it
+reads changes, is not seen: its verdict is reused.
 
 The time limit is
 twice the selected tests' dry-run time plus the binary's startup, times the

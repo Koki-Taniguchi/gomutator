@@ -971,8 +971,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
-		// have read what the log does not hold.
-		if !e.readEntered(entered, j.entered) || !r.ended {
+		// have read what the log does not hold, and so may TestMain's code
+		// after it, if it decided the exit code (a leak check, a file).
+		if ran, ok := e.readEntered(entered, j.entered); !ok || r.exit != ran {
 			j.blind = true
 		}
 		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
@@ -1060,19 +1061,21 @@ func (e *engine) testsUpTo(pkg string, names []string, test string) ([]string, f
 }
 
 // readEntered adds to entered the scopes a mutant run wrote to path (see
-// GOMUTATOR_ENTERED in rt.go); false if it wrote none (the process did not
-// start the runtime, or could not create the file) or a process the tests
-// started wrote there: what it read is not in the run's test log.
-func (e *engine) readEntered(path string, entered map[string]bool) bool {
+// GOMUTATOR_ENTERED in rt.go), and returns the code m.Run() returned (the
+// last RanMark). ok is false where what the run read may be missing from
+// its test log: it wrote no file (the process did not start the runtime, or
+// could not write it), a process the tests started wrote there (ChildMark),
+// or m.Run() did not return (a panic, a kill, an os.Exit in a test).
+func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return 0, false
 	}
-	known := true
+	child, returned := false, false
 	byRel := map[string][]string{}
 	for line := range strings.SplitSeq(string(b), "\n") {
 		if line == rtsrc.ChildMark {
-			known = false
+			child = true
 		}
 		i := strings.LastIndexByte(line, ' ') // a file name can hold spaces
 		if i < 0 {
@@ -1081,6 +1084,10 @@ func (e *engine) readEntered(path string, entered map[string]bool) bool {
 		rel := line[:i]
 		p, err := strconv.Atoi(line[i+1:])
 		if err != nil {
+			continue
+		}
+		if rel == rtsrc.RanMark {
+			ran, returned = p, true
 			continue
 		}
 		scopes, ok := byRel[rel]
@@ -1092,7 +1099,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) bool {
 			entered[scopes[p]] = true
 		}
 	}
-	return known
+	return ran, returned && !child
 }
 
 // beyond returns, with their hashes (hash), what of in not every

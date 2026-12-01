@@ -17,7 +17,8 @@
 //	                        (not in the processes the tests start)
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
 //	                        entered ("<file key> <probe>" lines), as they are,
-//	                        and ChildMark for a process the tests started
+//	                        ChildMark for a process the tests started, and
+//	                        RanMark with m.Run()'s code as it returns
 //
 // In the dry run, a process the tests start (a command built with go build or
 // go run under the overlay, a test binary run again) finds
@@ -46,6 +47,11 @@ const HitLimitExit = 97
 // ChildMark is the line a process the tests started writes to
 // GOMUTATOR_ENTERED as it starts (a file's lines hold a space).
 const ChildMark = "child"
+
+// RanMark starts the line a process writes to GOMUTATOR_ENTERED as m.Run()
+// returns, with the code it returned ("ran 1"): testing has written the test
+// log out. No file's line starts so (a file key ends in .go).
+const RanMark = "ran"
 
 var (
 	// Dry is true in the dry run (coverage collection).
@@ -494,12 +500,16 @@ func Exiting(code int) int {
 // Ran wraps m.Run() in the test files: it writes the records so far, marked
 // provisional, which Flush or Exiting replaces. A TestMain that ends another
 // way (a helper outside the test files calling os.Exit) leaves them: what
-// its code after m.Run() reached is missing.
+// its code after m.Run() reached is missing. Outside the dry run, it notes
+// the code in GOMUTATOR_ENTERED (RanMark).
 func Ran(code int) int {
 	mu.Lock()
 	endExample()
 	mu.Unlock()
 	_ = records(false) // the process ends as it would; missing records tell
+	if enteredOut != nil {
+		noteEntered(RanMark + " " + strconv.Itoa(code) + "\n")
+	}
 	return code
 }
 

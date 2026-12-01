@@ -454,7 +454,8 @@ func TestExitingAfterAnExample(t *testing.T) {
 	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records of an exit 0 after an example %q, %v", b, err)
 	}
-	// The generated TestMain has no Ran: os.Exit(Exiting(m.Run())).
+	// Exiting with no Ran before it (m.Run() called outside the test files)
+	// ends it too.
 	dry(t)
 	flushed, flushErr = false, nil
 	EnterName("ExampleB")
@@ -466,7 +467,7 @@ func TestExitingAfterAnExample(t *testing.T) {
 
 // TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
 // process enters are appended to the file as they are, once each, whatever
-// the file names hold.
+// the file names hold; as m.Run() returns, its code (RanMark).
 func TestEntered(t *testing.T) {
 	reset(t)
 	path := filepath.Join(t.TempDir(), "entered")
@@ -484,7 +485,10 @@ func TestEntered(t *testing.T) {
 	f.S(1)
 	f.S(1)
 	f.S(2)
-	if b, err := os.ReadFile(path); err != nil || string(b) != "child 0\np/a b.go 1\np/a b.go 2\n" {
+	if code := Ran(1); code != 1 {
+		t.Errorf("Ran(1) = %d", code)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "child 0\np/a b.go 1\np/a b.go 2\nran 1\n" {
 		t.Errorf("entered %q, %v", b, err)
 	}
 	enteredOut = nil

@@ -1146,8 +1146,10 @@ func TestWhatMutantRunsReadOrMiss(t *testing.T) {
 
 // TestReadsNotLogged: the testing package writes the test log out as m.Run()
 // returns, and what the processes the tests start read is not in it: a
-// verdict whose runs ended another way or started an instrumented process
-// is not reused, as what they read is not known.
+// verdict whose runs ended another way (whatever the tests printed: the
+// runtime notes that m.Run() returned) or started an instrumented process
+// is not reused, as what they read is not known; nor one that TestMain's
+// code after m.Run() decided.
 func TestReadsNotLogged(t *testing.T) {
 	sub := func(m instrument.Mutant) bool { return m.Func == "Add" && m.Mutator == "ArithmeticOperator" }
 	code := func(c int) func(instrument.Mutant) int {
@@ -1162,7 +1164,8 @@ func TestReadsNotLogged(t *testing.T) {
 		name, want string
 		set        func(f *fakeModule)
 	}{
-		{"a panic", Killed + "/", func(f *fakeModule) { f.exits = code(2) }},
+		{"a panic after PASS", Killed + "/", func(f *fakeModule) { f.exits = code(2) }},
+		{"TestMain's code after m.Run()", Killed + "/", func(f *fakeModule) { f.after = code(1) }},
 		{"an exit in a test", Killed + "/", func(f *fakeModule) { f.exits = code(1) }},
 		{"a timeout", Timeout + "/" + ReasonTimeLimit, func(f *fakeModule) { f.hangs = sub }},
 		{"a process the tests start", Survived + "/", func(f *fakeModule) { f.spawns = sub }},

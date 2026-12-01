@@ -353,7 +353,7 @@ func isTestName(name, prefix string) bool {
 
 // GeneratedTestMain is a test file that adds a TestMain to a package without
 // one. It exits with Run's code, so that failing to write the records fails
-// the run.
+// the run; m.Run() is wrapped in Ran, as in a TestMain of the test files.
 func GeneratedTestMain(pkg, rtImport string) []byte {
-	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(m.Run())) }\n")
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
 }

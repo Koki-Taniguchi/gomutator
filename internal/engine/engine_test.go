@@ -393,12 +393,6 @@ func TestResultLines(t *testing.T) {
 	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
 		t.Errorf("durations %v %v", res.durations, res.subDurs)
 	}
-	if res.ended {
-		t.Error("m.Run() returned before it printed FAIL")
-	}
-	if _, err := w.Write([]byte("FAIL\n")); err != nil || !res.ended {
-		t.Errorf("m.Run() printed FAIL: ended %v, %v", res.ended, err)
-	}
 }
 
 func TestTimeoutFollowsSlowdown(t *testing.T) {
@@ -958,7 +952,8 @@ func TestTestMainAndInitializers(t *testing.T) {
 // a deferred os.Exit (recorded when it runs, after what follows the defer).
 // A TestMain that exits through a package (not a test file) keeps the
 // records of m.Run(): the run ends, with a warning, and its verdicts are not
-// reused.
+// reused. Nor are the kills the code after m.Run() decided (with no test
+// failing): what it read is not in the test log.
 func TestTestMainEndings(t *testing.T) {
 	endToEnd(t)
 	calc := "func Pos(x int) bool { return x > 0 }\n"
@@ -982,10 +977,18 @@ func TestTestMainEndings(t *testing.T) {
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "/outside: TestMain ended neither") {
 		t.Errorf("warnings %q", res.Warnings)
 	}
+	reused := 0
 	for _, mr := range run(t, dir, nil).Mutants {
-		if strings.HasSuffix(mr.File, "/calc.go") && mr.Reused == (mr.File == "outside/calc.go") {
+		afterRun := mr.Status == Killed && len(mr.KilledBy) == 0
+		if strings.HasSuffix(mr.File, "/calc.go") && mr.Reused == (mr.File == "outside/calc.go" || afterRun) {
 			t.Errorf("%s %s %s: reused %v", mr.File, mr.Mutator, mr.Replacement, mr.Reused)
 		}
+		if mr.Reused {
+			reused++
+		}
+	}
+	if reused == 0 {
+		t.Error("nothing reused")
 	}
 }
 
@@ -1043,6 +1046,17 @@ func TestWhatOnlyTheMutantRuns(t *testing.T) {
 		{"read, then panic", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
 			"calc/hidden.go":    "package calc\n\nimport \"os\"\n\nfunc hidden() int {\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" {\n\t\tpanic(\"a\")\n\t}\n\treturn 1\n}\n",
 			"calc/calc_test.go": testF},
+			"calc/mode.txt", "a", "b", Killed, Survived},
+		// Whatever the test prints: m.Run() did not return.
+		{"read, print PASS, then panic", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
+			"calc/hidden.go":    "package calc\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc hidden() int {\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" {\n\t\tfmt.Println(\"PASS\")\n\t\tpanic(\"a\")\n\t}\n\treturn 1\n}\n",
+			"calc/calc_test.go": testF},
+			"calc/mode.txt", "a", "b", Killed, Survived},
+		// Read after m.Run() returned, past the test log, to decide the exit.
+		{"read after m.Run()", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
+			"calc/hidden.go": "package calc\n\nfunc hidden() int { return 2 }\n",
+			"calc/calc_test.go": "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestF(t *testing.T) { F(1) }\n\n" +
+				"func TestMain(m *testing.M) {\n\tcode := m.Run()\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" && F(1) != 1 {\n\t\tcode = 1\n\t}\n\tos.Exit(code)\n}\n"},
 			"calc/mode.txt", "a", "b", Killed, Survived},
 		{"read by a command", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
 			"calc/hidden.go":    "package calc\n\nimport (\n\t\"os/exec\"\n\t\"strconv\"\n)\n\nfunc hidden() int {\n\tout, _ := exec.Command(\"go\", \"run\", \"../cmd/probe\").Output()\n\tn, _ := strconv.Atoi(string(out))\n\treturn n\n}\n",
