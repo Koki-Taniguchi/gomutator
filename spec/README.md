@@ -104,7 +104,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   first tests are among the run's, so a lock they need is held
   (`runMutant`); `filepath.Abs("")` is the working directory, and `Rel` of
   two absolute paths does not fail (`discover`, `writeCache`); hit counts of
-  zero and absent are the same (`keepCoverage`).
+  zero and absent are the same (`keepCoverage`); the entry probes of a file
+  are numbered as its scopes are made, one each, so every probe in range
+  names a scope (`readEntered`).
 - **The reports and the command line leave out checks that rest on Go**: a
   mutant's text comes from source, which is UTF-8, so cutting it backs up at
   most three bytes to a character (`short`); the `mutation.json` report holds

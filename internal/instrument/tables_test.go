@@ -1473,3 +1473,36 @@ func (R) Read(p []byte) (int, error) {
 		t.Errorf("the error itself, a composite literal: not mutated")
 	}
 }
+
+// TestNumbersLeftAlone: an integer is moved by one but where it is a file
+// mode (of io/fs, not a type of the same name), the capacity of make or
+// the size hint of a map, or a key; the length of make, the arguments of
+// other calls and the values of keyed elements are moved.
+func TestNumbersLeftAlone(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "os"
+
+type FileMode uint32
+
+func g(a, b int) int { return a + b }
+
+func F(n int) ([]int, map[int]int, []int, os.FileMode, int, int, [3]int, map[int]string) {
+	return make([]int, 4, 8), make(map[int]int, 16), make([]int, 5), 0o644, g(n, 3), max(n, 1, 2), [3]int{1: 9}, map[int]string{6: "x"}
+}
+
+func G() FileMode {
+	var m FileMode = 600
+	return m
+}
+`, nil)
+	var moved []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "NumberLiteral" && m.Func != "g" && !slices.Contains(moved, m.Original) {
+			moved = append(moved, m.Original)
+		}
+	}
+	if want := []string{"4", "5", "3", "1", "2", "9", "600"}; !slices.Equal(moved, want) {
+		t.Errorf("moved %v, want %v", moved, want)
+	}
+}

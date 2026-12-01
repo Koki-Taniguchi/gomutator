@@ -439,15 +439,58 @@ func TestCacheInUse(t *testing.T) {
 	}
 }
 
+// TestExportData: the packages' imports come from the export data go list
+// -export builds (with the build tags), and its error stops the run; a file
+// that does not parse stops it too.
+func TestExportData(t *testing.T) {
+	p := calc()
+	p.src["calc.go"] += "\nfunc Run() error { return exec.Command(\"true\").Run() }\n"
+	p.src["calc.go"] = strings.Replace(p.src["calc.go"], "package calc\n", "package calc\n\nimport \"os/exec\"\n", 1)
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.mustRun(func(c *Config) { c.Tags = "it" })
+	f.mustRun(func(c *Config) { c.NoCache = true })
+	if got := f.flagged("list -e -export"); fmt.Sprint(got) != "[list -e -export -json=ImportPath,Export,Error -tags it os/exec list -e -export -json=ImportPath,Export,Error os/exec]" {
+		t.Errorf("export list %q", got)
+	}
+	if fmt.Sprint(f.exports) != "map[os/exec:/export/os/exec]" {
+		t.Errorf("exports %v", f.exports)
+	}
+	f.exportErr = "no such package"
+	if _, err := f.run(func(c *Config) { c.NoCache = true }); err == nil || !strings.Contains(err.Error(), "no such package") {
+		t.Errorf("export error: %v", err)
+	}
+	f.exportErr = ""
+	f.write("calc/calc.go", "package calc\n\nfunc (\n")
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "calc.go") {
+		t.Errorf("a file that does not parse: %v", err)
+	}
+}
+
 // TestTypeErrorRun: a package that does not type-check is not mutated, and
 // the run says so.
 func TestTypeErrorRun(t *testing.T) {
 	p := calc()
 	p.src["calc.go"] = "package calc\n\nfunc Add(a, b int) int { return a + c }\n"
 	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.pkgs["util"] = &fakePkg{src: map[string]string{
+		"util.go":      "package util\n\nfunc Neg(a int) int { return -a }\n",
+		"util_test.go": "package util\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n",
+	}, calls: map[string][]string{"TestNeg": {"Neg"}}, durations: map[string]float64{"TestNeg": 0.01}}
+	f.write("util/util.go", f.pkgs["util"].src["util.go"])
+	f.write("util/util_test.go", f.pkgs["util"].src["util_test.go"])
 	res := f.mustRun(nil)
-	if len(res.Mutants) != 0 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "not mutated, type checking failed") {
+	for _, m := range res.Mutants {
+		if m.File != "util/util.go" {
+			t.Errorf("mutant of %s", m.File)
+		}
+	}
+	if len(res.Mutants) == 0 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "calc: not mutated, type checking failed") {
 		t.Errorf("%d mutants, warnings %q", len(res.Mutants), res.Warnings)
+	}
+	// The next run does not take the package for one it instrumented.
+	f.write("util/util.go", "package util\n\nfunc Neg(a int) int { return 0 - a }\n")
+	if res := f.mustRun(nil); len(res.Warnings) != 1 {
+		t.Errorf("again: warnings %q", res.Warnings)
 	}
 }
 

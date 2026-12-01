@@ -189,17 +189,20 @@ func (c *collector) errorReturn(s *ast.ReturnStmt) {
 // (an array literal's index) or is a file permission (one bit more or less
 // is noise to a test).
 func (c *collector) numberVariants(e ast.Expr, tv types.TypeAndValue) []variant {
-	if n, ok := types.Unalias(tv.Type).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "io/fs" && n.Obj().Name() == "FileMode" {
+	// An integer constant's named type is of a package (none of the
+	// universe's is an integer).
+	if n, ok := types.Unalias(tv.Type).(*types.Named); ok && n.Obj().Pkg().Path()+"."+n.Obj().Name() == "io/fs.FileMode" {
 		return nil
 	}
 	switch p := c.parent(0).(type) {
 	case *ast.CallExpr:
-		if id, ok := ast.Unparen(p.Fun).(*ast.Ident); ok && len(p.Args) > 1 {
-			if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "make" {
-				_, isMap := c.info.TypeOf(p.Args[0]).Underlying().(*types.Map)
-				if isMap || len(p.Args) == 3 && p.Args[2] == e {
-					return nil
-				}
+		// make's first argument is a type: e is a size. (A callee that is
+		// no identifier uses nothing.)
+		id, _ := ast.Unparen(p.Fun).(*ast.Ident)
+		if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "make" {
+			_, isMap := c.info.TypeOf(p.Args[0]).Underlying().(*types.Map)
+			if isMap || len(p.Args) == 3 && p.Args[2] == e {
+				return nil
 			}
 		}
 	case *ast.KeyValueExpr:

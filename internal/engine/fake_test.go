@@ -84,7 +84,12 @@ type fakeModule struct {
 	ctx         context.Context   // of the runs; Background if nil
 	env         map[string]string // what go env reports, besides GOMOD and the others
 	listErr     string            // a package error go list reports for the packages given
-	changes     *gitdiff.Changes  // what git diff reports; an error if nil
+	// exportErr is what go list -export prints as it fails; else a package
+	// outside the module has its export data at "/export/<path>". exports
+	// is what the last run's importer got.
+	exportErr string
+	exports   map[string]string
+	changes   *gitdiff.Changes // what git diff reports; an error if nil
 
 	// runTime is how long a mutant run takes; overlap counts the runs of a
 	// package going on at once, most the most there were.
@@ -169,7 +174,10 @@ func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
 	e := newEngine(cfg)
 	e.goRun, e.runBin = f.goRun, f.runBin
 	// The standard library from its source: no export data without go.
-	e.importer = func(fset *token.FileSet, _ map[string]string) types.Importer {
+	e.importer = func(fset *token.FileSet, exports map[string]string) types.Importer {
+		f.mu.Lock()
+		f.exports = exports
+		f.mu.Unlock()
 		return importer.ForCompiler(fset, "source", nil)
 	}
 	e.diff = func(context.Context, string, string) (*gitdiff.Changes, error) {
@@ -247,6 +255,9 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 		return b, nil, nil
 	case "list":
 		f.recordFlags("list " + strings.Join(args[1:], " "))
+		if f.exportErr != "" && slices.Contains(args, "-export") {
+			return nil, []byte(f.exportErr), errors.New("exit status 1")
+		}
 		if i := slices.Index(args, "-tags"); i >= 0 {
 			f.record("tags list " + args[i+1])
 		}
@@ -286,6 +297,13 @@ func (f *fakeModule) list(args []string) []byte {
 	emit := func(p *listPkg) {
 		b, _ := json.Marshal(p)
 		out = append(out, b...)
+	}
+	if slices.Contains(args, "-export") {
+		for _, p := range patterns {
+			if !strings.HasPrefix(p, fakeModPath+"/") {
+				emit(&listPkg{ImportPath: p, Export: "/export/" + p})
+			}
+		}
 	}
 	main := &listModule{Path: fakeModPath, Main: true}
 	for _, dir := range slices.Sorted(maps.Keys(f.pkgs)) {

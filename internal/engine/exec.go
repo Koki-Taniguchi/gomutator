@@ -1072,7 +1072,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) bool {
 			_, scopes = e.localKeys(rel)
 			byRel[rel] = scopes
 		}
-		if 0 <= p && p < len(scopes) && scopes[p] != "" {
+		if 0 <= p && p < len(scopes) { // every probe is a scope's (enterScope)
 			entered[scopes[p]] = true
 		}
 	}

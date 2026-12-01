@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -464,5 +466,36 @@ func TestTestsUpTo(t *testing.T) {
 		if fmt.Sprint(got) != c.want || secs != c.secs {
 			t.Errorf("up to %s: %v %v, want %s %v", c.test, got, secs, c.want, c.secs)
 		}
+	}
+}
+
+// TestReadEntered: the scopes a mutant run entered, from "<file> <probe>"
+// lines (a file name can hold spaces); a line that names no known scope
+// adds nothing; no file at all is a blind run.
+func TestReadEntered(t *testing.T) {
+	scopes := func(keys ...string) []instrument.Scope {
+		var out []instrument.Scope
+		for i, k := range keys {
+			out = append(out, instrument.Scope{Key: k, Probe: i})
+		}
+		return out
+	}
+	e := &engine{fileByRel: map[string]*FileState{
+		"a b/c d.go": {Scopes: append(scopes("a b/c d.go#F", "a b/c d.go#G"), instrument.Scope{Key: "a b/c d.go#var:x", Probe: -1})},
+		"e.go":       {Scopes: scopes("e.go#H")},
+	}}
+	path := filepath.Join(t.TempDir(), "entered")
+	if err := os.WriteFile(path, []byte("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nother.go 0\ne.go 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	if !e.readEntered(path, got) {
+		t.Fatal("blind")
+	}
+	if fmt.Sprint(got) != "map[a b/c d.go#G:true e.go#H:true]" {
+		t.Errorf("entered %v", got)
+	}
+	if e.readEntered(filepath.Join(t.TempDir(), "none"), got) {
+		t.Error("no file: not blind")
 	}
 }
