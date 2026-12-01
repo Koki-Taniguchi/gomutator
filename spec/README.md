@@ -73,8 +73,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
   `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`
   always has its writer; a type refers to itself only through a name. In
   `callSite`: none of the functions swapped or left out, nor `min` and `max`,
-  is variadic, so their calls have no `...`; each function left out takes one
-  or two arguments; `min` and `max` are predeclared (Go 1.21), so looking one
+  is variadic, so their calls have no `...`; each takes one argument at
+  least, and each function left out one or two; `min` and `max` are predeclared (Go 1.21), so looking one
   up finds it or a declaration that hides it; and a qualified function's
   package is the one its package name imports.
 

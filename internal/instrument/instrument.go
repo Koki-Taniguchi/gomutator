@@ -238,7 +238,7 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	})
 
 	r := &renderer{c: c, src: f.Src, sites: live, p: c.pfx, file: c.pfx + "F_" + c.tag, rt: c.pfx + "rt", usedAliases: map[string]bool{}}
-	r.emit(0, len(f.Src), 0)
+	r.emit(0, len(f.Src), -1)
 	body := r.buf.Bytes()
 
 	// Imports go on the package clause's line, the registration after the last line.

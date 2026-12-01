@@ -613,6 +613,29 @@ func record(n int) int { return n }
 	}
 }
 
+// TestNoProbesWithoutWeakVariants: a logical site whose right operand has
+// side effects, and a call left out whose other argument has, have no weak
+// variant: equal values decide nothing, and the dry run gets no infection
+// probe for them.
+func TestNoProbesWithoutWeakVariants(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "strings"
+
+func And(a bool, f func() bool) bool { return a && f() }
+
+func Trim(s string, f func() string) string { return strings.Trim(s, f()) }
+`, nil)
+	for _, m := range res.Mutants {
+		if m.Weak {
+			t.Errorf("weak: %s %q -> %q", m.Mutator, m.Original, m.Replacement)
+		}
+	}
+	if strings.Contains(string(res.Out), ".I(") {
+		t.Errorf("infection probes:\n%s", res.Out)
+	}
+}
+
 // TestWeakOnlyWhereEqualityObserves: the dry run decides infection with !=,
 // so a site is weak only for types whose == tells apart what a test can:
 // not []byte (no ==), not floats (-0.0 == 0.0).

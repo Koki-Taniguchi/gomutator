@@ -21,11 +21,12 @@ type renderer struct {
 
 func (r *renderer) w(format string, args ...any) { fmt.Fprintf(&r.buf, format, args...) }
 
-// emit writes src[a:b], replacing the sites inside it (searched from index
-// from in the pre-ordered site list) with their instrumented text.
-func (r *renderer) emit(a, b, from int) {
+// emit writes src[a:b], replacing the sites inside it with their
+// instrumented text. The text is that of site after (-1: the file), so they
+// come after it in the pre-ordered site list.
+func (r *renderer) emit(a, b, after int) {
 	pos := a
-	i := from
+	i := after + 1
 	for i < len(r.sites) {
 		s := r.sites[i]
 		if s.start >= b {
@@ -67,7 +68,7 @@ func (r *renderer) setup(s *site, i int, refs []string, from, to int) {
 		case op.lazy != "":
 			name := fmt.Sprintf("%sl%d", r.p, k)
 			r.w("%s := func() %s { return ", name, op.lazy)
-			r.emit(op.a, op.b, i+1)
+			r.emit(op.a, op.b, i)
 			r.w(" }; ")
 			refs[k] = name + "()"
 		default:
@@ -77,7 +78,7 @@ func (r *renderer) setup(s *site, i int, refs []string, from, to int) {
 			} else {
 				r.w("%s := ", name)
 			}
-			r.emit(op.a, op.b, i+1)
+			r.emit(op.a, op.b, i)
 			r.w("; ")
 			refs[k] = name
 		}
@@ -146,7 +147,7 @@ func (r *renderer) render(s *site, i int) {
 			}
 		}
 		refs := make([]string, len(s.ops))
-		if s.kind == skCall && len(s.ops) > 0 {
+		if s.kind == skCall { // with one argument at least (callSite)
 			// A dropped call returns its first argument before the others
 			// are evaluated.
 			r.setup(s, i, refs, 0, 1)
@@ -163,14 +164,13 @@ func (r *renderer) render(s *site, i int) {
 		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, orig)
 		r.earlyProbes(s)
 		for j, v := range s.vars {
-			if v.early != "" || !v.weak {
-				continue
+			if v.early == "" && v.weak {
+				guard := ""
+				if v.guard {
+					guard = refs[1] + " == 0 || "
+				}
+				r.w("if %s(%s) != "+r.p+"o { %s.I(%d) }; ", guard, r.variantExpr(s, v, refs), r.file, s.first+j)
 			}
-			guard := ""
-			if v.guard {
-				guard = refs[1] + " == 0 || "
-			}
-			r.w("if %s(%s) != "+r.p+"o { %s.I(%d) }; ", guard, r.variantExpr(s, v, refs), r.file, s.first+j)
 		}
 		r.dryReturn(guarded)
 		r.lateSwitch(s, refs)
@@ -193,29 +193,24 @@ func (r *renderer) render(s *site, i int) {
 		// value the original never looks at).
 		inner, outer := "", ""
 		for j, v := range s.vars {
-			if v.early != "" || !v.weak {
-				continue
-			}
-			probe := fmt.Sprintf("%s.I(%d); ", r.file, s.first+j)
-			if !v.right {
-				inner += probe
-			}
-			if !v.drop {
-				outer += probe
+			if v.early == "" && v.weak {
+				probe := fmt.Sprintf("%s.I(%d); ", r.file, s.first+j)
+				if !v.right {
+					inner += probe
+				}
+				if !v.drop {
+					outer += probe
+				}
 			}
 		}
 		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, refs[0])
 		if s.op == token.LAND {
 			r.w("if "+r.p+"o { "+r.p+"o = %s; ", refs[1])
-			if inner != "" {
-				r.w("if !"+r.p+"o { %s}; ", inner)
-			}
+			r.w("if !"+r.p+"o { %s}; ", inner)
 			r.w("} else { %s}; ", outer)
 		} else {
 			r.w("if !"+r.p+"o { "+r.p+"o = %s; ", refs[1])
-			if inner != "" {
-				r.w("if "+r.p+"o { %s}; ", inner)
-			}
+			r.w("if "+r.p+"o { %s}; ", inner)
 			r.w("} else { %s}; ", outer)
 		}
 		r.earlyProbes(s)
@@ -230,21 +225,21 @@ func (r *renderer) render(s *site, i int) {
 			r.w("case %d: return %s; ", j+1, v.text)
 		}
 		r.w("}; return ")
-		r.emit(s.start, s.end, i+1) // the sites in a composite literal
+		r.emit(s.start, s.end, i) // the sites in a composite literal
 		r.w(" }()")
 	case skBranch:
 		r.w("if %s.V(%d, 1) == 1 { %s }; %s", r.file, s.first, s.op, s.orig)
 	case skReturn:
 		r.w("if %s.V(%d, 1) == 1 { return ", r.file, s.first)
 		for _, op := range s.ops {
-			r.emit(op.a, op.b, i+1)
+			r.emit(op.a, op.b, i)
 			r.w(", ")
 		}
 		r.w("nil }; ")
-		r.emit(s.start, s.end, i+1)
+		r.emit(s.start, s.end, i)
 	case skRemove:
 		r.w("if %s.V(%d, 1) == 0 { ", r.file, s.first)
-		r.emit(s.start, s.end, i+1)
+		r.emit(s.start, s.end, i)
 		r.pad(s, begin)
 		r.w(" }")
 	case skAssignOp:
@@ -254,19 +249,19 @@ func (r *renderer) render(s *site, i int) {
 		r.w("switch %s.V(%d, %d) { ", r.file, s.first, n)
 		for j, v := range s.vars {
 			r.w("case %d: ", j+1)
-			r.emit(s.ops[0].a, s.ops[0].b, i+1)
+			r.emit(s.ops[0].a, s.ops[0].b, i)
 			r.w(" %s %s; ", v.op, refs[1])
 		}
 		r.w("default: ")
-		r.emit(s.ops[0].a, s.ops[0].b, i+1)
+		r.emit(s.ops[0].a, s.ops[0].b, i)
 		r.w(" %s %s", s.orig, refs[1])
 		r.pad(s, begin)
 		r.w(" } }")
 	case skIncDec:
 		r.w("switch %s.V(%d, 1) { case 1: ", r.file, s.first)
-		r.emit(s.ops[0].a, s.ops[0].b, i+1)
+		r.emit(s.ops[0].a, s.ops[0].b, i)
 		r.w("%s; default: ", s.op)
-		r.emit(s.ops[0].a, s.ops[0].b, i+1)
+		r.emit(s.ops[0].a, s.ops[0].b, i)
 		r.w("%s }", s.orig)
 	case skEntry:
 		r.w("%s.S(%d); ", r.file, s.probe)
@@ -276,7 +271,7 @@ func (r *renderer) render(s *site, i int) {
 		if n == 0 {
 			return
 		}
-		if n == 1 && s.vars[0].text == "return" {
+		if s.vars[0].text == "return" { // the only variant of a function without results
 			r.w("if %s.V(%d, 1) == 1 { return }; ", r.file, s.first)
 			return
 		}
