@@ -92,15 +92,18 @@ type collector struct {
 	pkg    *Package
 	framed map[types.Object]bool // functions whose frames a reader of the stack sees (framesSeen)
 	sets   typeSets              // the package's (Package.sets)
-	info   *types.Info
-	file   *SourceFile
-	opts   *Options
-	tf     *token.File
-	tag    string
-	pfx    string // prefix of every identifier the instrumenter declares
-	arid   *aridMatcher
-	gen    bool
-	sites  []*site
+	// lineDirs are the offsets of the file's line directives, once looked
+	// for (holdsLineDirective).
+	lineDirs []int
+	info     *types.Info
+	file     *SourceFile
+	opts     *Options
+	tf       *token.File
+	tag      string
+	pfx      string // prefix of every identifier the instrumenter declares
+	arid     *aridMatcher
+	gen      bool
+	sites    []*site
 
 	scopes []Scope
 	decls  []ast.Node // the declaration of each scope
@@ -584,7 +587,7 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 			kept = append(kept, v)
 		}
 	}
-	if len(kept) == 0 {
+	if len(kept) == 0 || c.holdsLineDirective(s.start, s.end) {
 		return
 	}
 	s.vars = kept
@@ -640,6 +643,26 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	if s.kind != skEntry {
 		c.sites = append(c.sites, s)
 	}
+}
+
+// holdsLineDirective reports whether the file's src[start:end] holds a line
+// directive (/*line f:L*/, //line f:L): a site there is left as it is. Its
+// code is written anew, without the comments between its operands, and the
+// directive would go, and with it what it says of every position after it
+// (a panic's line, the right operand alone's, the next function's).
+func (c *collector) holdsLineDirective(start, end int) bool {
+	if c.lineDirs == nil {
+		c.lineDirs = []int{} // none: looked for
+		for _, g := range c.file.AST.Comments {
+			for _, cm := range g.List {
+				if strings.HasPrefix(cm.Text, "//line ") || strings.HasPrefix(cm.Text, "/*line ") {
+					c.lineDirs = append(c.lineDirs, c.fileOff(cm.Pos()))
+				}
+			}
+		}
+	}
+	i, _ := slices.BinarySearch(c.lineDirs, start) // in the source's order
+	return i < len(c.lineDirs) && c.lineDirs[i] < end
 }
 
 // text returns n's source with runs of white space collapsed.

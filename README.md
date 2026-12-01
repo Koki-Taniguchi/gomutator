@@ -328,7 +328,9 @@ what `golang.org/x/tools/go/packages` does internally.
   would reach are not reached.
 - `//line` directives are not followed: positions are the file's own lines,
   as `git diff` counts them for `--since`. A file with one has no
-  uninstrumented copies of its functions, and a site after one that does
+  uninstrumented copies of its functions, an expression or statement that
+  holds one (`a || /*line x.go:80*/ b`) has no mutants (its code, written
+  anew, would lose the directive), and a site after one that does
   not compile stops the run, since the compiler names the position the
   directive gives. Generated files (`// Code generated ... DO NOT EDIT.`), where these
   directives usually are, have no mutants.

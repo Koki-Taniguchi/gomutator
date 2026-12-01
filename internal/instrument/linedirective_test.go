@@ -1,0 +1,76 @@
+package instrument
+
+import (
+	"testing"
+)
+
+// lineDirectiveSrc has a site with a line directive between its operands:
+// the right operand's panic is at virtual.go:80, and so are the positions
+// after it (G's panic, virtual.go:84).
+const lineDirectiveSrc = `package p
+
+import (
+	"runtime"
+	"strconv"
+	"strings"
+)
+
+func F(v []bool, i int) bool {
+	return v[0] || /*line virtual.go:80:1*/ v[i]
+}
+
+func G(v []bool, i int) bool {
+	return v[i]
+}
+
+// Where returns the position of f's panic.
+func Where(f func()) (pos string) {
+	defer func() {
+		recover()
+		pcs := make([]uintptr, 32)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+		inRuntime := false
+		for {
+			f, more := frames.Next()
+			if strings.HasPrefix(f.Function, "runtime.") {
+				inRuntime = true
+			} else if inRuntime {
+				pos = f.File[strings.LastIndexByte(f.File, '/')+1:] + ":" + strconv.Itoa(f.Line)
+				return
+			}
+			if !more {
+				return
+			}
+		}
+	}()
+	f()
+	return ""
+}
+`
+
+// TestLineDirectiveInASite: a site that holds a line directive is left as
+// it is: the instrumented code would drop the comment, and with it what the
+// directive says of the positions after it. The instrumented program shows
+// the positions the source does, and no mutant is made of the site.
+func TestLineDirectiveInASite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	res := instrumentSrc(t, lineDirectiveSrc, nil)
+	for _, m := range res.Mutants {
+		if m.Func == "F" && m.Mutator == "LogicalOperator" {
+			t.Errorf("a mutant of the site with a line directive: %s -> %s", m.Original, m.Replacement)
+		}
+	}
+	main := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/p\"\n)\n\nfunc main() {\n\tfmt.Println(p.Where(func() { p.F([]bool{false}, 1) }), p.Where(func() { p.G(nil, 0) }))\n}\n"
+	want, err := buildProgram(t, map[string]string{"p/p.go": lineDirectiveSrc, "main.go": main})()
+	if err != nil || want != "virtual.go:80 virtual.go:84\n" {
+		t.Fatalf("the source: %q, %v", want, err)
+	}
+	run := buildProgram(t, map[string]string{"p/p.go": string(res.Out), "main.go": main})
+	for _, env := range [][]string{nil, {"GOMUTATOR_NOTWIN=1"}} {
+		if got, err := run(env...); err != nil || got != want {
+			t.Errorf("%v: %q, %v, want the source's %q", env, got, err, want)
+		}
+	}
+}
