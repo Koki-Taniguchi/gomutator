@@ -588,18 +588,21 @@ func F(x, y int, f float64, s string, u uint) {
 }
 
 // TestFloatLiterals: a float literal plus and minus one, unless that rounds
-// to itself; FnValue returns no value the function returns already or a
-// literal mutant does (return 1.0: not return 1, return 0).
+// to itself (in float32 for a float32); FnValue returns no value the
+// function returns already or a literal mutant does (return 1.0: not return
+// 1, return 0). A float literal of an integer type changes as an integer
+// does, within the type (255.0 as a uint8: 254, not 256); one of a complex
+// type is left alone.
 func TestFloatLiterals(t *testing.T) {
-	got := mutantsOf(instrumentSrc(t, "package p\n\nfunc Half(x float64) float64 { return x * 0.5 }\n\nfunc One() float64 { return 1.0 }\n\nfunc Big() float64 { return 1e300 }\n", nil))
+	got := mutantsOf(instrumentSrc(t, "package p\n\nfunc Half(x float64) float64 { return x * 0.5 }\n\nfunc One() float64 { return 1.0 }\n\nfunc Big() float64 { return 1e300 }\n\nfunc Byte() uint8 { return 255.0 }\n\nfunc Single() float32 { return 100000000.0 }\n\nfunc Complex(x complex128) complex128 { return x * 1.5 }\n", nil))
 	var ks []string
 	for k := range got {
-		if strings.Contains(k, "|NumberLiteral|") || strings.Contains(k, "|FnValue|") && !strings.HasPrefix(k, "Half|") {
+		if strings.Contains(k, "|NumberLiteral|") || strings.HasPrefix(k, "Big|FnValue|") || strings.HasPrefix(k, "One|FnValue|") {
 			ks = append(ks, k)
 		}
 	}
 	sort.Strings(ks)
-	want := "[Big|FnValue|func Big|return 0 Big|FnValue|func Big|return 1 Half|NumberLiteral|0.5|-0.5 Half|NumberLiteral|0.5|1.5 One|NumberLiteral|1.0|0.0 One|NumberLiteral|1.0|2.0]"
+	want := "[Big|FnValue|func Big|return 0 Big|FnValue|func Big|return 1 Byte|NumberLiteral|255.0|254 Half|NumberLiteral|0.5|-0.5 Half|NumberLiteral|0.5|1.5 One|NumberLiteral|1.0|0.0 One|NumberLiteral|1.0|2.0]"
 	if fmt.Sprint(ks) != want {
 		t.Errorf("mutants:\n%v\nwant:\n%s", ks, want)
 	}

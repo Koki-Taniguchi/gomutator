@@ -108,7 +108,7 @@ with `--only <id>` after writing a test.
 | BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
 | LoopControl | `break`↔`continue` of the innermost loop |
 | ErrorReturn | `return …, err`→`return …, nil` |
-| NumberLiteral | a number literal `n`→`n+1`, `n-1` (`0.5`→`1.5`, `-0.5`; not a `make` capacity, a file permission, nor a value another `case` has) |
+| NumberLiteral | a number literal `n`→`n+1`, `n-1` (`0.5`→`1.5`, `-0.5`; only those its type holds and tells apart from `n`; not a `make` capacity, a file permission, a complex value, nor a value another `case` has) |
 | CompositeLiteral | a composite literal with elements and its type written out is emptied: `[]int{a, b}`→`[]int{}`, `T{X: 1}`→`T{}`, `[...]string{"a"}`→`[1]string{}` (not under `&`, nor beside an error that is not nil) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 

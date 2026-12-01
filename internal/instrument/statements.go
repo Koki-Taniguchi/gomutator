@@ -392,12 +392,15 @@ func sameConst(x, y constant.Value) bool {
 }
 
 // floatVariants are a float literal's value plus and minus one, written as
-// float literals; none that rounds to the value itself.
+// float literals; none that rounds to the value itself, in float64 or, for a
+// float32, in float32.
 func floatVariants(tv types.TypeAndValue) []variant {
 	f, _ := constant.Float64Val(tv.Value)
+	b := underBasic(tv.Type)
+	single := b != nil && b.Kind() == types.Float32
 	var vs []variant
 	for _, d := range []float64{1, -1} {
-		if f+d == f {
+		if f+d == f || single && float32(f+d) == float32(f) {
 			continue
 		}
 		v := strconv.FormatFloat(f+d, 'g', -1, 64)

@@ -1114,7 +1114,13 @@ func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant
 		case x.Kind == token.INT:
 			return c.numberVariants(e, tv)
 		case x.Kind == token.FLOAT:
-			return floatVariants(tv)
+			switch tv.Value.Kind() {
+			case constant.Int: // 255.0 as a uint8
+				return c.numberVariants(e, tv)
+			case constant.Float:
+				return floatVariants(tv)
+			}
+			return nil // 1.5 as a complex128
 		case x.Kind != token.STRING || c.messageArg(e):
 			return nil
 		case constant.StringVal(tv.Value) == "":
