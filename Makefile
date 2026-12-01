@@ -16,7 +16,8 @@ fix: ## Rewrite code to modern Go with go fix
 
 .PHONY: mutate
 mutate: ## Run gomutator on itself with the fast tests (--short); its builds go to .gomutator/gocache
-	GOCACHE=$(CURDIR)/.gomutator/gocache go run ./cmd/gomutator --short $(ARGS) ./...
+	GOCACHE=$(CURDIR)/.gomutator/gocache go run ./cmd/gomutator --short \
+		--arid-callee github.com/Koki-Taniguchi/gomutator/internal/engine.engine.logf $(ARGS) ./...
 
 .PHONY: mutate-clean
 mutate-clean: ## Empty the build cache of make mutate (tens of GB after full runs)
