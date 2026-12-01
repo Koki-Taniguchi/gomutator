@@ -970,19 +970,32 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 }
 
 // zeroElements reports whether x, of a struct or an array type t, gives its
-// elements their zero values (S{X: 0}, [2]string{"", ""}): it is t{}.
+// elements their zero values (S{X: 0}, [2]string{"", ""}): it is t{}. A
+// constant put into an interface is not the interface's zero value (nil).
 func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
-	switch t.Underlying().(type) {
-	case *types.Struct, *types.Array:
+	var into func(i int, key ast.Expr) types.Type // the element's type
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		into = func(i int, key ast.Expr) types.Type {
+			if key != nil {
+				return c.info.Uses[key.(*ast.Ident)].Type() // the field
+			}
+			return u.Field(i).Type()
+		}
+	case *types.Array:
+		into = func(int, ast.Expr) types.Type { return u.Elem() }
 	default:
 		return false // a slice or a map has a length
 	}
-	for _, e := range x.Elts {
+	for i, e := range x.Elts {
+		var key ast.Expr
 		if kv, ok := e.(*ast.KeyValueExpr); ok {
-			e = kv.Value
+			key, e = kv.Key, kv.Value
 		}
 		tv := c.info.Types[e]
 		switch {
+		case types.IsInterface(into(i, key)) && !tv.IsNil():
+			return false
 		case tv.IsNil():
 		case tv.Value == nil:
 			return false

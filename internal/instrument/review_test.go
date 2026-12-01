@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,39 @@ func NegI[T I](a T) T { return -a }
 	}
 	if fmt.Sprint(weak) != "map[Neg:false NegI:true]" {
 		t.Errorf("weak %v", weak)
+	}
+}
+
+// TestZeroElementsOfInterfaces: a zero put into an interface field or
+// element is not its zero value (nil): S{V: 0} is not S{}, and is emptied;
+// S{V: nil} and S{N: 0} are.
+func TestZeroElementsOfInterfaces(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type S struct {
+	N int
+	V any
+}
+
+func Field() S { return S{V: 0} }
+
+func Positional() S { return S{0, ""} }
+
+func Elem() [1]any { return [1]any{0} }
+
+func Nil() S { return S{V: nil} }
+
+func Int() S { return S{N: 0} }
+`, nil))
+	var emptied []string
+	for k := range got {
+		if strings.Contains(k, "|CompositeLiteral|") {
+			emptied = append(emptied, strings.Split(k, "|")[0])
+		}
+	}
+	slices.Sort(emptied)
+	if fmt.Sprint(emptied) != "[Elem Field Positional]" {
+		t.Errorf("emptied %v, want Elem Field Positional", emptied)
 	}
 }
 
