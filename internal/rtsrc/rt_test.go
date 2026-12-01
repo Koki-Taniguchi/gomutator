@@ -499,9 +499,13 @@ func TestRanAgain(t *testing.T) {
 
 // TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
 // process enters are appended to the file as they are, once each, whatever
-// the file names hold; as m.Run() returns, its code (RanMark).
+// the file names hold; as m.Run() returns, its code (RanMark); as the
+// process ends (TestMain's os.Exit, outside a test, or its return), how many
+// lines it wrote before (EndMark).
 func TestEntered(t *testing.T) {
 	reset(t)
+	exit = func(int) {}
+	notes.Store(0)
 	path := filepath.Join(t.TempDir(), "entered")
 	if err := os.WriteFile(path, []byte("child 0\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -522,6 +526,22 @@ func TestEntered(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != "child 0\np/a b.go 1\np/a b.go 2\nran 1\n" {
 		t.Errorf("entered %q, %v", b, err)
+	}
+	// The file held a line already (written before notes counted): the
+	// count is of what this process wrote.
+	flushed, flushErr = false, nil
+	Exiting(1)
+	if b, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(b), "\nran 1\nend 3\n") {
+		t.Errorf("entered at the end %q, %v", b, err)
+	}
+	running["TestX"] = 1 // an os.Exit(0) in a test goes on (a panic): no end
+	t.Cleanup(func() { delete(running, "TestX") })
+	flushed, flushErr = false, nil
+	Exiting(0)
+	delete(running, "TestX")
+	Flush() // TestMain returns
+	if b, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(b), "\nend 3\nend 4\n") {
+		t.Errorf("entered at TestMain's return %q, %v", b, err)
 	}
 	enteredOut = nil
 	if g := Register("p/r.go", 0, 1); g.entered != nil {

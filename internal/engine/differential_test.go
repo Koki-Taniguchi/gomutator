@@ -252,6 +252,7 @@ func ExampleLines() {
 	}
 	// Every edit twice (there and back), in an order the seed picks.
 	order := append(r.Perm(len(edits)), r.Perm(len(edits))...)
+	t.Logf("PBT_SEED=%d: edits %v", seed, order)
 	for step, i := range order {
 		e := edits[i]
 		path := filepath.Join(dir, filepath.FromSlash(e.file))
@@ -280,14 +281,21 @@ func ExampleLines() {
 		default:
 			edit(t, path, from, to)
 		}
-		back := r.IntN(2) == 0 // the modification time set back, as a copy that keeps it does
+		// The modification time set back, as a copy that keeps it does:
+		// where there is no change time (Windows), an edit to the same size
+		// then goes unseen (TestRestoredModTime).
+		back := r.IntN(2) == 0 && hasChangeTime
 		if back {
 			if err := os.Chtimes(path, time.Time{}, st.ModTime()); err != nil {
 				t.Fatal(err)
 			}
 		}
-		cached := verdicts(run(t, dir, nil))
-		fresh := verdicts(run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() }))
+		cr := run(t, dir, nil)
+		fr := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
+		cached, fresh := verdicts(cr), verdicts(fr)
+		if len(cached) != len(cr.Mutants) || len(fresh) != len(fr.Mutants) {
+			t.Errorf("step %d: two mutants share an id", step)
+		}
 		for k, v := range fresh {
 			if cached[k] != v {
 				t.Errorf("step %d (%s -> %s in %s, time set back %v): %s cached %s, without the cache %s", step, from, to, e.file, back, k, cached[k], v)

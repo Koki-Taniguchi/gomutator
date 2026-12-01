@@ -53,6 +53,13 @@ const ChildMark = "child"
 // log out. No file's line starts so (a file key ends in .go).
 const RanMark = "ran"
 
+// EndMark starts the line a process writes to GOMUTATOR_ENTERED as it ends
+// (TestMain's os.Exit or return), with how many lines it wrote before
+// ("end 7"): the records are whole when it is their last line and they hold
+// as many before it. A write that failed, and a removal of the file that
+// failed after it, leave fewer.
+const EndMark = "end"
+
 var (
 	// Dry is true in the dry run (coverage collection).
 	Dry bool
@@ -64,6 +71,7 @@ var (
 	hitLimit    int64
 	enteredOut  *os.File // GOMUTATOR_ENTERED
 	enteredPath string
+	notes       atomic.Int64 // the lines written to it, or tried (noteEntered)
 	actHits     atomic.Int64
 	// noTwin turns the uninstrumented copies of the functions off, for tests
 	// that see them (GOMUTATOR_NOTWIN).
@@ -175,8 +183,16 @@ func configure() {
 // noteEntered appends s to GOMUTATOR_ENTERED. If it cannot, it removes the
 // file, which the engine then takes for records it lacks: they are not whole.
 func noteEntered(s string) {
+	notes.Add(1)
 	if _, err := enteredOut.WriteString(s); err != nil {
 		_ = os.Remove(enteredPath)
+	}
+}
+
+// noteEnd writes EndMark as the process ends.
+func noteEnd() {
+	if enteredOut != nil {
+		noteEntered(EndMark + " " + strconv.FormatInt(notes.Load(), 10) + "\n")
 	}
 }
 
@@ -478,6 +494,7 @@ func recompute() {
 // writes the dry run's records, with what its code after m.Run() reached.
 // A run whose records cannot be written fails.
 func Flush() {
+	noteEnd()
 	if records(true) != nil {
 		exit(1)
 	}
@@ -493,6 +510,9 @@ func Exiting(code int) int {
 	mu.Lock()
 	inTest := len(running) > 0
 	mu.Unlock()
+	if code != 0 || !inTest { // the process ends
+		noteEnd()
+	}
 	if records(code != 0 || !inTest) != nil && code == 0 {
 		return 1
 	}

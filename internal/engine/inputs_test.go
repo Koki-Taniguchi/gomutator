@@ -181,6 +181,15 @@ func TestTestLogReads(t *testing.T) {
 	if got := e.testLogReads(path, tmpRoot); len(got) != 1 || !got["file:data.txt"] {
 		t.Errorf("module in the temporary directory: %v", got)
 	}
+	// A temporary directory a worker's tests get (--worker-env) is left
+	// out, in the module too.
+	e = &engine{root: root, cache: root + "/.gomutator", cfg: Config{Jobs: 2, WorkerEnv: []string{"TMPDIR=" + root + "/.w{worker}/"}}}
+	if err := os.WriteFile(path, []byte("open "+root+"/.w1\nstat "+root+"/.w0/TestX/001\nopen "+root+"/data.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.testLogReads(path, root); len(got) != 1 || !got["file:data.txt"] {
+		t.Errorf("worker's temporary directory: %v", got)
+	}
 	// A temporary directory in the module is left out as the cache is.
 	t.Setenv("TMPDIR", root+"/.scratch/")
 	e = &engine{root: root, cache: root + "/.gomutator"}

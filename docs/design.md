@@ -217,7 +217,8 @@ whichever packages a run is given; packages that cannot be instrumented
 the whole snapshot is only what changes what a mutant does in a test: the Go
 version, the platform, `GOFLAGS`, the build tags, `--cache-key`, the
 variables of `--worker-env` (left out of what the tests read, since their
-values differ by worker), `--test-cpu`, `--short`, and the
+values differ by worker; a temporary directory one sets is left out like the
+others), `--test-cpu`, `--short`, and the
 `module`/`go`/`toolchain`/`godebug` lines
 of go.mod. The packages given and the instrumentation options
 (`--exclude-mutator`, `--arid-callee`, `--mutate-noise`, `--serial-on`) change which mutants there
@@ -238,7 +239,10 @@ keeps the hashes of those beyond what its tests' fingerprints hash (for a
 survivor, beyond what every one of its covering tests hashes, as any of them
 may be all that is left), to be reused only while they are the same. A run
 whose process did not get to create the file is not reused, nor one whose
-process could not open or write it (it removes the file). The same goes
+process could not open or write it (it removes the file), nor one whose
+record does not end with the line the process writes as it ends (`end n`,
+the lines it wrote before: a write that failed, and a removal that failed
+after it, leave fewer). The same goes
 for what a mutant run reads (`-test.testlogfile`) beyond what the dry run
 saw its binary read. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because

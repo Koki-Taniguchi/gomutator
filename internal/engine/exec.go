@@ -1074,15 +1074,17 @@ func removeStale(path string) bool {
 // its test log: it wrote no file (the process did not start the runtime, or
 // could not write it), a process the tests started wrote there (ChildMark),
 // or m.Run() did not return (a panic, a kill, an os.Exit in a test), or
-// returned more than once.
+// returned more than once, or the records are not whole (EndMark is not
+// their last line, or counts other lines than are there: a write failed).
 func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
-	child, returns := false, 0
+	child, returns, whole := false, 0, false
 	byRel := map[string][]string{}
-	for line := range strings.SplitSeq(string(b), "\n") {
+	for n, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		whole = false // the end, if any, is the last line
 		if line == rtsrc.ChildMark {
 			child = true
 		}
@@ -1095,8 +1097,12 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 		if err != nil {
 			continue
 		}
-		if rel == rtsrc.RanMark {
+		switch rel {
+		case rtsrc.RanMark:
 			ran, returns = p, returns+1
+			continue
+		case rtsrc.EndMark: // as many lines before it as the process wrote
+			whole = p == n
 			continue
 		}
 		scopes, ok := byRel[rel]
@@ -1109,7 +1115,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 		}
 	}
 	// m.Run() called again: the test log holds what the first call read.
-	return ran, returns == 1 && !child
+	return ran, returns == 1 && !child && whole
 }
 
 // beyond returns, with their hashes (hash), what of in not every

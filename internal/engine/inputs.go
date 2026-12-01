@@ -137,9 +137,14 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 // them inside the module (the cache, a TMPDIR there). Each also as its
 // links resolve ("" where it does not: under and relTo skip it).
 func (e *engine) setReadDirs() {
-	skip := []string{e.cache, e.goroot, e.modCache, os.TempDir(), "/dev", "/proc", "/sys"}
-	if d := os.Getenv("GOTMPDIR"); d != "" {
-		skip = append(skip, d)
+	skip := []string{e.cache, e.goroot, e.modCache, os.TempDir(), os.Getenv("GOTMPDIR"), "/dev", "/proc", "/sys"}
+	// And the temporary directories the workers' tests get (--worker-env).
+	for w := range max(e.cfg.Jobs, 1) {
+		for _, kv := range e.workerEnv(w) {
+			if name, v, _ := strings.Cut(kv, "="); name == "TMPDIR" || name == "GOTMPDIR" || name == "TMP" || name == "TEMP" {
+				skip = append(skip, v)
+			}
+		}
 	}
 	real, _ := filepath.EvalSymlinks(e.root)
 	e.readRoots = []string{e.root, real}

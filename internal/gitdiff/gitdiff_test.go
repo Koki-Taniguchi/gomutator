@@ -173,7 +173,14 @@ func TestDiff(t *testing.T) {
 	// A clean filter that drops the first line: git compares other lines.
 	git("config", "filter.dropfirst.clean", "tail -n +2")
 	git("config", "filter.dropfirst.smudge", "cat")
-	write(".gitattributes", "t.go diff=skipfirst\nb.go diff=bin\nf.go filter=dropfirst\n")
+	// A driver named as an attribute's state, and an attribute with no
+	// driver configured, which changes nothing.
+	git("config", "filter.unset.clean", "tail -n +2")
+	write(".gitattributes", "t.go diff=skipfirst\nb.go diff=bin\nf.go filter=dropfirst\nu.go filter=unset\nn.go filter=none\n")
+	write("p/u.go", "0\n1\n2\n")
+	write("p/n.go", "0\n1\n2\n")
+	write("p/old_windows.go", "x\n")
+	write("p/data.bin", "1\n")
 	write("p/b.go", "1\n2\n")
 	write("p/f.go", "0\n1\n2\n3\n")
 	write("p/t.go", "1\n2\n3\n4\n")
@@ -184,6 +191,10 @@ func TestDiff(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "init")
 	write("p/t.go", "1\n2\n3\nfour\n")
+	write("p/u.go", "0\n1\ntwo\n")
+	write("p/n.go", "0\n1\ntwo\n")
+	write("p/data.bin", "one\n")                     // no Go file: no range
+	git("mv", "p/old_windows.go", "p/old_darwin.go") // a rename with no hunk: the build changes
 	write("p/b.go", "1\ntwo\n")
 	write("p/f.go", "0\n1\n2\nthree\n")
 	write("p/a.go", "1\ntwo\n3\n4\nfive\n")
@@ -196,7 +207,7 @@ func TestDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] b.go:[[2 2]] f.go:[[3 3]] t.go:[[4 4]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[f.go:true new.go:true 新 規.go:true]" {
+	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] b.go:[[2 2]] f.go:[[3 3]] n.go:[[3 3]] t.go:[[4 4]] u.go:[[2 2]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[f.go:true new.go:true old_darwin.go:true u.go:true 新 規.go:true]" {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
 	}
 	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") || !strings.Contains(err.Error(), "fatal:") {

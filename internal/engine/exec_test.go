@@ -519,7 +519,7 @@ func TestReadEntered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nother.go 0\ne.go 0\nran 1\n")
+	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nother.go 0\ne.go 0\nran 1\nend 8\n")
 	got := map[string]bool{}
 	if ran, ok := e.readEntered(path, got); !ok || ran != 1 {
 		t.Fatalf("blind %v, ran %d", !ok, ran)
@@ -528,8 +528,10 @@ func TestReadEntered(t *testing.T) {
 		t.Errorf("entered %v", got)
 	}
 	// No m.Run() return, a child, m.Run() twice (the test log holds the
-	// first call's reads).
-	for _, s := range []string{"e.go 0\n", "e.go 0\nchild\nran 0\n", "ran x\n", "ran 0\ne.go 1\nran 1\n"} {
+	// first call's reads); no end, an end that counts a line not there (a
+	// write failed), lines after the end.
+	for _, s := range []string{"e.go 0\nend 1\n", "e.go 0\nchild\nran 0\nend 3\n", "ran x\nend 1\n", "ran 0\ne.go 1\nran 1\nend 3\n",
+		"e.go 0\nran 0\n", "e.go 0\nran 0\nend 3\n", "ran 0\nend 1\ne.go 0\n"} {
 		write(s)
 		if _, ok := e.readEntered(path, got); ok {
 			t.Errorf("%q: not blind", s)

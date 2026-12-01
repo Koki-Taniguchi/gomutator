@@ -622,13 +622,17 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		}
 		_, _ = fmt.Fprintln(w, map[int]string{0: "PASS", 1: "FAIL"}[res.exit]) // m.Run() returns
 		if entered != "" && !f.noRuntime {
-			f.noteRan(entered, res.exit)
+			f.note(entered, fmt.Sprintf("%s %d", rtsrc.RanMark, res.exit))
 		}
 		if f.twinExits && getenv("GOMUTATOR_NOTWIN") == "" {
 			res.exit = 1
 		}
 		if f.after != nil && f.after(m) != 0 {
 			res.exit = f.after(m)
+		}
+		if entered != "" && !f.noRuntime { // TestMain's os.Exit
+			b, _ := os.ReadFile(entered)
+			f.note(entered, fmt.Sprintf("%s %d", rtsrc.EndMark, strings.Count(string(b), "\n")))
 		}
 	default:
 		twins := getenv("GOMUTATOR_NOTWIN") == ""
@@ -675,15 +679,16 @@ func (f *fakeModule) writeEntered(e *engine, rel string, m instrument.Mutant, ru
 	}
 }
 
-// noteRan appends what the runtime notes as m.Run() returns code (RanMark).
-func (f *fakeModule) noteRan(out string, code int) {
+// note appends a line the runtime writes to GOMUTATOR_ENTERED: as m.Run()
+// returns (RanMark), as the process ends (EndMark).
+func (f *fakeModule) note(out, line string) {
 	file, err := os.OpenFile(out, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		f.t.Error(err)
 		return
 	}
 	defer func() { _ = file.Close() }()
-	if _, err := fmt.Fprintf(file, "%s %d\n", rtsrc.RanMark, code); err != nil {
+	if _, err := fmt.Fprintln(file, line); err != nil {
 		f.t.Error(err)
 	}
 }
