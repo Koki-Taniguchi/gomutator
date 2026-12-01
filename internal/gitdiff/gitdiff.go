@@ -4,9 +4,14 @@ package gitdiff
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -33,19 +38,36 @@ func (c *Changes) Touches(file string, start, end int) bool {
 
 var hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
+// gitEnvLeftOut are the variables of git's environment that change what
+// Diff's command lines print: the pathspec ones (literal or without globs, a
+// "*.go" matches no file; with globs, its * stops at a slash; in any case, it
+// matches X.GO, which go build does not take), and GIT_DIFF_OPTS, which
+// wins over -U0. The others choose the repository, its configuration and
+// attributes, as the user means them to.
+var gitEnvLeftOut = []string{"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_DIFF_OPTS"}
+
+// attrStates are what git check-attr prints for an attribute set, unset
+// (-filter) or not given; a filter can be named so too.
+var attrStates = []string{"set", "unset", "unspecified"}
+
 // Diff returns the changes of the working tree in dir against ref, including
 // untracked files. Only Go files count: the mutants are in them (a large file
 // of another kind, as text, would only be read past).
 func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(gitEnvLeftOut, name)
+	})
 	git := func(stdin string, args ...string) ([]byte, error) { // args[0] and ref name it in an error
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
+		cmd.Env = env
 		cmd.Stdin = strings.NewReader(stdin)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil {
-			return nil, fmt.Errorf("git %s %s: %v\n%s", args[0], ref, err, stderr.String())
+			return nil, fmt.Errorf("git %s %s: %w\n%s", args[0], ref, err, stderr.String())
 		}
 		return out, nil
 	}
@@ -59,37 +81,43 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 	c := Parse(out)
 	// The files changed, by name: a file renamed or copied, which can change
 	// the build (b_windows.go to b_darwin.go) with no hunk, counts as changed
-	// all over.
-	out, err = git("", "diff", "--relative", "--name-status", "-z", "-M", ref, "--", "*.go")
+	// all over; so does a link (mode 120000) that changed, whose line in the
+	// diff is what it points to.
+	out, err = git("", "diff", "--relative", "--raw", "-z", "-M", ref, "--", "*.go")
 	if err != nil {
 		return nil, err
 	}
 	var changed strings.Builder
-	f := strings.Split(string(out), "\x00")
-	for i := 0; i < len(f)-1; i++ {
-		status := f[i]
-		if status[0] == 'R' || status[0] == 'C' { // old name, new name
-			i += 2
-			c.Whole[f[i]] = true
-		} else {
+	f := nul(out)
+	for i := 0; i+1 < len(f); i++ {
+		meta := strings.Fields(f[i]) // ":100644 120000 <old> <new> T"
+		i++
+		if s := meta[len(meta)-1]; s[0] == 'R' || s[0] == 'C' { // old name, new name
 			i++
+			c.Whole[f[i]] = true
+		}
+		if meta[0] == ":120000" || meta[1] == "120000" {
+			c.Whole[f[i]] = true
 		}
 		changed.WriteString(f[i] + "\x00")
 	}
 	// A clean filter can change the lines git compares (one that drops the
 	// first): a changed file with a driver that has one counts as changed
-	// all over. The driver's name can be any word, "unset" too, which
-	// check-attr also prints for an attribute unset: what decides is that
-	// the driver is configured.
-	out, err = git("", "config", "--get-regexp", `^filter\..*\.(clean|process)$`)
+	// all over. The keys alone, which hold no line break (a value can), the
+	// driver's name before the last dot (it can hold a space, a dot).
+	out, err = git("", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process)$`)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		out, err = nil, nil // none configured
+	}
 	if err != nil {
-		out = nil // none configured (git config exits 1)
+		return nil, err
 	}
 	drivers := map[string]bool{}
-	for l := range strings.Lines(string(out)) {
-		key, _, _ := strings.Cut(l, " ")
-		key = strings.TrimPrefix(key, "filter.")
-		drivers[key[:strings.LastIndexByte(key, '.')]] = true
+	for _, key := range nul(out) {
+		name := strings.TrimPrefix(key, "filter.")
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			drivers[name[:i]] = true
+		}
 	}
 	out, err = git(changed.String(), "check-attr", "-z", "--stdin", "filter")
 	if err != nil {
@@ -97,18 +125,131 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 	}
 	f = strings.Split(string(out), "\x00") // path, attribute, value
 	for i := 0; i+2 < len(f); i += 3 {
-		if drivers[f[i+2]] {
+		if drivers[f[i+2]] && !slices.Contains(attrStates, f[i+2]) {
 			c.Whole[f[i]] = true
+		}
+	}
+	// A driver named as a state check-attr prints ("unset" for -filter
+	// too): the files whose filter is that name, as a pathspec tells them
+	// apart (its value takes letters, digits, "-" and "_" only).
+	var named []string
+	for _, s := range attrStates {
+		if drivers[s] {
+			named = append(named, ":(attr:filter="+s+")*.go")
+		}
+	}
+	if named != nil {
+		out, err = git("", append([]string{"diff", "--relative", "--name-only", "-z", ref, "--"}, named...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nul(out) {
+			c.Whole[n] = true
 		}
 	}
 	// -z: the names as they are, not quoted.
 	out, _ = git("", "ls-files", "-z", "--others", "--exclude-standard") // none if it fails: no file counts as untracked
-	for l := range strings.SplitSeq(string(out), "\x00") {
-		if l != "" {
+	for _, n := range nul(out) {
+		c.Whole[n] = true
+	}
+	if err := linkedFiles(git, ref, dir, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// nul splits git's -z output into its names.
+func nul(out []byte) []string {
+	if len(out) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+// linkedFiles counts as changed all over the Go files that are links (git
+// tracks what they point to, and diffs that) to a file that changed, through
+// links too, or to one git does not track (outside the repository, ignored),
+// whose changes it does not see.
+func linkedFiles(git func(stdin string, args ...string) ([]byte, error), ref, dir string, c *Changes) error {
+	out, err := git("", "ls-files", "-s", "-z", "--", "*.go")
+	if err != nil {
+		return err
+	}
+	var links []string
+	for _, e := range nul(out) { // "<mode> <object> <stage>\t<name>"
+		if mode, name, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(mode, "120000 ") && !c.Whole[name] {
+			links = append(links, name)
+		}
+	}
+	if links == nil {
+		return nil
+	}
+	out, err = git("", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	top, err := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	if err != nil {
+		return err
+	}
+	// From the top: the names of the whole repository.
+	tracked, changed := map[string]bool{}, map[string]bool{}
+	out, err = git("", "ls-files", "-z", "--full-name", "--", ":/")
+	if err != nil {
+		return err
+	}
+	for _, n := range nul(out) {
+		tracked[n] = true
+	}
+	out, err = git("", "diff", "--no-relative", "--name-only", "-z", ref)
+	if err != nil {
+		return err
+	}
+	for _, n := range nul(out) {
+		changed[n] = true
+	}
+	for _, l := range links {
+		if linkChanged(filepath.Join(dir, filepath.FromSlash(l)), top, tracked, changed) {
 			c.Whole[l] = true
 		}
 	}
-	return c, nil
+	return nil
+}
+
+// linkChanged reports whether the file the link path points to, or a link
+// on the way, is one git does not track (under top) or one that changed.
+// What cannot be followed (a link to nothing, a loop) counts as changed.
+func linkChanged(path, top string, tracked, changed map[string]bool) bool {
+	for range 255 {
+		st, err := os.Lstat(path)
+		if err != nil {
+			return true
+		}
+		if st.Mode()&fs.ModeSymlink == 0 {
+			return false
+		}
+		to, err := os.Readlink(path)
+		if err != nil {
+			return true
+		}
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(filepath.Dir(path), to)
+		}
+		// The directory as git names it: its links resolved.
+		d, err := filepath.EvalSymlinks(filepath.Dir(to))
+		if err != nil {
+			return true
+		}
+		path = filepath.Join(d, filepath.Base(to))
+		rel, err := filepath.Rel(top, path)
+		if err != nil {
+			return true
+		}
+		if rel = filepath.ToSlash(rel); !tracked[rel] || changed[rel] {
+			return true
+		}
+	}
+	return true
 }
 
 // Parse parses a unified diff produced with --no-prefix.

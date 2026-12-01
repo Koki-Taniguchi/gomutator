@@ -3,8 +3,9 @@
 
 `gitdiff.Parse` turns the hunks of `git diff -U0 --inter-hunk-context=0
 --no-textconv --text <ref>` (no line of context, so a hunk's lines are the
-changed ones, numbered as in the file and not in a textconv filter's output;
-`Diff` takes a changed file with a clean filter as changed all over) into line
+changed ones, numbered as in the file and not in a textconv filter's output,
+whatever `GIT_DIFF_OPTS` says; `Diff` takes a changed file with a clean
+filter, and a link whose hunk is the name it holds, as changed all over) into line
 ranges on the new side, and a mutant is in scope when its lines `[a, b]` share a line
 with a range (`Changes.Touches`). A hunk that only removes lines
 (`+start,0`) marks the lines around the gap. Function-value mutants span the

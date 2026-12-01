@@ -214,3 +214,139 @@ func TestDiff(t *testing.T) {
 		t.Errorf("unknown ref: %v", err)
 	}
 }
+
+// newRepo makes a git repository in a temporary directory, with a function
+// that runs git in it and one that writes a file.
+func newRepo(t *testing.T) (dir string, git func(args ...string), write func(name, s string)) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir = t.TempDir()
+	git = func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@example.com", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write = func(name, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	return dir, git, write
+}
+
+// TestDiffEnvironment: the variables of git's environment that change what
+// a pathspec matches (literally, without globs, with globs whose * stops at
+// a slash, in any case) or the lines of context (GIT_DIFF_OPTS, over -U0)
+// change nothing.
+func TestDiffEnvironment(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write("top.go", "1\n")
+	write("sub/x.go", "1\n2\n3\n4\n5\n6\n")
+	write("sub/Z.GO", "1\n") // no Go file: go build takes .go only
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	write("top.go", "one\n")
+	write("sub/x.go", "1\n2\n3\nfour\n5\n6\n")
+	write("sub/Z.GO", "one\n")
+	for _, kv := range []string{"", "GIT_LITERAL_PATHSPECS=1", "GIT_NOGLOB_PATHSPECS=1", "GIT_GLOB_PATHSPECS=1", "GIT_ICASE_PATHSPECS=1", "GIT_DIFF_OPTS=-u3"} {
+		name, value, set := strings.Cut(kv, "=")
+		if set {
+			t.Setenv(name, value)
+		}
+		c, err := Diff(context.Background(), dir, "HEAD")
+		if err != nil {
+			t.Fatalf("%s: %v", kv, err)
+		}
+		if fmt.Sprint(c.Ranges) != "map[sub/x.go:[[4 4]] top.go:[[1 1]]]" || len(c.Whole) != 0 {
+			t.Errorf("%s: ranges %v, whole %v", kv, c.Ranges, c.Whole)
+		}
+		if set {
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// TestDiffFilterConfig: filter drivers whose configuration git prints on
+// more than a line (a value with a line break), or whose name holds a space,
+// are read by name; a driver named as a state of an attribute (set, unset,
+// unspecified) counts for a file whose filter is that name, not for one
+// where the attribute is in that state.
+func TestDiffFilterConfig(t *testing.T) {
+	dir, git, write := newRepo(t)
+	git("config", "filter.format.clean", "cat\n# the end of the filter")
+	git("config", "filter.some multi.clean", "cat")
+	for _, d := range []string{"set", "unset", "unspecified"} {
+		git("config", "filter."+d+".clean", "cat")
+	}
+	write(".gitattributes", "s.go filter\nu.go -filter\nv.go filter=unspecified\nw.go filter=set\nf.go filter=format\n")
+	files := []string{"n.go", "s.go", "u.go", "v.go", "w.go", "f.go"}
+	for _, f := range files {
+		write(f, "1\n2\n")
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	for _, f := range files {
+		write(f, "1\ntwo\n")
+	}
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(c.Whole) != "map[f.go:true v.go:true w.go:true]" || len(c.Ranges) != len(files) {
+		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
+	}
+}
+
+// TestDiffSymlinks: a Go file that is a link counts as changed all over
+// when the link changes (what it points to), when the file it links to
+// changes, through a chain of links too, and always when that file is
+// outside the repository (git does not see it change).
+func TestDiffSymlinks(t *testing.T) {
+	dir, git, write := newRepo(t)
+	outside := filepath.Join(t.TempDir(), "outside.inc")
+	if err := os.WriteFile(outside, []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write("p/v1.inc", "1\n2\n")
+	write("p/v2.inc", "1\ntwo\n")
+	write("shared/w.inc", "1\n2\n")
+	write("p/real.inc", "1\n2\n")
+	write("p/same.inc", "1\n2\n")
+	for link, to := range map[string]string{
+		"p/x.go": "v1.inc", "p/y.go": "../shared/w.inc", "p/hop.inc": "real.inc", "p/c.go": "hop.inc",
+		"p/o.go": outside, "p/s.go": "same.inc",
+	} {
+		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	if err := os.Remove(filepath.Join(dir, "p/x.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("v2.inc", filepath.Join(dir, "p/x.go")); err != nil {
+		t.Fatal(err)
+	}
+	write("shared/w.inc", "1\ntwo\n")
+	write("p/real.inc", "1\ntwo\n")
+	c, err := Diff(context.Background(), filepath.Join(dir, "p"), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(c.Whole) != "map[c.go:true o.go:true x.go:true y.go:true]" {
+		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
+	}
+}
