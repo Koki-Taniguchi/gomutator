@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,6 +315,29 @@ func TestNeedsLock(t *testing.T) {
 	e.sharedDirs = nil
 	if e.needsLock("m/p", []string{"TestShared"}) {
 		t.Error("no --serial-on: locked")
+	}
+}
+
+// TestLocksFree: a job whose --serial binary's lock is held waits behind
+// the others; one that takes no lock never does.
+func TestLocksFree(t *testing.T) {
+	next := newSnapshot()
+	next.Tests["m/serial#TestA"] = &TestState{Pkg: "m/serial", Name: "TestA"}
+	next.Tests["m/p#TestB"] = &TestState{Pkg: "m/p", Name: "TestB"}
+	e := &engine{next: next, serialAll: map[string]bool{"m/serial": true}}
+	serial := map[string]*sync.Mutex{"m/serial": {}, "m/p": {}}
+	both := &job{cands: []string{"m/p#TestB", "m/serial#TestA"}}
+	own := &job{cands: []string{"m/p#TestB"}}
+	if !e.locksFree(both, serial) {
+		t.Error("no lock held: not free")
+	}
+	serial["m/serial"].Lock()
+	if e.locksFree(both, serial) || !e.locksFree(own, serial) {
+		t.Errorf("the serial binary's lock held: free %v %v", e.locksFree(both, serial), e.locksFree(own, serial))
+	}
+	serial["m/p"].Lock() // not a --serial binary: its lock is not its tests'
+	if !e.locksFree(own, serial) {
+		t.Error("a binary that is not serial: not free")
 	}
 }
 

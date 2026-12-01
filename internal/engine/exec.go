@@ -394,13 +394,36 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	done := 0
 	counts := map[string]int{}
 	lastLog := time.Now()
-	queue := make(chan *job)
+	pending := slices.Clone(jobs)
+	// take returns the next job, or nil to stop: the cheapest whose
+	// --serial binaries are free now, among the next few, so that a worker
+	// does not wait on a lock while others could run; else the cheapest.
+	take := func() *job {
+		e.mu.Lock()
+		failed := e.procErr != nil
+		e.mu.Unlock()
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil || failed || len(pending) == 0 {
+			return nil
+		}
+		pick := 0
+		for i, j := range pending[:min(len(pending), 4*e.cfg.Jobs)] {
+			if e.locksFree(j, serial) {
+				pick = i
+				break
+			}
+		}
+		j := pending[pick]
+		pending = slices.Delete(pending, pick, pick+1)
+		return j
+	}
 	var wg sync.WaitGroup
 	for w := 0; w < e.cfg.Jobs; w++ {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			for j := range queue {
+			for j := take(); j != nil; j = take() {
 				var st *MutantState
 				if j.m.CompileError {
 					st = &MutantState{Status: CompileError, ScopeHash: j.scopeHash}
@@ -423,16 +446,6 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 			}
 		}(w)
 	}
-	for _, j := range jobs {
-		e.mu.Lock()
-		failed := e.procErr != nil
-		e.mu.Unlock()
-		if ctx.Err() != nil || failed {
-			break
-		}
-		queue <- j
-	}
-	close(queue)
 	wg.Wait()
 	if n := e.narrowed.Load(); n > 0 {
 		e.logf("%d runs narrowed down to subtests", n)
@@ -619,6 +632,25 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 	}
 	st.Status = Survived
 	return st
+}
+
+// locksFree reports whether none of the --serial locks job j's tests take is
+// held now (a hint for the order of the jobs: it may be taken right after).
+func (e *engine) locksFree(j *job, serial map[string]*sync.Mutex) bool {
+	byPkg := map[string][]string{}
+	for _, id := range j.cands {
+		t := e.next.Tests[id]
+		byPkg[t.Pkg] = append(byPkg[t.Pkg], t.Name)
+	}
+	for pkg, names := range byPkg {
+		if l := serial[pkg]; l != nil && e.needsLock(pkg, names) {
+			if !l.TryLock() {
+				return false
+			}
+			l.Unlock()
+		}
+	}
+	return true
 }
 
 // needsLock reports whether running tests names of pkg must not overlap

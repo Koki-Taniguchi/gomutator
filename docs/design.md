@@ -269,7 +269,9 @@ binary's tests, which passed the dry run, decide the mutant.
 
 `--serial` packages never run two mutants at once (tests that share a fixed
 database name); `GOMUTATOR_WORKER` names the worker for tests that can use
-per-worker resources instead.
+per-worker resources instead. A worker takes, among the next few mutants,
+the cheapest whose serial binaries are free, so that it does not wait on a
+lock while other mutants could run.
 
 ## Differences from mizchi/mutator
 
