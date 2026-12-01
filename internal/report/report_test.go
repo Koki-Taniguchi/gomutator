@@ -107,19 +107,32 @@ func TestMTE(t *testing.T) {
 	}
 }
 
+// TestAgent: the gaps in scope, with the function's source, and the test
+// processes started. A survivor of --only that no test reaches is not
+// reached.
 func TestAgent(t *testing.T) {
+	r := result(t)
+	r.Processes = 7
+	only := *r.Mutants[1]
+	only.Key, only.CoveredBy = "k6", nil
+	r.Mutants = append(r.Mutants, &only)
 	var b bytes.Buffer
-	if err := Agent(&b, result(t)); err != nil {
+	if err := Agent(&b, r); err != nil {
 		t.Fatal(err)
 	}
 	var out struct {
-		Gaps []AgentGap `json:"gaps"`
+		Summary   Counts     `json:"summary"`
+		Processes int        `json:"processes"`
+		Gaps      []AgentGap `json:"gaps"`
 	}
 	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Gaps) != 3 || out.Gaps[0].Gap != NotDetected || !strings.Contains(out.Gaps[0].FunctionSource, "return x > 0") {
+	if len(out.Gaps) != 4 || out.Gaps[0].Gap != NotDetected || !strings.Contains(out.Gaps[0].FunctionSource, "return x > 0") || out.Gaps[3].Gap != NotReached {
 		t.Errorf("gaps = %+v", out.Gaps)
+	}
+	if out.Processes != 7 || out.Summary.NotReached != 2 {
+		t.Errorf("processes %d, summary %+v", out.Processes, out.Summary)
 	}
 }
 

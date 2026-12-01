@@ -36,6 +36,8 @@ func Gap(m *engine.MutantResult) string {
 		return NotReached
 	case m.Status == engine.Survived && m.Reason == engine.ReasonNotInfected:
 		return NotInfected
+	case m.Status == engine.Survived && len(m.CoveredBy) == 0:
+		return NotReached // run by --only, though no test reaches it
 	case m.Status == engine.Survived:
 		return NotDetected
 	}
@@ -292,10 +294,11 @@ type AgentGap struct {
 // and the tests that reach it. Re-check one with --only <id>.
 func Agent(w io.Writer, r *engine.Result) error {
 	out := struct {
-		Summary  Counts     `json:"summary"`
-		Warnings []string   `json:"warnings,omitempty"` // packages left out, accepted mutants gone, ...
-		Gaps     []AgentGap `json:"gaps"`
-	}{Summary: Count(r), Warnings: r.Warnings, Gaps: []AgentGap{}}
+		Summary   Counts     `json:"summary"`
+		Processes int        `json:"processes"`          // test processes started
+		Warnings  []string   `json:"warnings,omitempty"` // packages left out, accepted mutants gone, ...
+		Gaps      []AgentGap `json:"gaps"`
+	}{Summary: Count(r), Processes: r.Processes, Warnings: r.Warnings, Gaps: []AgentGap{}}
 	sources := map[string][]string{}
 	for _, m := range r.Mutants {
 		gap := Gap(m)

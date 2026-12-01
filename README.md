@@ -85,8 +85,10 @@ assertions.
 [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements)
 schema v2, the format StrykerJS emits; mutants outside `--since`/`--only` are
 `Pending`. `--reporter agent` prints each undetected mutant in scope with its
-gap, the enclosing function's source and the tests that reach it; re-check one
-with `--only <id>` after writing a test.
+gap, the enclosing function's source and the tests that reach it, besides the
+summary and the number of test processes started; re-check one with
+`--only <id>` after writing a test (one that no test reaches stays not
+reached, though `--only` runs it).
 
 ## Mutators
 
@@ -161,7 +163,10 @@ text report) to the reason:
 Accepted mutants are not run, are reported as `Ignored`, and count neither for
 the score nor for `--fail-on-survived`/`--min-score`. An id whose mutant is
 gone (its code changed, the code it replaces too: the id hashes its tokens)
-is reported, so that the new mutant is looked at again. `--only` runs an accepted mutant anyway.
+is reported, so that the new mutant is looked at again. A newer gomutator
+can change ids without a change to the code (how a mutant is written, which
+mutants there are): accept the reported ones again after an upgrade.
+`--only` runs an accepted mutant anyway.
 
 ## How it works
 

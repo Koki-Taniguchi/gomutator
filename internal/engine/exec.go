@@ -448,7 +448,8 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 			}
 		}
 		j := pending[pick]
-		pending = slices.Delete(pending, pick, pick+1)
+		copy(pending[1:pick+1], pending[:pick]) // in order, moving the window only
+		pending = pending[1:]
 		return j
 	}
 	var wg sync.WaitGroup
