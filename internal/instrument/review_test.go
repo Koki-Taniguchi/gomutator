@@ -282,6 +282,64 @@ func Same(a Box) (int, error) {
 	}
 }
 
+// TestContinueInSwitch: a continue inside a switch or select is the loop's:
+// it becomes break, which leaves the switch (x++ runs), also in a function's
+// final for (the break is not the for's: it still terminates). A break there
+// is the switch's: left alone.
+func TestContinueInSwitch(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func Switch(n int) int {
+	x := 0
+	for i := range n {
+		switch i {
+		case 0:
+			continue
+		case 1:
+			break
+		}
+		x++
+	}
+	return x
+}
+
+func Select(c chan int) int {
+	x := 0
+	for range 3 {
+		select {
+		case <-c:
+			continue
+		default:
+		}
+		x++
+	}
+	return x
+}
+
+func Final(c chan int) int {
+	x := 0
+	for {
+		switch {
+		case x > 3:
+			return x
+		case x == 1:
+			continue
+		}
+		x++
+	}
+}
+`, nil)
+	var got []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "LoopControl" {
+			got = append(got, fmt.Sprintf("%s %s->%s", m.Func, m.Original, m.Replacement))
+		}
+	}
+	if want := "[Switch continue->break Select continue->break Final continue->break]"; fmt.Sprint(got) != want {
+		t.Errorf("loop control %v, want %s", got, want)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.

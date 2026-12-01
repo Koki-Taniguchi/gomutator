@@ -125,25 +125,31 @@ func (c *collector) loopControl(s *ast.BranchStmt) {
 	if s.Label != nil || !c.inList() {
 		return
 	}
-	// The innermost loop, switch or select: there is one in the function
-	// (Go does not compile a break or continue outside them).
+	// The innermost loop, or for a break a switch or select: there is one in
+	// the function (Go does not compile a break or continue outside them).
 	var loop ast.Stmt
+	inSwitch := false
 search:
 	for _, p := range slices.Backward(c.parents) {
 		switch p := p.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
 			loop = p.(ast.Stmt)
 			break search
-		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
-			return // break leaves a switch or select there
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			if s.Tok != token.CONTINUE {
+				return // break leaves a switch or select there; fallthrough is a switch's
+			}
+			inSwitch = true // a continue's break would leave it, not the loop
+		case *ast.FuncLit:
+			return
 		}
 	}
 	to := token.CONTINUE
 	if s.Tok == token.CONTINUE {
 		to = token.BREAK
 		// A function's final statement terminates: a loop there is a for
-		// without a condition, and a break would end it.
-		if c.terminal[loop] {
+		// without a condition, and a break of it would end it.
+		if !inSwitch && c.terminal[loop] {
 			return
 		}
 	}
