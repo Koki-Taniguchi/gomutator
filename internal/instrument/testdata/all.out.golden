@@ -150,7 +150,15 @@ func Contains(s string) int {_gmF_c012fed3.S(16); if _gmF_c012fed3.Off(212, 222)
 	}
 	return func() int { switch _gmF_c012fed3.V(220, 2) { case 1: return 1; case 2: return -1; }; return 0 }()
 }
-var _gmF_c012fed3 = _gmrt.Register("p/p.go", 222, 17)
+
+// Flag is a condition on a variable, written inline.
+func Flag(ok bool) int {_gmF_c012fed3.S(17); if _gmF_c012fed3.Off(222, 231) { return _gmTc012fed3_17(ok) }; switch _gmF_c012fed3.V(222, 3) { case 1: return 0; case 2: return 1; case 3: return -1; }; 
+	if func() bool { _gmk := _gmF_c012fed3.V(225, 2); if _gmk == 1 { return true }; if _gmk == 2 { return false }; if _gmrt.Dry { var _gmo bool = (ok); if !_gmo { _gmF_c012fed3.I(225) }; if _gmo { _gmF_c012fed3.I(226) }; return _gmo }; return (ok) }() {
+		return func() int { switch _gmF_c012fed3.V(227, 2) { case 1: return 2; case 2: return 0; }; return 1 }()
+	}
+	return func() int { switch _gmF_c012fed3.V(229, 2) { case 1: return 1; case 2: return -1; }; return 0 }()
+}
+var _gmF_c012fed3 = _gmrt.Register("p/p.go", 231, 18)
 
 func _gmTc012fed3_0(t *T) /*line :14:19*/{ t.n++ }
 
@@ -261,6 +269,13 @@ func _gmTc012fed3_15(xs []int, m map[string]int, s string) (n int) /*line :119:6
 
 func _gmTc012fed3_16(s string) int /*line :147:29*/{
 	if strings.Contains(s, "a") {
+		return 1
+	}
+	return 0
+}
+
+func _gmTc012fed3_17(ok bool) int /*line :155:24*/{
+	if ok {
 		return 1
 	}
 	return 0

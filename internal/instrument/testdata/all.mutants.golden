@@ -220,6 +220,15 @@
 218 149:10-149:11 Contains NumberLiteral "1" -> "2"
 221 151:9-151:10 Contains NumberLiteral "0" -> "-1"
 220 151:9-151:10 Contains NumberLiteral "0" -> "1"
+224 155:1-160:2 Flag FnValue "func Flag" -> "return -1"
+223 155:1-160:2 Flag FnValue "func Flag" -> "return 1"
+222 155:1-160:2 Flag FnValue "func Flag" -> "return 0"
+225 156:5-156:7 Flag ConditionalExpression "ok" -> "true" weak
+226 156:5-156:7 Flag ConditionalExpression "ok" -> "false" weak
+227 157:10-157:11 Flag NumberLiteral "1" -> "2"
+228 157:10-157:11 Flag NumberLiteral "1" -> "0"
+229 159:9-159:10 Flag NumberLiteral "0" -> "1"
+230 159:9-159:10 Flag NumberLiteral "0" -> "-1"
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
@@ -243,3 +252,4 @@ scope p/p.go#Lookup Lookup b2f511258a15364d probe 13 lines 112-112 local false r
 scope p/p.go#key key dd654cb0c0be0ff8 probe 14 lines 114-114 local false readers [] vars []
 scope p/p.go#Statements Statements 4b734c89335ae1bb probe 15 lines 119-143 local false readers [] vars []
 scope p/p.go#Contains Contains 33acf089c28a34a7 probe 16 lines 147-152 local false readers [] vars []
+scope p/p.go#Flag Flag c92f56d1ae52a27a probe 17 lines 155-160 local false readers [] vars []

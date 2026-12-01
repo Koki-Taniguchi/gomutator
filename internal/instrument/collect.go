@@ -51,7 +51,6 @@ type site struct {
 	orig       token.Token // original assign or inc/dec operator
 	fun        string      // callee text of a call site
 	probe      int         // entry: scope probe index
-	dropped    bool
 	// entry: the function, and the call of its uninstrumented copy taken
 	// when no mutant in lo..hi-1 is active ("" for none); see fastPaths.
 	fn       *ast.FuncDecl
@@ -1493,58 +1492,60 @@ func (c *collector) zero(t types.Type, pos token.Pos) (string, []string, bool) {
 	return "*new(" + s + ")", needs, true
 }
 
-// finalize decides, innermost site first, how each operand is evaluated, and
-// drops sites whose operands cannot be written.
+// finalize decides how each operand is evaluated, and drops sites whose
+// operands cannot be written.
 func (c *collector) finalize() {
-	order := make([]*site, len(c.sites))
-	copy(order, c.sites)
-	sort.SliceStable(order, func(i, j int) bool { return order[i].depth > order[j].depth })
 	byStart := slices.Clone(c.sites)
 	slices.SortStableFunc(byStart, func(a, b *site) int { return a.start - b.start })
-	for _, s := range order {
-		for k, op := range s.ops {
-			// Left sides of assignments and returned values are written
-			// out as they are.
-			if s.kind == skIncDec || s.kind == skReturn || (s.kind == skAssignOp && k == 0) {
-				continue
-			}
-			// An inlined operand is written several times: it must have no
-			// sites and no line breaks (lines are kept).
-			if op.pure && !hasSites(byStart, op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
-				op.inline = true
-				continue
-			}
-			if s.kind == skLogical {
-				// An operand of && or || has the type of the result.
-				op.lazy = s.typ
-				continue
-			}
-			tv := c.info.Types[op.expr]
-			if tv.Value != nil || untypedShift(c.info, op.expr) {
-				t, needs, ok := c.typeExpr(tv.Type, op.expr.Pos())
-				if !ok {
-					s.dropped = true
-					break
-				}
-				op.decl = t
-				s.needs = append(s.needs, needs...)
-			}
-		}
-	}
 	var live []*site
 	for _, s := range c.sites {
-		if !s.dropped {
+		if c.operands(s, byStart) {
 			live = append(live, s)
 		}
 	}
 	c.sites = live
 }
 
-// hasSites reports whether a site other than self, not dropped nor an
-// insertion, lies within a..b; byStart are the sites by their start.
+// operands decides how the operands of s are evaluated, and reports whether
+// they can be written. The other sites need not be decided first: the only
+// sites inside an operand that could be written inline (a constant, a
+// variable, a field of one) are the literal it is, which has no operands.
+func (c *collector) operands(s *site, byStart []*site) bool {
+	if s.kind == skReturn {
+		// Returned values are written out as they are (so are the left
+		// sides of assignments, which are no constants).
+		return true
+	}
+	for _, op := range s.ops {
+		// An inlined operand is written several times: it must have no
+		// sites and no line breaks (lines are kept).
+		if op.pure && !hasSites(byStart, op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
+			op.inline = true
+			continue
+		}
+		if s.kind == skLogical {
+			// An operand of && or || has the type of the result.
+			op.lazy = s.typ
+			continue
+		}
+		tv := c.info.Types[op.expr]
+		if tv.Value != nil || untypedShift(c.info, op.expr) {
+			t, needs, ok := c.typeExpr(tv.Type, op.expr.Pos())
+			if !ok {
+				return false
+			}
+			op.decl = t
+			s.needs = append(s.needs, needs...)
+		}
+	}
+	return true
+}
+
+// hasSites reports whether a site other than self lies within a..b (a
+// literal: see operands); byStart are the sites by their start.
 func hasSites(byStart []*site, a, b int, self *site) bool {
 	for _, t := range startingIn(byStart, a, b) {
-		if t != self && !t.dropped && !t.insert && t.end <= b {
+		if t != self && t.end <= b {
 			return true
 		}
 	}

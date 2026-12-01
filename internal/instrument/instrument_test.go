@@ -414,6 +414,8 @@ func Local(a, b kind) kind {
 	_ = kind
 	return a + b + 1
 }
+
+func Inline(k kind, kind int) bool { return k > big }
 `, nil))
 	for k := range got {
 		if strings.HasPrefix(k, "Hidden|FnValue|") || strings.HasPrefix(k, "Dropped|EqualityOperator|") ||
@@ -423,6 +425,9 @@ func Local(a, b kind) kind {
 	}
 	if !got["Local|FnValue|func Local|return 0"] {
 		t.Errorf("Local: no FnValue (kind is written before the local kind)")
+	}
+	if !got["Inline|EqualityOperator|k > big|k >= big"] {
+		t.Errorf("Inline: the constant, written inline, needs no type")
 	}
 }
 

@@ -1289,11 +1289,16 @@ func R() (err error) {
 // TestOperandTypes: an operand written on its own keeps the type it has in
 // the expression where := would give it another: a shift of a constant (1
 // << n is an int64 in x + 1<<n). Another expression of a constant gets no
-// type written (2*k, whose type a parameter hides there).
+// type written (2*k, whose type a parameter hides there), nor does a value
+// returned beside the error (written as it is).
 func TestOperandTypes(t *testing.T) {
 	got := mutantsOf(instrumentSrc(t, `package p
 
+import "errors"
+
 type kind int
+
+func Ret(n uint, kind int) (kind, error) { return 1 << n, errors.New("x") }
 
 func Shl(n uint, x int64) int64 { return x + 1<<n }
 
@@ -1305,6 +1310,7 @@ func Mul(k kind, kind int) bool { return k > 2*k }
 		"Shl|ArithmeticOperator|x + 1<<n|x - 1<<n",
 		"Shr|ArithmeticOperator|x + (1 >> n)|x - (1 >> n)",
 		"Mul|EqualityOperator|k > 2*k|k >= 2*k",
+		"Ret|ErrorReturn|return 1 << n, errors.New(\"x\")|return 1 << n, nil",
 	} {
 		if !got[k] {
 			t.Errorf("no %s", k)

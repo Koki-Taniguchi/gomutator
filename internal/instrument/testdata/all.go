@@ -150,3 +150,11 @@ func Contains(s string) int {
 	}
 	return 0
 }
+
+// Flag is a condition on a variable, written inline.
+func Flag(ok bool) int {
+	if ok {
+		return 1
+	}
+	return 0
+}

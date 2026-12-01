@@ -82,7 +82,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   return is a constant has one result; the zero value of an error is `nil`.
   In `finalize`: an operand of `&&` or `||` has the type of the result (an
   untyped one takes it); an untyped operand of a shift is a constant
-  (`untypedShift`). In `expr`: `%` and the bitwise operators take integers
+  (`untypedShift`); the only site inside an operand that could be written
+  inline (a constant, a variable, a field of one) is the literal it is, which
+  no operand drops, so the order of the sites does not matter; the left side
+  of an assignment is no constant. In `expr`: `%` and the bitwise operators take integers
   only, a float division does not panic, and every call and receive is among
   what may panic (`panicFree`). Of returns (`errorReturn`, `besideError`,
   `notNilError`): a return is inside a function and never a simple
