@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
 // TestFingerprint: a test's fingerprint changes with what decides its
@@ -61,5 +64,75 @@ func TestFingerprint(t *testing.T) {
 		if got := fingerprint(w); (got == want) != c.same {
 			t.Errorf("%s: fingerprint %s, before %s", c.name, got, want)
 		}
+	}
+}
+
+// TestCollectResults: how each mutant is reported, how its verdict came, in
+// which order, and the warnings for accepted mutants that are gone.
+func TestCollectResults(t *testing.T) {
+	m := func(key, file string, line, col int) instrument.Mutant {
+		return instrument.Mutant{Key: key, File: file, Line: line, Col: col}
+	}
+	compileError := m("ce", "b.go", 1, 1)
+	compileError.CompileError = true
+	files := []*FileState{
+		{Rel: "b.go", Mutants: []instrument.Mutant{compileError, m("acc", "b.go", 2, 1), m("accOnly", "b.go", 2, 5), m("out", "b.go", 3, 1), m("none", "b.go", 3, 1)},
+			Scopes: []instrument.Scope{{Key: "b.go#F"}}},
+		{Rel: "a.go", Mutants: []instrument.Mutant{m("ran", "a.go", 9, 1), m("decided", "a.go", 1, 2), m("reused", "a.go", 1, 1)}},
+	}
+	next := newSnapshot()
+	next.Tests["m/p#TestA"] = &TestState{Pkg: "m/p", Reached: []string{"ran", "reused"}}
+	next.Tests["m/q#TestQ"] = &TestState{Pkg: "m/q", Reached: []string{"ran"}} // not tested now
+	for _, k := range []string{"acc", "accOnly", "out", "ran", "decided", "reused"} {
+		next.Mutants[k] = &MutantState{Status: Survived, Duration: 1.5}
+	}
+	next.Mutants["ran"] = &MutantState{Status: Killed, Killer: "m/p#TestA", Duration: 0.5}
+	next.Mutants["decided"] = &MutantState{Status: Survived, Reason: ReasonNotInfected}
+	run := func(only map[string]bool, ranSet map[string]bool) *Result {
+		e := &engine{result: &Result{}, next: next, order: []string{"m/p"},
+			pkgs:       map[string]*pkgData{"m/p": {list: &listPkg{TestGoFiles: []string{"p_test.go"}}, files: files}, "m/q": {list: &listPkg{}}},
+			accepted:   map[string]string{"acc": "same", "accOnly": "same", "gone2": "two", "gone1": "one"},
+			ranSet:     ranSet,
+			decidedSet: map[string]bool{"decided": true},
+			reusedSet:  map[string]bool{"reused": true},
+			fileByRel:  map[string]*FileState{"b.go": files[0], "a.go": files[1]}}
+		e.collectResults(nil, only)
+		return e.result
+	}
+	r := run(map[string]bool{"ce": true, "accOnly": true, "ran": true, "decided": true, "reused": true, "none": true}, map[string]bool{"ran": true, "accOnly": true})
+	var got []string
+	for _, mr := range r.Mutants {
+		got = append(got, fmt.Sprintf("%s %s %s %v %v %v %v %v", mr.Key, mr.Status, mr.Reason, mr.KilledBy, mr.CoveredBy, mr.InScope, mr.Reused, mr.Duration))
+	}
+	want := []string{
+		"reused Survived  [] [m/p#TestA] true true 1.5",
+		"decided Survived not infected [] [] true false 0",
+		"ran Killed  [m/p#TestA] [m/p#TestA] true false 0.5",
+		"ce CompileError  [] [] true false 0",
+		"acc Ignored accepted: same [] [] false false 0",
+		"accOnly Survived  [] [] true false 1.5",
+		"none Pending  [] [] true false 0",
+		"out Pending  [] [] false false 0",
+	}
+	if g, w := strings.Join(got, "\n"), strings.Join(want, "\n"); g != w {
+		t.Errorf("mutants:\n%s\nwant:\n%s", g, w)
+	}
+	if r.Ran != 2 || r.Decided != 1 || r.Reused != 1 {
+		t.Errorf("ran %d, decided %d, reused %d", r.Ran, r.Decided, r.Reused)
+	}
+	if len(r.Warnings) != 2 || !strings.Contains(r.Warnings[0], "accepted mutant gone1 is gone") || !strings.HasSuffix(r.Warnings[0], ": one") || !strings.HasPrefix(r.Warnings[1], AcceptedFile+": accepted mutant gone2") {
+		t.Errorf("warnings %q", r.Warnings)
+	}
+	if len(r.Tests) != 1 || r.Tests["m/p#TestA"] == nil {
+		t.Errorf("tests %v", r.Tests)
+	}
+	if len(r.Scopes) != 1 || r.Scopes["b.go#F"].Key != "b.go#F" {
+		t.Errorf("scopes %v", r.Scopes)
+	}
+
+	// Nothing ran (every verdict from the cache): the verdicts in scope are reused.
+	r = run(nil, nil)
+	if r.Ran != 0 || r.Decided != 1 || r.Reused != 5 {
+		t.Errorf("from the cache: ran %d, decided %d, reused %d", r.Ran, r.Decided, r.Reused)
 	}
 }
