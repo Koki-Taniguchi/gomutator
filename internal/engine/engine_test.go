@@ -1376,6 +1376,122 @@ func TestF(t *testing.T) {
 	}
 }
 
+// TestPanicRunsAsGoTest: what decides a mutant whose test panics is the
+// runs that end at the panic, and what they read, as go test runs them: no
+// other run, whose code after the panic (TestMain's after m.Run()) would
+// change the files the next mutants' tests read; the cleanups a parent runs
+// as its subtest panics read what they read in go test (the parent is still
+// in t.Run); a test that keeps a count on disk reads in the runs that
+// decided what the verdict is reused by.
+func TestPanicRunsAsGoTest(t *testing.T) {
+	endToEnd(t)
+	const calc = "package calc\n\nfunc F(x int) bool { return x == 0 }\n\nfunc G(x int) bool { return x == 0 }\n"
+	t.Run("TestMain's code after a failing m.Run()", func(t *testing.T) {
+		dir := module(t, map[string]string{"calc/calc.go": calc, "calc/calc_test.go": `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	c := m.Run()
+	if c != 0 {
+		_ = os.WriteFile("stamp", nil, 0o644)
+	}
+	os.Exit(c)
+}
+
+func TestA(t *testing.T) {
+	if F(1) {
+		panic("A")
+	}
+}
+
+func TestB(t *testing.T) {
+	if G(1) {
+		if _, err := os.Stat("stamp"); err == nil {
+			t.Fatal("stamp")
+		}
+	}
+}
+`})
+		res := run(t, dir, func(c *Config) { c.NoCache, c.Jobs = true, 1 })
+		if f, g := find(t, res, "F", "EqualityOperator", "x != 0").Status, find(t, res, "G", "EqualityOperator", "x != 0").Status; f != Killed || g != Survived {
+			t.Errorf("F's x != 0: %s, G's: %s; want Killed, Survived", f, g)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "calc", "stamp")); err == nil {
+			t.Error("stamp written: TestMain's code after a panic ran")
+		}
+	})
+	t.Run("a parent's cleanup as its subtest panics", func(t *testing.T) {
+		dir := module(t, map[string]string{"calc/calc.go": calc, "calc/mode": "a", "calc/calc_test.go": `package calc
+
+import (
+	"os"
+	"syscall"
+	"testing"
+)
+
+func TestF(t *testing.T) {
+	continued := false
+	t.Cleanup(func() {
+		if !continued {
+			if b, _ := os.ReadFile("mode"); string(b) == "b" {
+				syscall.Exit(0)
+			}
+		}
+	})
+	t.Run("sub", func(t *testing.T) {
+		if F(1) {
+			panic("sub")
+		}
+	})
+	continued = true
+}
+`})
+		if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
+			t.Fatalf("x != 0: %s, want Killed", s)
+		}
+		edit(t, filepath.Join(dir, "calc", "mode"), "a", "b")
+		if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+			t.Errorf("x != 0 once the cleanup exits 0: %s (reused %v), want Survived", m.Status, m.Reused)
+		}
+	})
+	t.Run("a count on disk", func(t *testing.T) {
+		dir := module(t, map[string]string{"calc/calc.go": calc, "calc/mode": "a", "calc/turn": "0", "calc/calc_test.go": `package calc
+
+import (
+	"os"
+	"strconv"
+	"testing"
+)
+
+func TestF(t *testing.T) {
+	if !F(1) {
+		return
+	}
+	b, _ := os.ReadFile("turn")
+	n, _ := strconv.Atoi(string(b))
+	_ = os.WriteFile("turn", []byte(strconv.Itoa((n+1)%3)), 0o644)
+	if n < 2 {
+		if m, _ := os.ReadFile("mode"); string(m) == "b" {
+			return
+		}
+	}
+	panic("same location")
+}
+`})
+		if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
+			t.Fatalf("x != 0: %s, want Killed", s)
+		}
+		edit(t, filepath.Join(dir, "calc", "mode"), "a", "b")
+		if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Reused {
+			t.Error("x != 0 reused once the mode its runs read changed")
+		}
+	})
+}
+
 // TestPanicInTheDryRun: a test that panics without a mutant fails the dry
 // run, whatever TestMain's code after m.Run() does: go test ends at the
 // panic.

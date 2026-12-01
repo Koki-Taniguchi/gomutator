@@ -976,11 +976,11 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	// failure can still end the binary (a panic, an exit), and the runs from
 	// then on go through all the tests.
 	failfast := true
-	// mutantRun runs the tests with the mutant active (and extra in the
-	// environment), adds what the run entered and read to the job's, and
-	// returns it with its records; cleared reports that it found no file of
-	// an earlier run, logged that its test log is whole.
-	mutantRun := func(timeout time.Duration, extra ...string) (r *procResult, rec record, cleared, logged bool) {
+	// mutantRun runs the tests with the mutant active, adds what the run
+	// entered and read to the job's, and returns it with its records;
+	// cleared reports that it found no file of an earlier run, logged that
+	// its test log is whole.
+	mutantRun := func(timeout time.Duration) (r *procResult, rec record, cleared, logged bool) {
 		runArgs := slices.Clip(args)
 		if !failfast {
 			runArgs = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-test.failfast" })
@@ -988,7 +988,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		// The runtime creates the one as it starts, testing the other as
 		// m.Run() does: what is there from an earlier run, or process, must
 		// not pass for this one's.
-		r = e.runOn(ctx, worker, pkg, append(runArgs, "-test.testlogfile="+testLog), append(slices.Clip(env), extra...), timeout, func() {
+		r = e.runOn(ctx, worker, pkg, append(runArgs, "-test.testlogfile="+testLog), env, timeout, func() {
 			cleared = removeStale(entered) && removeStale(testLog)
 		})
 		r.selectedOnly(names)
@@ -996,7 +996,6 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		maps.Copy(j.reads, reads)
 		return r, e.readEntered(entered, j.entered), cleared, logged
 	}
-	var died []string // the tests whose panic ended a run
 	run := func(mutant bool, timeout time.Duration) *procResult {
 		if !mutant {
 			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout, nil)
@@ -1015,16 +1014,14 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		switch p := rec.diedAt(); {
 		case cleared && logged && rec.complete() && r.exit == rec.ran:
 			r.fromRecords(rec.fails)
-		case cleared && p != "" && !r.timedOut && r.exit != 0:
-			// go test ended at p's panic: p failed, and its parents. If the
-			// mutant is killed, a run that recovers the panic holds what
-			// this one read (below).
+		case cleared && logged && p != "" && rec.dying && !r.timedOut && r.exit != 0:
+			// go test ended at p's panic: p failed, and its parents; the
+			// runtime wrote the test log out just before (DyingMark).
 			failed := append(rec.fails, p)
 			if top, _, sub := strings.Cut(p, "/"); sub {
 				failed = append(failed, top)
 			}
 			r.fromRecords(failed)
-			died = append(died, p)
 		default:
 			j.blind = true
 		}
@@ -1035,9 +1032,6 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	e.mu.Unlock()
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	j.reason = v.reason
-	if len(died) > 0 && (v.status != Killed || !e.recordPanic(mutantRun, died, v.timeout)) {
-		j.blind = true
-	}
 	switch {
 	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, args, worker, v.timeout):
 		// The copies failed the binary outside any test (its TestMain sees
@@ -1095,24 +1089,6 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	return v.status, v.killer, v.own
 }
 
-// recordPanic runs a killed mutant's tests once more, recovering the tests'
-// panics (GOMUTATOR_RECOVER), for what the runs that ended at a panic (died)
-// read: testing writes the test log out as m.Run() returns. Up to the
-// panic, the run is theirs (it recovered none before it: the first it
-// recovered is theirs, which all of them ended at); after it, a superset,
-// which goes on to m.Run()'s return (Recover). It reports whether the
-// records of that run hold what they read: whole, and m.Run()'s code the
-// exit code.
-func (e *engine) recordPanic(mutantRun func(time.Duration, ...string) (*procResult, record, bool, bool), died []string, timeout time.Duration) bool {
-	p := died[0]
-	if slices.ContainsFunc(died, func(d string) bool { return d != p }) {
-		return false
-	}
-	r, rec, cleared, logged := mutantRun(timeout, "GOMUTATOR_RECOVER=1")
-	return cleared && logged && rec.complete() && !r.timedOut && r.exit == rec.ran &&
-		len(rec.recovered) > 0 && rec.recovered[0] == p
-}
-
 // testsUpTo returns, with their dry-run seconds, the tests among names that
 // go test runs before test, and test: the tests, then the fuzz targets'
 // seeds, then the examples, each in the order of the source.
@@ -1150,14 +1126,14 @@ func removeStale(path string) bool {
 // record is what a mutant run wrote to GOMUTATOR_ENTERED besides the
 // scopes it entered (see rt.go).
 type record struct {
-	ran       int      // the code m.Run() returned, the last RanMark
-	returns   int      // how many times m.Run() returned
-	child     bool     // a process the tests started wrote there (ChildMark)
-	whole     bool     // EndMark is the last line, ending with its line break, and counts the lines before it
-	fails     []string // the tests that failed (FailMark)
-	panics    []string // the tests a panic left (PanicMark)
-	aborts    []string // the tests a cleanup skipped after that (AbortMark)
-	recovered []string // the tests whose panic the run recovered (RecoveredMark)
+	ran     int      // the code m.Run() returned, the last RanMark
+	returns int      // how many times m.Run() returned
+	child   bool     // a process the tests started wrote there (ChildMark)
+	whole   bool     // EndMark is the last line, ending with its line break, and counts the lines before it
+	fails   []string // the tests that failed (FailMark)
+	panics  []string // the tests a panic left (PanicMark)
+	aborts  []string // the tests a cleanup skipped after that (AbortMark)
+	dying   bool     // the test log was written out as go test was about to end at one (DyingMark)
 }
 
 // complete reports whether what the run read is all in its test log: m.Run()
@@ -1219,8 +1195,8 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 			rec.panics = append(rec.panics, arg)
 		case rtsrc.AbortMark:
 			rec.aborts = append(rec.aborts, arg)
-		case rtsrc.RecoveredMark:
-			rec.recovered = append(rec.recovered, arg)
+		case rtsrc.DyingMark:
+			rec.dying = true
 		case rtsrc.RanMark:
 			if code, err := strconv.Atoi(arg); err == nil {
 				rec.ran, rec.returns = code, rec.returns+1

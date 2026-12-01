@@ -673,17 +673,17 @@ func (t *watchedT) runCleanups() {
 
 // TestRecover: in a mutant's run, a panic leaving a function testing called
 // is noted (PanicMark) and goes on, as go test has it; AbortMark follows if
-// a cleanup skipped the test. In a run that recovers the panics
-// (GOMUTATOR_RECOVER), it is recovered and noted (RecoveredMark), and the
-// test fails only as its cleanups end, unless they skipped it, told the
-// value's type only (formatting it would run its methods). Nothing for a
-// function that returns or a runtime.Goexit, for a helper's panic (its
-// caller can recover it), in the dry run, in a process the tests started,
-// nor for a test whose cleanup watchFailure did not register.
+// a cleanup skipped the test, which ends the panic. Nothing for a function
+// that returns or a runtime.Goexit, for a helper's panic (its caller can
+// recover it), in the dry run, in a process the tests started, nor for a
+// test whose cleanup watchFailure did not register. Without testing's test
+// log (no *testing.M, Main), the top-level test's cleanup cannot write it
+// out: no DyingMark.
 func TestRecover(t *testing.T) {
 	reset(t)
-	recoverWas := recoverPanics
-	t.Cleanup(func() { recoverPanics, isChild = recoverWas, false })
+	logWas := testLog
+	t.Cleanup(func() { isChild, testLog = false, logWas })
+	testLog = nil
 	path := filepath.Join(t.TempDir(), "entered")
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644) // as configure opens it
 	if err != nil {
@@ -709,11 +709,10 @@ func TestRecover(t *testing.T) {
 	}
 	Dry, enteredOut, isChild = false, out, false
 
-	recoverPanics = false
 	for _, skip := range []bool{false, true} {
 		ft := watched("TestA/sub")
 		if got := panics(ft, true, "boom"); got != "boom" {
-			t.Errorf("go test's run: the panic did not go on: %v", got)
+			t.Errorf("the panic did not go on: %v", got)
 		}
 		ft.skipped = skip
 		ft.runCleanups()
@@ -722,54 +721,39 @@ func TestRecover(t *testing.T) {
 			want += AbortMark + " TestA/sub\n"
 		}
 		if got := records(); got != want || len(ft.errs) != 0 {
-			t.Errorf("go test's run, skipped %v: records %q, want %q; reported %q", skip, got, want, ft.errs)
+			t.Errorf("skipped %v: records %q, want %q; reported %q", skip, got, want, ft.errs)
 		}
 	}
-
-	recoverPanics = true
+	dying.Delete("TestA")
 	ft := watched("TestB")
-	if got := panics(ft, true, formatter{}); got != nil {
-		t.Errorf("the panic went on: %v", got)
-	}
-	if got := records(); got != RecoveredMark+" TestB\n" || len(ft.errs) != 0 {
-		t.Errorf("as it recovers: records %q, reported %q (not before the cleanups)", got, ft.errs)
-	}
-	ft.runCleanups()
-	if len(ft.errs) != 1 || !strings.HasPrefix(ft.errs[0], "panic of type rtsrc.formatter, recovered by gomutator\n") {
-		t.Errorf("reported %q", ft.errs)
-	}
-	if got := records(); got != FailMark+" TestB\n" {
-		t.Errorf("as the cleanups end: records %q", got)
-	}
-	ft = watched("TestC")
 	panics(ft, true, nil) // *runtime.PanicNilError
-	ft.skipped = true
 	ft.runCleanups()
-	if got := records(); got != RecoveredMark+" TestC\n" || len(ft.errs) != 0 {
-		t.Errorf("skipped by a cleanup: records %q, reported %q", got, ft.errs)
+	if got := records(); got != PanicMark+" TestB\n" {
+		t.Errorf("no test log to write out: records %q", got)
 	}
+	if _, ok := dying.Load("TestB"); !ok {
+		t.Error("TestB not dying")
+	}
+	dying.Delete("TestB")
 
-	for _, mode := range []bool{false, true} {
-		recoverPanics = mode
-		ft := watched("TestD")
-		func() { defer Recover(ft, true) }()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer Recover(ft, true)
-			runtime.Goexit()
-		}()
-		<-done
-		if got := panics(ft, false, "helper"); got != "helper" {
-			t.Errorf("recover %v: a helper's panic was recovered", mode)
-		}
-		if got := panics(&watchedT{name: "TestE"}, true, "unwatched"); got != "unwatched" {
-			t.Errorf("recover %v: the panic of a test not watched was recovered", mode)
-		}
-		ft.runCleanups()
-		if got := records(); got != "" || len(ft.errs) != 0 {
-			t.Errorf("recover %v: no panic, Goexit, a helper's: records %q, reported %q", mode, got, ft.errs)
-		}
+	ft = watched("TestD")
+	func() { defer Recover(ft, true) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer Recover(ft, true)
+		runtime.Goexit()
+	}()
+	<-done
+	if got := panics(ft, false, "helper"); got != "helper" {
+		t.Error("a helper's panic was recovered")
+	}
+	if got := panics(&watchedT{name: "TestE"}, true, "unwatched"); got != "unwatched" {
+		t.Error("the panic of a test not watched was recovered")
+	}
+	ft.runCleanups()
+	if got := records(); got != "" || len(ft.errs) != 0 {
+		t.Errorf("no panic, Goexit, a helper's, a test not watched: records %q, reported %q", got, ft.errs)
 	}
 	ft = watched("TestF")
 	for name, set := range map[string]func(){
@@ -819,11 +803,6 @@ func TestWatchFailureForgets(t *testing.T) {
 		t.Errorf("%d of %d subtests kept after they ended", kept, len(ws))
 	}
 }
-
-// formatter panics if formatted: Recover does not format a panic's value.
-type formatter struct{}
-
-func (formatter) Format(fmt.State, rune) { panic("formatted") }
 
 func runnerOfHelper() bool { return Runner() }
 

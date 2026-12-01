@@ -13,8 +13,6 @@
 //	GOMUTATOR_MODE=dry      record per-test reach, infection and scope hits
 //	GOMUTATOR_OUT=<file>    where the dry run writes its records
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
-//	GOMUTATOR_RECOVER=1     recover the tests' panics, for the records only
-//	                        (Recover)
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
 //	                        (not in the processes the tests start)
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
@@ -34,10 +32,11 @@ package rtsrc
 import (
 	"bufio"
 	"errors"
+	"flag"
+	"io"
 	"os"
 	"reflect"
 	"runtime"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,9 +74,12 @@ const PanicMark = "panic"
 // panic, and the binary may have gone on.
 const AbortMark = "abort"
 
-// RecoveredMark starts the line a run that recovers the tests' panics
-// (GOMUTATOR_RECOVER) writes as it recovers one ("recovered TestA/sub").
-const RecoveredMark = "recovered"
+// DyingMark is the line a mutant's run writes to GOMUTATOR_ENTERED once a
+// panic that left a test (PanicMark), and that no cleanup skipped, has run
+// the cleanups of the test's top-level test, the last of the tests' code go
+// test runs before it ends: testing's test log is written out first
+// (writeTestLog), so that it holds what the run read up to there.
+const DyingMark = "dying"
 
 // FailMark starts the line a process writes to GOMUTATOR_ENTERED as a test
 // or subtest that failed ends ("fail TestA/sub"): which tests failed, as
@@ -127,11 +129,16 @@ var (
 
 	child *os.File // a process the tests started: where its records go
 
-	isChild bool // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
-	// recoverPanics has Recover recover the tests' panics (GOMUTATOR_RECOVER).
-	recoverPanics = os.Getenv("GOMUTATOR_RECOVER") != ""
-	watching      sync.Map // the tests whose failure is noted (watchFailure), until they end
-	panicked      sync.Map // the tests a panic left (Recover), to what it failed them with, until they end
+	isChild  bool     // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
+	watching sync.Map // the tests whose failure is noted (watchFailure), until they end
+	panicked sync.Map // the tests a panic left (Recover), until they end
+	dying    sync.Map // the top-level tests a panic in which no cleanup skipped (Recover)
+	// testLog is testing's test log (its deps: Main), which writeTestLog
+	// writes out.
+	testLog interface {
+		StartTestLog(io.Writer)
+		StopTestLog() error
+	}
 
 	exit = os.Exit // a variable for the tests
 )
@@ -433,8 +440,10 @@ func Enter(t any) {
 // it ends (its cleanup, which runs after its subtests', and after the other
 // cleanups, registered later). Once for each test, not in a process the
 // tests started. For a test a panic left (Recover), the cleanup notes
-// AbortMark if one of the others skipped it; in a run that recovers the
-// panics, it fails the test unless skipped, as testing does after them.
+// AbortMark if one of the others skipped it: SkipNow ends the panic. A
+// top-level test's, run as go test is about to end at such a panic (the
+// cleanups of the test that panicked, then its parents', run first),
+// writes the test log out (DyingMark).
 func watchFailure(t any) {
 	if enteredOut == nil || isChild {
 		return
@@ -443,7 +452,6 @@ func watchFailure(t any) {
 		Name() string
 		Failed() bool
 		Skipped() bool
-		Errorf(format string, args ...any)
 		Cleanup(func())
 	})
 	if !ok {
@@ -460,18 +468,15 @@ func watchFailure(t any) {
 		// The test ends: kept no longer, it goes as without gomutator.
 		defer watching.Delete(t)
 		defer panicked.Delete(t)
-		if failure, ok := panicked.Load(t); ok {
-			switch {
-			case !ft.Skipped():
-				if recoverPanics {
-					ft.Errorf("%s", failure)
-				}
-			case !recoverPanics:
-				noteEntered(AbortMark + " " + name + "\n")
-			}
+		if _, ok := panicked.Load(t); ok && ft.Skipped() {
+			noteEntered(AbortMark + " " + name + "\n")
+			dying.Delete(topName(name))
 		}
 		if ft.Failed() {
 			noteEntered(FailMark + " " + name + "\n")
+		}
+		if _, ok := dying.Load(name); ok && writeTestLog() { // name is a top-level test's
+			noteEntered(DyingMark + "\n")
 		}
 	})
 }
@@ -614,6 +619,33 @@ func Flush(fromDriver bool) {
 	}
 }
 
+// Main is called at the start of TestMain (the package's, or the one
+// gomutator adds) with its *testing.M and Driver's report, in a mutant's
+// run: it keeps testing's test log (the M's deps, testdeps.TestDeps, whose
+// methods act on the package's log) for writeTestLog. Not for TestMain
+// called by the tests' code.
+func Main(m any, fromDriver bool) {
+	if !fromDriver || enteredOut == nil || isChild {
+		return
+	}
+	v := reflect.ValueOf(m)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
+		return
+	}
+	deps := v.Elem().FieldByName("deps")
+	if !deps.IsValid() || deps.Kind() != reflect.Interface || deps.IsNil() {
+		return
+	}
+	// A value of its type: one read from an unexported field cannot be
+	// called, and the type's methods use no field of it.
+	if d, ok := reflect.Zero(deps.Elem().Type()).Interface().(interface {
+		StartTestLog(io.Writer)
+		StopTestLog() error
+	}); ok {
+		testLog = d
+	}
+}
+
 // Driver reports whether the function that calls it was called by the test
 // binary's main (main.main, which go test generates), not by the tests'
 // code.
@@ -662,15 +694,12 @@ func testName(n interface{ Name() string }) (name string, ok bool) {
 // given to t.Run, with Runner's report of whether testing's runner called
 // the function (a helper's caller can recover its panic). In a mutant's run
 // (GOMUTATOR_ENTERED, not a process the tests started), a panic leaving the
-// function is noted (PanicMark) and goes on: go test ends at it, before
-// m.Run() returns and testing writes the test log out, so what the run read
-// is not known. In a run the engine makes for the records only
-// (GOMUTATOR_RECOVER), the panic is recovered instead (RecoveredMark), and
-// the test fails as its cleanups end (watchFailure), which see it as go
-// test runs them, not failed yet; the binary goes on to m.Run()'s return
-// (with -test.failfast, no other test starts): its records and test log are
-// whole, and up to the panic, the same as the run that did not recover.
-// Only for a test whose cleanup watchFailure registered.
+// function is noted (PanicMark) and goes on, as go test has it: it ends the
+// binary before m.Run() returns and testing writes the test log out, unless
+// a cleanup of the test skips it (watchFailure notes it, AbortMark), and the
+// cleanup the runtime registered on the top-level test writes the test log
+// out first (DyingMark). Only for a test whose cleanup watchFailure
+// registered.
 func Recover(t any, fromRunner bool) {
 	if !fromRunner || enteredOut == nil || isChild || !panicking() {
 		return
@@ -683,19 +712,40 @@ func Recover(t any, fromRunner bool) {
 	if _, watched := watching.Load(t); !ok || !watched {
 		return
 	}
-	if !recoverPanics {
-		panicked.Store(t, "")
-		noteEntered(PanicMark + " " + name + "\n")
-		return
+	panicked.Store(t, struct{}{})
+	dying.Store(topName(name), struct{}{})
+	noteEntered(PanicMark + " " + name + "\n")
+}
+
+// writeTestLog writes testing's test log out as the binary is about to end
+// at a panic (its deps' StopTestLog, which m.Run() calls as it returns), and
+// has it go on, appended to its file (StartTestLog): if the binary went on,
+// what it reads next is there too, and testing stops it again. It reports
+// whether the file holds what the run read so far.
+func writeTestLog() bool {
+	f := flag.Lookup("test.testlogfile")
+	if testLog == nil || f == nil || f.Value.String() == "" {
+		return false
 	}
-	r := recover() // nil for a panic(nil) under GODEBUG=panicnil=1
-	typ := "<nil>"
-	if r != nil {
-		// The value's type only: formatting it would run its methods.
-		typ = reflect.TypeOf(r).String()
+	stopped := func() (err error) {
+		defer func() { // no test log to stop: tests run outside m.Run()
+			if recover() != nil {
+				err = errors.New("no test log")
+			}
+		}()
+		return testLog.StopTestLog()
+	}()
+	if stopped != nil {
+		testLog.StartTestLog(io.Discard)
+		return false
 	}
-	panicked.Store(t, "panic of type "+typ+", recovered by gomutator\n"+string(debug.Stack()))
-	noteEntered(RecoveredMark + " " + name + "\n")
+	out, err := os.OpenFile(f.Value.String(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		testLog.StartTestLog(io.Discard)
+		return false
+	}
+	testLog.StartTestLog(out)
+	return true
 }
 
 // panicking reports whether the deferred function that calls it runs as a

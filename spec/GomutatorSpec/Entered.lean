@@ -113,10 +113,9 @@ theorem survivor_reuse_sound {w w' : World M T F} {m : M}
         exact ⟨f, ⟨⟨t, htw, hf⟩, by simpa using hk⟩, rfl, rfl⟩)
       exact this.symm
 
-/-- Recording more than a run entered keeps the hashes adequate: where the
-records of a run that ended at a panic come from a run that recovers it
-(`recordPanic` in exec.go), the same run up to the panic and more after it,
-the inputs kept with the verdict are a superset of what decided it. -/
+/-- Recording more than a run entered keeps the hashes adequate: a job keeps
+what all its runs entered and read (`j.entered`, `j.reads` in exec.go: the
+run, its confirmation, a retry), a superset of what decided it. -/
 theorem adequate_of_superset {w w' : World M T F} {e : M → T → List F}
     (had : Adequate w w') (hsub : ∀ m t, ∀ f ∈ w.enters m t, f ∈ e m t) :
     Adequate { w with enters := e } w' := by

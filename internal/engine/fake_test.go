@@ -68,8 +68,8 @@ type fakeModule struct {
 	// exits returns the code mutant m's runs exit with in their first test,
 	// before m.Run() returns and writes the test log out (2: a panic, 1:
 	// os.Exit), or 0 for runs that get there; a panic follows a test that
-	// printed PASS, as m.Run() does, and is noted (PanicMark), or recovered
-	// in a run that recovers them (the test fails, and m.Run() returns).
+	// printed PASS, as m.Run() does, and is noted (PanicMark), with the test
+	// log written out before the binary ends (DyingMark).
 	// spawns reports whether mutant m's runs
 	// start an instrumented process (ChildMark). after returns the code that
 	// TestMain's code after m.Run() exits with, or 0 for m.Run()'s.
@@ -118,7 +118,7 @@ type fakeModule struct {
 
 	mu         sync.Mutex
 	e          *engine
-	runs       []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>", "recover <func> <mutator> <replacement>" (after its run, which recovers the panics)
+	runs       []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
 	flags      []string // "build <go test -c arguments>", "test <dir> <test binary arguments>"
 	mutantRuns int
 }
@@ -558,9 +558,6 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			}
 		}
 		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, full))
-		if getenv("GOMUTATOR_RECOVER") != "" {
-			f.record(fmt.Sprintf("recover %s %s %s", m.Func, m.Mutator, m.Replacement))
-		}
 		f.record(fmt.Sprintf("limit %s %s %s %s", m.Func, m.Mutator, m.Replacement, getenv("GOMUTATOR_HITLIMIT")))
 		f.mu.Lock()
 		n := f.mutantRuns
@@ -612,31 +609,24 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			res.exit = 2
 			return res
 		}
-		recovered := false // the panic, in a run that recovers them (rt.Recover)
-		if f.exits != nil && f.exits(m) != 0 && len(run) > 0 {
-			if res.exit = f.exits(m); res.exit == 2 {
-				if entered != "" && !f.noRuntime {
-					if getenv("GOMUTATOR_RECOVER") != "" {
-						f.note(entered, rtsrc.RecoveredMark+" "+run[0])
-						recovered = true
-						res.exit = 0
-					} else {
-						f.note(entered, rtsrc.PanicMark+" "+run[0])
-					}
-				}
-				if !recovered {
-					_, _ = fmt.Fprintf(w, "PASS\n--- FAIL: %s (0.00s)\npanic: boom\n", run[0])
-				}
-			}
-			if !recovered {
-				return res
-			}
-		}
 		var log strings.Builder // written out as m.Run() returns, as testing does
 		if f.reads != nil {
 			for _, p := range f.reads(m) {
 				log.WriteString("open " + filepath.Join(f.root, p) + "\n")
 			}
+		}
+		if f.exits != nil && f.exits(m) != 0 && len(run) > 0 {
+			if res.exit = f.exits(m); res.exit == 2 {
+				// The runtime notes the panic, and writes the test log out
+				// as the top-level test's cleanups end (rt.watchFailure).
+				if entered != "" && !f.noRuntime {
+					f.note(entered, rtsrc.PanicMark+" "+run[0])
+					f.testLog(args, log.String())
+					f.note(entered, rtsrc.DyingMark)
+				}
+				_, _ = fmt.Fprintf(w, "PASS\n--- FAIL: %s (0.00s)\npanic: boom\n", run[0])
+			}
+			return res
 		}
 		f.testLog(args, log.String())
 		var failing []string
@@ -647,9 +637,6 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			failing = append(failing, f.twinBreaks)
 		}
 		failing = append(failing, f.unprepared(run)...)
-		if recovered {
-			failing = append(failing, run[0])
-		}
 		for _, t := range run {
 			if slices.Contains(failing, t) {
 				noteFail := func(name string) { // as the test's cleanup does (watchFailure)

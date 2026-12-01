@@ -188,7 +188,7 @@ func BenchmarkHelper(n int) {}
 		"func unnamed(_ int, _gmt *tt.T, _ string) {_gmrt.Enter(_gmt); }\n\n" +
 		"func blank(_gmt, _ *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
-		"func TestMain(m *tt.M) {defer _gmrt.Flush(_gmrt.Driver());  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
+		"func TestMain(m *tt.M) {_gmrt.Main(m, _gmrt.Driver()); defer _gmrt.Flush(_gmrt.Driver());  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
 		"func deferred(m *tt.M) { defer _gmrt.ExitFunc(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
@@ -777,9 +777,9 @@ func TestRunUnseen(t *testing.T) {
 		}
 	}
 	// One call, seen: noted once, no R; a TestMain that does not name its
-	// *testing.M gets no name.
+	// *testing.M gets a name, for Main (the test log).
 	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(_ *testing.M) {}\n\nfunc TestA(t *testing.T) { _ = os.Args }\n"
-	if out := string(instrumentTest(t, src).Out); !strings.Contains(out, "func TestMain(_ *testing.M) {defer _gmrt.Flush(_gmrt.Driver()); }") {
+	if out := string(instrumentTest(t, src).Out); !strings.Contains(out, "func TestMain(_gmt *testing.M) {_gmrt.Main(_gmt, _gmrt.Driver()); defer _gmrt.Flush(_gmrt.Driver()); }") {
 		t.Errorf("TestMain(_ *testing.M):\n%s", out)
 	}
 	files := map[string]string{"p/p_test.go": string(instrumentTest(t, "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n\nfunc TestA(t *testing.T) {}\n").Out)}

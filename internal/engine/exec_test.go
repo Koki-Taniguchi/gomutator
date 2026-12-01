@@ -548,25 +548,29 @@ func TestReadEntered(t *testing.T) {
 		t.Error("no file: complete, or died")
 	}
 	// A run go test ended at a panic: one panic, no abort, no return of
-	// m.Run(), no child. And a run that recovered panics.
+	// m.Run(), no child.
 	for s, want := range map[string]string{
-		"e.go 0\npanic TestA/sub\nfail TestA\n":             "TestA/sub",
-		"panic TestA\n":                                     "TestA",
-		"panic TestA\nabort TestA\n":                        "",
-		"panic TestA\nabort TestA\nran 0\nend 3\n":          "",
-		"panic TestA\npanic TestB\n":                        "",
-		"panic TestA\nran 1\n":                              "",
-		"child\npanic TestA\n":                              "",
-		"recovered TestA\nfail TestA\nran 1\nend 3\n":       "",
-		"e.go 0\nrecovered TestA\nrecovered TestB\nend 3\n": "",
+		"e.go 0\npanic TestA/sub\nfail TestA\n":    "TestA/sub",
+		"panic TestA\n":                            "TestA",
+		"panic TestA\nabort TestA\n":               "",
+		"panic TestA\nabort TestA\nran 0\nend 3\n": "",
+		"panic TestA\npanic TestB\n":               "",
+		"panic TestA\nran 1\n":                     "",
+		"child\npanic TestA\n":                     "",
 	} {
 		write(s)
 		if rec := e.readEntered(path, got); rec.diedAt() != want {
 			t.Errorf("%q: died at %q, want %q", s, rec.diedAt(), want)
 		}
 	}
-	write("e.go 0\nrecovered TestA/x\nfail TestA/x\nfail TestA\nrecovered TestB\nran 1\nend 6\n")
-	if rec := e.readEntered(path, got); !rec.complete() || strings.Join(rec.recovered, ",") != "TestA/x,TestB" {
-		t.Errorf("recovered %q, complete %v", rec.recovered, rec.complete())
+	// The test log written out as go test was about to end at the panic.
+	for s, want := range map[string]bool{
+		"panic TestA/x\nfail TestA\ndying\n": true,
+		"panic TestA/x\nfail TestA\n":        false,
+	} {
+		write(s)
+		if rec := e.readEntered(path, got); rec.dying != want || rec.diedAt() != "TestA/x" {
+			t.Errorf("%q: dying %v, died at %q", s, rec.dying, rec.diedAt())
+		}
 	}
 }

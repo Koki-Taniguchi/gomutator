@@ -580,7 +580,7 @@ func TestMain(m *testing.M) { m.Run() }
 	}
 	res := InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
 	out := string(res.Out)
-	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "{defer _gmrt.Flush(_gmrt.Driver());  _gmrt.Ran(m.Run()) }"} {
+	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "{_gmrt.Main(m, _gmrt.Driver()); defer _gmrt.Flush(_gmrt.Driver());  _gmrt.Ran(m.Run()) }"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}

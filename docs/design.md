@@ -454,26 +454,25 @@ in the test recovered ends go test, and the mutant is decided by those
 runs, as go test has it: a cleanup of the test can skip it, which ends the
 panic (the test passes, and the binary goes on); `TestMain`'s code after
 `m.Run()` does not run; a panic(nil) under `GODEBUG=panicnil=1` fails; a
-test binary the tests start exits with code 2. A deferred `Recover` (only
-where testing's runner called the function: a helper's caller can recover
-its panic) tells the runtime that a panic left the function, as the runtime
-calls it (`PanicMark`; `AbortMark` when a cleanup then skipped the test).
-Such a run has no test log, so when it ended at one test's panic and the
-mutant is killed, one more run, for the records only, recovers the panic
-(`GOMUTATOR_RECOVER`, `RecoveredMark`): the test fails as its cleanups end,
-which run as go test runs them, before it fails (one that reads a file
-only for a test not failed reads it here too), and the binary goes on to
-`m.Run()`'s return (with `-test.failfast`, no other test starts) with its
-records and log whole. Up to the panic it is the run that decided, after it
-a superset; if it recovered another test's panic first, or did not get to
-`m.Run()`'s return, the verdict is `Blind`. It runs after the runs that
-decide, so that what its code after the panic does (the cleanups, the rest
-of the tests that run, `TestMain`'s code after `m.Run()`), which go test's
-would not have done, cannot change the verdict; what it leaves behind for
-the next runs is what a run whose test failed leaves. A panic outside these functions
-(a goroutine's, a helper's that nothing recovered, a cleanup's) is not
-noted, and keeps `Blind` too. Neither the dry run nor the processes the
-tests start recover anything.
+test binary the tests start exits with code 2. Nothing recovers it, and no
+other run is made for it. A deferred `Recover` (only where testing's
+runner called the function: a helper's caller can recover its panic) tells
+the runtime that a panic left the function, as the runtime calls it
+(`PanicMark`; `AbortMark` when a cleanup then skipped the test). Such a run
+would have no test log, which testing writes out as `m.Run()` returns: the
+cleanup the runtime registered first on the top-level test, the last of
+the tests' code go test runs before it ends at the panic (the cleanups of
+the test that panicked, then its parents', run first), writes it out
+(testing's own `StopTestLog`, through the `*testing.M` `TestMain` gets,
+`Main`), and lets it go on, appended to its file (`DyingMark`). The run's
+records then hold what it read up to there, cleanups too, and its verdict
+can be reused. What runs after (the panic's value printed, which calls its
+`Error` or `String`; another goroutine) is not in them. A panic outside
+these functions (a goroutine's, a helper's that nothing recovered, a
+cleanup's), one a parent's cleanup ends otherwise (it skips, it exits),
+and one in a binary whose `TestMain` the runtime cannot take the test log
+from keep `Blind`. Neither the dry run nor the processes the tests start
+note anything of it.
 
 The time limit is
 twice the selected tests' dry-run time plus the binary's startup, times the

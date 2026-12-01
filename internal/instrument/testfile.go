@@ -164,7 +164,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			res.HasTestMain = true
 			// Only as the binary's main returns from it: the tests' code can
 			// call TestMain as a function (TestMain(nil)).
-			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush("+rt+".Driver()); ")
+			text := "defer " + rt + ".Flush(" + rt + ".Driver()); "
+			if m := tParam(fd.Type, true); m != "" { // its *testing.M, which holds the test log
+				text = rt + ".Main(" + m + ", " + rt + ".Driver()); " + text
+			}
+			add(off(fd.Body.Lbrace)+1, text)
 		}
 		// The functions testing calls with a *testing.T, a test's and a
 		// literal given to t.Run, also recover a panic in them (Recover).
@@ -759,5 +763,5 @@ func isTestName(name, prefix string) bool {
 // one. It exits with Run's code, so that failing to write the records fails
 // the run; m.Run() is wrapped in Ran, as in a TestMain of the test files.
 func GeneratedTestMain(pkg, rtImport string) []byte {
-	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { _gmrt.Main(m, _gmrt.Driver()); os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
 }

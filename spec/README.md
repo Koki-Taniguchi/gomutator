@@ -31,7 +31,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Cache` | `stepFixed_consistent`: keeping only run verdicts out of scope keeps the snapshot consistent | (fix) |
 | `Entered` | `survivor_reuse_sound`: a survivor reused by any of its covering tests that are left is right, when what its runs entered or read beyond the fingerprints is kept against what every covering test hashes | `beyond`, `reusable` |
 | `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
-| `Entered` | `adequate_of_superset`, `survivor_reuse_sound_of_superset`: keeping more than the runs entered or read keeps that so (the records of a run that recovers the panic a run ended at: the same run up to it, more after it) | `recordPanic` |
+| `Entered` | `adequate_of_superset`, `survivor_reuse_sound_of_superset`: keeping more than the runs entered or read keeps that so (a job keeps what all its runs entered and read: the run, its confirmation, a retry) | `runMutant` (`j.entered`, `j.reads`) |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
 | `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate`, `percent` (the decimal as written, a `big.Rat`) |
 | `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) and count the file's own lines (`--no-textconv`, `--text`; a changed file whose clean filter driver is configured, which can change the lines git compares, a renamed or copied one, which can change the build with no hunk, and a link, whose hunk is the name it holds, when it, a link on its way (a directory link too) or the file it ends at, as the system resolves them (a `..` after a link goes up from where it leads), changed or one is not tracked, are changed all over; the names git is asked about are spelled as on disk, which on macOS a link can spell otherwise by case or by how an accented letter is composed); git runs without the variables that change what its pathspecs match or the lines of context (`GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS`, `GIT_DIFF_OPTS`) | `gitdiff.Parse`, `Changes.Touches` |
@@ -109,13 +109,11 @@ The model makes these assumptions explicit. The Go code has to make them true.
   break, as go test's own cache takes it; the same for its dry run; a log
   cut back to whole lines is outside the model). A run that ended at the
   panic of a test, or of a literal given to `t.Run`, which no cleanup of it
-  skipped (the runtime notes both), is the exception when the mutant is
-  killed: one more run recovers the panic for the records only, and its
-  records and test log stand for the runs', which decide the verdict as go
-  test has it; up to the panic, it is the same run (it recovered none
-  before; its cleanups run before the test fails, as go test runs them),
-  after it a superset, which reaches `m.Run()`'s return (`Entered`'s
-  `adequate_of_superset`). Which tests and subtests
+  skipped (the runtime notes both), is the exception: the runtime writes
+  the test log out as the top-level test's last cleanup runs, the last of
+  the tests' code before go test ends (`DyingMark`), so that the run's own
+  records hold what it read; what the runtime runs after that (the panic's
+  value printed) is outside the model. Which tests and subtests
   of a mutant's run failed, the runtime notes as each ends (its cleanup,
   `t.Failed()`), not read from the output: a test, or `TestMain`, can print
   the results of a test binary it runs; where the record is not whole, the
