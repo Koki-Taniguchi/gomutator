@@ -86,13 +86,31 @@ The model makes these assumptions explicit. The Go code has to make them true.
   (`untypedShift`); the only site inside an operand that could be written
   inline (a constant, a variable, a field of one) is the literal it is, which
   no operand drops, so the order of the sites does not matter; the left side
-  of an assignment is no constant. In `expr`: `%` and the bitwise operators take integers
-  only, a float division does not panic, and every call and receive is among
-  what may panic (`panicFree`). Of returns (`errorReturn`, `besideError`,
+  of an assignment is no constant. In `expr`: `%` and the bitwise operators
+  take integers only, a float division does not panic, and every call and
+  receive is among what may panic (`panicFree`). Of returns (`errorReturn`, `besideError`,
   `notNilError`): a return is inside a function and never a simple
   statement; a result written out stands beside one for each of the
   function's results (only `return f()` has fewer, a call); no function of
   the universe returns an error, and the universe has no variables.
+- **The engine leaves out checks its own construction rules out**, and some
+  rest on Go: a package the engine mutates is of the main module, so it has
+  one (`allErrors`); every instrumented file has its overlay file
+  (`overlaysExist`); a package instrumented again has a result for every
+  file, and a compiler error at a site names one not disabled (disabled
+  sites are left out of the output: `disableFailingSites`), and the files
+  the overlay replaces stay the same; `--no-cache` starts from an empty
+  snapshot, where every binary is stale (`affectedTests`); a selection's
+  first tests are among the run's, so a lock they need is held
+  (`runMutant`); `filepath.Abs("")` is the working directory, and `Rel` of
+  two absolute paths does not fail (`discover`, `writeCache`); hit counts of
+  zero and absent are the same (`keepCoverage`).
+- **The reports and the command line leave out checks that rest on Go**: a
+  mutant's text comes from source, which is UTF-8, so cutting it backs up at
+  most three bytes to a character (`short`); the `mutation.json` report holds
+  strings and integers, which `json.Marshal` does not fail on, and a report
+  directory that cannot be made fails the write into it (`MTE`); a `--shard`
+  that `Sscanf` cannot read does not print back the same (`parseArgs`).
 
 ## What is not modeled
 
