@@ -328,8 +328,11 @@ are, and key the instrumentation of each package. What
 the snapshot knows of packages a run was not given is kept for a run on them.
 
 A verdict is reused when the function's hash is unchanged and the
-fingerprints of the tests it depends on are unchanged: the killer for a kill,
-the covering tests for a survivor (any subset of the tests it survived: fewer
+fingerprints of the tests it depends on are unchanged: the killer for a kill
+(a test the runtime noted failing before `m.Run()` returned, among those
+the run selected; an example, which no record names, only if it fails on
+its own with the mutant, else the same covering tests, as for a kill no
+test is named for), the covering tests for a survivor (any subset of the tests it survived: fewer
 tests kill no more) and the same covering tests for a timeout; the
 binary's tests, and no other, when they all decided it (below). A mutant can take its tests
 into code the original never runs (a branch it turns), which no fingerprint
@@ -401,24 +404,21 @@ test in a package no longer runs for a mutant that a 0.1-second test kills,
 nor do a binary's half-second end-to-end tests, declared first, for a mutant
 that a millisecond unit test of another file or binary kills.
 
-A slow test with subtests is first narrowed down, for a quick kill. The dry run also credits
-hits to the running first-level subtests (and to those that left goroutines
-behind), and to `Test/` while the test runs its own code. A mutant that only
-subtests reach runs with `-test.run '^Test$/^(a|b)$'`: the subtests that reach
-it, or that infect it for a weak mutant. Subtests often use what an earlier one
-did, so a selection is used only if it passes without the mutant (one run per
-selection); otherwise the first subtest is added, which is usually the one
-that prepares, and failing that the whole test runs. A mutant that the test's
-own code reaches, or the package initialization, is never narrowed. When the
-narrowed test fails but none of its subtests does, the failure came from the
-test's own code, perhaps an assertion over all subtests, so the whole test
-decides. A subtest that ran without the runtime seeing it (its function is
-not in a test file) disables narrowing for its test. A narrowed run that does
-not kill the mutant is not a verdict: a subtest that never reaches the mutant
-can still see what it did through what an earlier subtest left behind (a
-variable, a database row), so the whole test runs next and decides. A
-selection over half the test's time is not tried, since a surviving mutant
-would pay for it on top of the whole test.
+A slow test with subtests runs whole, not narrowed down to the subtests that
+reach the mutant (`-test.run '^Test$/^(a|b)$'`), which it once was, for a
+quick kill: such a run decides nothing. A subtest can fail alone over what
+one left out prepares (a `ready` an earlier subtest sets, which a check
+needs, panicking without it), the test's own code over what one left out
+does (a `reset` after the check), so its kill is not the whole test's,
+whatever subtest failed in it, and checking that the selection passes
+without the mutant does not tell; a narrowed run that does not kill the
+mutant was never a verdict either (a subtest that never reaches it can see
+what it did through what an earlier one left behind). Confirming each with
+the whole test costs more than the whole test, which, under
+`-test.failfast`, stops at its first failure anyway. The dry run still
+credits hits to the running first-level subtests and to `Test/` (the
+test's own code), and keeps them with slow tests (`Subs`, `Body`), which
+nothing reads now.
 
 Each package's test binary is moved to a directory of its own
 (`bin/<hash of the import path>/`), so that another package with the same

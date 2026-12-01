@@ -52,8 +52,8 @@ exit 3
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	got := fmt.Sprintf("%d %v %v %v %v %v %v", r.exit, r.err, r.timedOut, r.failed, r.durations, r.subFailed, r.subDurs)
-	if want := "3 <nil> false [TestB TestLast] map[TestA:0.5 TestB:1 TestC:0 TestLast:2] [TestB/sub] map[TestB/sub:0.25]"; got != want {
+	got := fmt.Sprintf("%d %v %v %v %v %v", r.exit, r.err, r.timedOut, r.failed, r.durations, r.subDurs)
+	if want := "3 <nil> false [TestB TestLast] map[TestA:0.5 TestB:1 TestC:0 TestLast:2] map[TestB/sub:0.25]"; got != want {
 		t.Errorf("result %s, want %s", got, want)
 	}
 	if r.elapsed <= 0 {

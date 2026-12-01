@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -493,9 +492,6 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 		}(w)
 	}
 	wg.Wait()
-	if n := e.narrowed.Load(); n > 0 {
-		e.logf("%d runs narrowed down to subtests", n)
-	}
 	if n := e.unconfirmed.Load(); n > 0 {
 		warn := fmt.Sprintf("%d failing runs passed when run again and killed nothing (flaky tests?)", n)
 		if len(e.flaky) > 0 {
@@ -756,14 +752,12 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 	return false
 }
 
-// runTests runs the tests of r with mutant j active. A slow test alone is
-// first narrowed down to the subtests that reach the mutant, provided that
-// they take at most half the test's time and pass on their own without it,
-// for a cheap chance to kill it. A subtest that does not reach the mutant can
-// still observe it through what an earlier one left behind, so only the whole
-// test tells that the mutant survives; the whole test also decides a failure
-// of the narrowed test that none of its subtests reports (the test's own code
-// failed, perhaps over what the left-out subtests would have done).
+// runTests runs the tests of r with mutant j active, each whole: a run of
+// some of a test's subtests decides nothing, a kill no more than a survivor.
+// A subtest can fail alone over what one left out prepares, the test's own
+// code over what one left out does, and a subtest that does not reach the
+// mutant can see it through what an earlier one left behind; and the whole
+// test, under -test.failfast, stops at its first failure anyway.
 func (e *engine) runTests(ctx context.Context, j *job, r testRun, worker int, lock *sync.Mutex) (string, string) {
 	seconds := 0.0
 	for _, n := range r.names {
@@ -771,79 +765,7 @@ func (e *engine) runTests(ctx context.Context, j *job, r testRun, worker int, lo
 			seconds += t.Duration
 		}
 	}
-	if len(r.names) == 1 {
-		t := e.next.Tests[testID(r.pkg, r.names[0])]
-		for _, sel := range e.narrowings(t, &j.m) {
-			filter, secs := subFilter(t, sel)
-			if secs > t.Duration/2 || !e.baseline(ctx, r.pkg, r.names, filter, secs, worker, lock) {
-				continue
-			}
-			e.narrowed.Add(1)
-			status, killer, own := e.runMutant(ctx, j, r.pkg, r.names, filter, secs, worker, lock)
-			if status == Survived || status == Killed && own {
-				break
-			}
-			return status, killer
-		}
-	}
-	status, killer, _ := e.runMutant(ctx, j, r.pkg, r.names, runFilter(r.names), seconds, worker, lock)
-	return status, killer
-}
-
-// narrowings returns the subtest selections to try for mutant m in the slow
-// test t, or none to run t whole: the subtests that reach m (infect it, for a
-// weak mutant), then the same with the first subtest, which often prepares
-// what the others use. A mutant that t's own code or the package
-// initialization reaches is not narrowed: what it changes could reach any
-// subtest.
-func (e *engine) narrowings(t *TestState, m *instrument.Mutant) [][]string {
-	if len(t.Subs) < 2 || sortedHas(t.Body, m.Key) {
-		return nil
-	}
-	if b := e.next.Binaries[t.Pkg]; b == nil || sortedHas(b.Reached, m.Key) {
-		return nil
-	}
-	var sel []string
-	for _, s := range t.Subs {
-		keys := s.Reached
-		if m.Weak {
-			keys = s.Infected
-		}
-		if sortedHas(keys, m.Key) {
-			sel = append(sel, s.Name)
-		}
-	}
-	if len(sel) == 0 || len(sel) == len(t.Subs) {
-		return nil
-	}
-	out := [][]string{sel}
-	if first := t.Subs[0].Name; sel[0] != first && len(sel)+1 < len(t.Subs) {
-		out = append(out, append([]string{first}, sel...))
-	}
-	return out
-}
-
-func sortedHas(xs []string, x string) bool {
-	i := sort.SearchStrings(xs, x)
-	return i < len(xs) && xs[i] == x
-}
-
-// subFilter returns the -test.run filter that runs the subtests sel of t,
-// and the dry-run seconds of that: t's own code plus the selected subtests.
-func subFilter(t *TestState, sel []string) (string, float64) {
-	own := t.Duration
-	dur := map[string]float64{}
-	for _, s := range t.Subs {
-		own -= s.Duration
-		dur[s.Name] = s.Duration
-	}
-	secs := max(own, 0)
-	quoted := make([]string, len(sel))
-	for i, s := range sel {
-		quoted[i] = regexp.QuoteMeta(s)
-		secs += dur[s]
-	}
-	return "^" + t.Name + "$/^(" + strings.Join(quoted, "|") + ")$", secs
+	return e.runMutant(ctx, j, r.pkg, r.names, runFilter(r.names), seconds, worker, lock)
 }
 
 type baselineRun struct {
@@ -954,17 +876,17 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 
 // runMutant runs the tests filter selects in pkg's binary with mutant j
 // active; names are the top-level tests among them and secs their dry-run
-// time. own reports a failure that no subtest reported.
-func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) (status, killer string, own bool) {
+// time.
+func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) (status, killer string) {
 	timeout := e.timeout(pkg, secs)
 	limit := max(e.hits[j.m.Key]*100, 1_000_000)
 	args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + filter}
 	entered := filepath.Join(e.cache, "entered", strconv.Itoa(worker))
 	testLog := entered + ".log"
-	env := append(e.workerEnv(worker),
+	active := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
-		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
-		"GOMUTATOR_ENTERED="+entered)
+		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
+	env := append(slices.Clip(active), "GOMUTATOR_ENTERED="+entered)
 	held := lock != nil && e.needsLock(pkg, names)
 	if held {
 		lock.Lock()
@@ -991,7 +913,6 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		r = e.runOn(ctx, worker, pkg, append(runArgs, "-test.testlogfile="+testLog), env, timeout, func() {
 			cleared = removeStale(entered) && removeStale(testLog)
 		})
-		r.selectedOnly(names)
 		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
 		maps.Copy(j.reads, reads)
 		return r, e.readEntered(entered, j.entered), cleared, logged
@@ -1011,20 +932,27 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code
 		// after it, if it decided the exit code (a leak check, a file).
-		switch p := rec.diedAt(); {
+		p := rec.diedAt()
+		top, _, _ := strings.Cut(p, "/")
+		switch {
 		case cleared && logged && rec.complete() && r.exit == rec.ran:
 			r.fromRecords(rec.fails)
-		case cleared && logged && p != "" && rec.dying && !r.timedOut && r.exit != 0:
-			// go test ended at p's panic: p failed, and its parents; the
-			// runtime wrote the test log out just before (DyingMark).
-			failed := append(rec.fails, p)
-			if top, _, sub := strings.Cut(p, "/"); sub {
-				failed = append(failed, top)
-			}
-			r.fromRecords(failed)
+		case cleared && logged && rec.dying && slices.Contains(names, top) && !r.timedOut && r.exit != 0:
+			// go test ended at the panic of p, of a test of the run (not
+			// one TestMain's or a test's code ran itself with
+			// testing.RunTests, which leaves the run's own unknown): that
+			// test failed; the runtime wrote the test log out just before
+			// (DyingMark).
+			r.fromRecords(append(rec.fails, top))
 		default:
+			// The output stands in for which test failed: the verdict is
+			// not reused, nor is the killer (a kill named for no test, where
+			// the output names none of the run's).
 			j.blind = true
 		}
+		// Of the selected tests only: the records can name a test TestMain
+		// ran itself (testing.RunTests), the output another binary's.
+		r.selectedOnly(names)
 		return r
 	}
 	e.mu.Lock()
@@ -1032,6 +960,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	e.mu.Unlock()
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	j.reason = v.reason
+	if v.status == Killed && strings.HasPrefix(v.killer, "Example") {
+		v.killer = e.exampleKiller(ctx, pkg, v.failed, active, worker, v.timeout)
+	}
 	switch {
 	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, args, worker, v.timeout):
 		// The copies failed the binary outside any test (its TestMain sees
@@ -1086,7 +1017,30 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			return e.runMutant(ctx, j, pkg, all, runFilter(all), allSecs, worker, lock)
 		}
 	}
-	return v.status, v.killer, v.own
+	return v.status, v.killer
+}
+
+// exampleKiller returns the example among failed, what a failing run's
+// output named (no test of it failed, or its records are not whole), that
+// fails on its own with the mutant active (env), the last named tried first;
+// or "", a kill no test is named for. testing decides an example from what it
+// printed, once it returns, which the runtime does not see, and the output
+// can name an example that passed: a test, or TestMain, can print another
+// binary's results, and a failing example's own output follows its
+// "--- FAIL" line.
+func (e *engine) exampleKiller(ctx context.Context, pkg string, failed, env []string, worker int, timeout time.Duration) string {
+	tried := map[string]bool{}
+	for _, name := range slices.Backward(failed) {
+		if tried[name] || !strings.HasPrefix(name, "Example") {
+			continue
+		}
+		tried[name] = true
+		args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + runFilter([]string{name})}
+		if r := e.runOn(ctx, worker, pkg, args, env, timeout, nil); r.err == nil && !r.timedOut && r.exit != 0 {
+			return name
+		}
+	}
+	return ""
 }
 
 // testsUpTo returns, with their dry-run seconds, the tests among names that
@@ -1130,7 +1084,8 @@ type record struct {
 	returns int      // how many times m.Run() returned
 	child   bool     // a process the tests started wrote there (ChildMark)
 	whole   bool     // EndMark is the last line, ending with its line break, and counts the lines before it
-	fails   []string // the tests that failed (FailMark)
+	cut     bool     // the last line has no line break: a write cut short, which counts for nothing
+	fails   []string // the tests that failed (FailMark) before m.Run() returned
 	panics  []string // the tests a panic left (PanicMark)
 	aborts  []string // the tests a cleanup skipped after that (AbortMark)
 	dying   bool     // the test log was written out as go test was about to end at one (DyingMark)
@@ -1145,9 +1100,9 @@ func (r record) complete() bool { return r.returns == 1 && !r.child && r.whole }
 
 // diedAt returns the test whose panic ended the run (go test ends at it,
 // before m.Run() returns): one panic left a test, no cleanup skipped it, and
-// m.Run() did not return; or "".
+// m.Run() did not return, in records no write left cut short; or "".
 func (r record) diedAt() string {
-	if len(r.panics) != 1 || len(r.aborts) != 0 || r.returns != 0 || r.child {
+	if len(r.panics) != 1 || len(r.aborts) != 0 || r.returns != 0 || r.child || r.cut {
 		return ""
 	}
 	return r.panics[0]
@@ -1171,6 +1126,10 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 		n++
 		rec.whole = false // the end, if any, is the last line, with its line break
 		line, broken := strings.CutSuffix(line, "\n")
+		if !broken { // "panic TestPac": not the name the runtime wrote
+			rec.cut = true
+			continue
+		}
 		if i := strings.LastIndexByte(line, ' '); i >= 0 && strings.HasSuffix(line[:i], ".go") {
 			if p, err := strconv.Atoi(line[i+1:]); err == nil {
 				rel := line[:i]
@@ -1190,7 +1149,11 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 		case rtsrc.ChildMark:
 			rec.child = true
 		case rtsrc.FailMark:
-			rec.fails = append(rec.fails, arg)
+			// Not after m.Run() returned: TestMain's code then can run
+			// tests of its own (testing.RunTests), which are not the run's.
+			if rec.returns == 0 {
+				rec.fails = append(rec.fails, arg)
+			}
 		case rtsrc.PanicMark:
 			rec.panics = append(rec.panics, arg)
 		case rtsrc.AbortMark:
@@ -1203,7 +1166,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 			}
 		case rtsrc.EndMark: // as many lines before it as the process wrote
 			c, err := strconv.Atoi(arg)
-			rec.whole = err == nil && broken && c == n
+			rec.whole = err == nil && c == n
 		}
 	}
 	return rec

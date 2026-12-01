@@ -193,11 +193,9 @@ mutants there are): accept the reported ones again after an upgrade.
    the tests that killed other mutants of the same function, the tests under
    0.1 second together, then those under a second, the cheapest test binary
    first, then each test over a second on its own, shortest first. A test
-   over a second with subtests first runs only the subtests that reach the
-   mutant (adding the first subtest if they fail without it), when they take
-   at most half its time and pass on their own, for a quick kill; a mutant
-   they do not kill runs the whole test, since a later subtest can see what
-   an earlier one left behind. The time limit comes
+   runs whole, not only its subtests that reach the mutant: one can fail
+   alone over what another prepares, and the whole test stops at its first
+   failure anyway. The time limit comes
    from the dry run's durations, scaled by how much slower the tests have
    been running next to the other workers; a run that exceeds it is retried
    once with 3x the limit, and a failure right after such a kill is run

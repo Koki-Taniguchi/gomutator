@@ -19,8 +19,8 @@ type runs func(mutant bool, timeout time.Duration) *procResult
 // runVerdict is what the runs of a mutant's tests decided.
 type runVerdict struct {
 	status, killer string
+	failed         []string      // the tests the failing run reported, the killer last
 	reason         string        // of a timeout
-	own            bool          // a failure that no subtest reported
 	stop           error         // the whole run stops: a binary that did not run, a broken environment
 	passed         *procResult   // the passing run, whose time scales the time limits (observe)
 	unconfirmed    bool          // a failure that did not happen again
@@ -92,7 +92,7 @@ func confirmKill(run runs, r *procResult, timeout time.Duration, canceled func()
 	}
 	// The last test that failed: a test's own result comes after what it
 	// printed, which can hold the results of a test binary it ran.
-	return runVerdict{status: Killed, killer: failed.failed[len(failed.failed)-1], own: len(failed.subFailed) == 0}
+	return runVerdict{status: Killed, killer: failed.failed[len(failed.failed)-1], failed: failed.failed}
 }
 
 // mutantFacts is what execute knows of a mutant before running it.

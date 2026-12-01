@@ -571,10 +571,11 @@ func TestUnsavedCacheRun(t *testing.T) {
 	}
 }
 
-// TestNarrowedRun: a slow test is first narrowed down to the subtests that
-// reach a mutant, after they pass on their own without it; a failure of a
-// subtest kills the mutant there.
-func TestNarrowedRun(t *testing.T) {
+// TestSlowTestRunsWhole: a slow test is not narrowed down to the subtests
+// that reach a mutant: a run of some of them decides nothing (a subtest can
+// fail alone over what one left out prepares), and the whole test stops at
+// its first failure anyway.
+func TestSlowTestRunsWhole(t *testing.T) {
 	setSlowTest(t, 1)
 	p := calc()
 	p.src["calc_test.go"] += "\nfunc TestSlow(t *testing.T) {}\n"
@@ -596,21 +597,16 @@ func TestNarrowedRun(t *testing.T) {
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
 		t.Errorf("a - b: %s", s)
 	}
-	runs := strings.Join(f.ran("run calc Add ArithmeticOperator a - b "), "; ")
-	if !strings.Contains(runs, "^TestSlow$/^(add)$") || strings.Contains(runs, "^(TestAdd|TestSlow)$") {
-		t.Errorf("a - b: %s", runs)
-	}
-	if base := strings.Join(f.ran("base"), "; "); !strings.Contains(base, "base calc ^TestSlow$/^(add)$ twins true") || !strings.Contains(base, "base calc ^TestSlow$/^(pos|pos2)$ twins true") {
-		t.Errorf("subtests run without a mutant: %s", base)
-	}
-	// A survivor is decided by the whole test after the narrowed run; the
-	// selection with the first subtest would take over half the test's time.
-	runs = strings.Join(f.ran("run calc Pos EqualityOperator a >= 0 "), "; ")
-	if !strings.Contains(runs, "^TestSlow$/^(pos|pos2)$") || !strings.Contains(runs, "^(TestSlow)$") || strings.Contains(runs, "add|pos") {
-		t.Errorf("a >= 0: %s", runs)
-	}
 	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
 		t.Errorf("a >= 0: %s", s)
+	}
+	for _, r := range append(f.ran("run calc "), f.ran("base")...) {
+		if strings.Contains(r, "$/^(") {
+			t.Errorf("a run of subtests: %s", r)
+		}
+	}
+	if runs := strings.Join(f.ran("run calc Pos EqualityOperator a >= 0 "), "; "); !strings.Contains(runs, "TestSlow") {
+		t.Errorf("a >= 0: %s", runs)
 	}
 }
 
@@ -720,8 +716,8 @@ func TestProgressLog(t *testing.T) {
 		}
 	}
 	last := fmt.Sprintf("gomutator: mutants %d/%d (killed %d, survived %d, timeout 0) ", res.Ran, res.Ran, killed, res.Ran-killed)
-	// Done in under 5 s: the last line only, and no run was narrowed.
-	if n := strings.Count(log, "gomutator: mutants "); n != 1 || strings.Contains(log, "narrowed") || len(res.Warnings) != 0 {
+	// Done in under 5 s: the last line only.
+	if n := strings.Count(log, "gomutator: mutants "); n != 1 || len(res.Warnings) != 0 {
 		t.Errorf("%d progress lines, warnings %q:\n%s", n, res.Warnings, log)
 	}
 	for _, want := range []string{"gomutator: building 1 test binaries\n", "gomutator: dry run: 2 tests in 1 packages\n", last} {
@@ -1225,6 +1221,24 @@ func TestPanicRecorded(t *testing.T) {
 	f.write("calc/mode.txt", "b")
 	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Reused {
 		t.Error("a - b reused once what its runs read changed")
+	}
+}
+
+// TestKillerOfTheSelection: failures noted after the run's own (a test that
+// ran beside the failing one in parallel ran tests of its own with
+// testing.RunTests) do not make the killer: not a name the binary does not
+// have, nor a test of it the run did not select. The killer is the test
+// that failed, and the verdict is reused.
+func TestKillerOfTheSelection(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	f.foreignFails = []string{"TestPos", "ProbeParallel"}
+	m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b")
+	if m.Status != Killed || !slices.Equal(m.KilledBy, []string{"example.com/m/calc#TestAdd"}) {
+		t.Errorf("a - b: %s, killed by %v", m.Status, m.KilledBy)
+	}
+	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed || !m.Reused {
+		t.Errorf("a - b with nothing changed: %s, reused %v", m.Status, m.Reused)
 	}
 }
 
@@ -1877,78 +1891,6 @@ func TestTimeLimits(t *testing.T) {
 		if !strings.HasSuffix(r, " 25s") && !strings.HasSuffix(r, " 45s") && !strings.HasSuffix(r, " 1m5s") {
 			t.Errorf("time limit %s", r)
 		}
-	}
-}
-
-// TestNarrowedOrNot: a test is not narrowed down to the subtests that reach
-// a mutant when they take over half its time, nor when its own code or the
-// package initialization reaches the mutant; a narrowed run that kills the
-// mutant in a subtest decides it; after one that does not, the whole test
-// decides, without another selection.
-func TestNarrowedOrNot(t *testing.T) {
-	setSlowTest(t, 1)
-	p := calc()
-	p.src["calc.go"] += "\nfunc Neg(x int) int { return -x }\n\nfunc Inc(x int) int { return x + 1 }\n\nfunc Dec(x int) int { return x - 1 }\n"
-	p.src["calc_test.go"] += "\nfunc TestSlow(t *testing.T) {}\n"
-	p.calls["TestSlow"] = []string{"Inc"}
-	p.durations["TestSlow"] = 4
-	p.init = []string{"Neg"}
-	p.subs = map[string][]fakeSub{"TestSlow": {
-		{name: "setup", dur: 0.1},
-		{name: "add", calls: []string{"Add"}, dur: 0.2},
-		{name: "pos", calls: []string{"Pos"}, dur: 0.3},
-		{name: "pos2", calls: []string{"Pos", "Inc", "Neg"}, dur: 0.3},
-		{name: "heavy", calls: []string{"Dec"}, dur: 2.5},
-		{name: "rest", dur: 0.5},
-	}}
-	f := newFake(t, map[string]*fakePkg{"calc": p})
-	f.fails = func(m instrument.Mutant, run []string) []string {
-		if m.Func == "Pos" && m.Mutator == "EqualityOperator" {
-			return []string{"TestSlow"}
-		}
-		return nil
-	}
-	f.mustRun(func(c *Config) { c.Jobs = 1 })
-	for prefix, want := range map[string]string{
-		// Survived the subtests: the whole test, not another selection.
-		"run calc Add ArithmeticOperator a - b ": "[run calc Add ArithmeticOperator a - b ^(TestAdd)$ run calc Add ArithmeticOperator a - b ^(TestSlow)$ run calc Add ArithmeticOperator a - b ^TestSlow$/^(add)$]",
-		// Killed in a subtest: decided there.
-		"run calc Pos EqualityOperator a >= 0 ": "[run calc Pos EqualityOperator a >= 0 ^TestSlow$/^(pos|pos2)$ run calc Pos EqualityOperator a >= 0 ^TestSlow$/^(pos|pos2)$]",
-		// Over half the time: not narrowed.
-		"run calc Dec ArithmeticOperator x + 1 ": "[run calc Dec ArithmeticOperator x + 1 ^(TestSlow)$]",
-		// The test's own code, or the initialization, reaches it.
-		"run calc Inc ArithmeticOperator x - 1 ": "[run calc Inc ArithmeticOperator x - 1 ^(TestSlow)$]",
-		"run calc Neg UnaryOperator x ":          "[run calc Neg UnaryOperator x ^(TestAdd|TestPos)$ run calc Neg UnaryOperator x ^(TestSlow)$]",
-	} {
-		if got := fmt.Sprint(f.ran(prefix)); got != want {
-			t.Errorf("%s\n%s\nwant\n%s", prefix, got, want)
-		}
-	}
-	// The subtests' time: twice it and 5 s for the run, three times that
-	// for the check without the mutant.
-	got := f.flagged("timeout calc -test.run=^TestSlow$/^(pos|pos2)$ ")
-	for _, want := range []string{"timeout calc -test.run=^TestSlow$/^(pos|pos2)$ 6.4s", "timeout calc -test.run=^TestSlow$/^(pos|pos2)$ 19.2s"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("no %q in\n%s", want, strings.Join(got, "\n"))
-		}
-	}
-	if n := strings.Count(f.log.String(), "runs narrowed down to subtests"); n != 1 {
-		t.Errorf("log:\n%s", f.log)
-	}
-}
-
-// TestNarrowedAloneOnly: a slow test with subtests that runs with others in
-// one process is not narrowed down.
-func TestNarrowedAloneOnly(t *testing.T) {
-	setSlowTest(t, 0.005)
-	p := calc()
-	p.src["calc_test.go"] += "\nfunc TestA(t *testing.T) {}\n"
-	p.durations["TestA"] = 0.01
-	p.subs = map[string][]fakeSub{"TestA": {{name: "x", calls: []string{"Pos"}, dur: 0.001}, {name: "y", dur: 0.008}}}
-	f := newFake(t, map[string]*fakePkg{"calc": p})
-	f.mustRun(func(c *Config) { c.Jobs = 1 })
-	if got := fmt.Sprint(f.ran("run calc Pos EqualityOperator a >= 0 ")); got != "[run calc Pos EqualityOperator a >= 0 ^(TestA|TestPos)$]" {
-		t.Errorf("runs %s", got)
 	}
 }
 

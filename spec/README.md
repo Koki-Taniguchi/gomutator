@@ -24,7 +24,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Panic` | `PExpr.eval_of_not_infects`: the same with operators that panic, when a panic on one side only counts as infection | `panicGuard` in `render.go` |
 | `Panic` | `div_by_zero`: comparing only when the original succeeds misses `a / b -> a * b` at `b = 0` | (fixed) |
 | `Verdict` | `runPlan_survived`, `verdict_independent_of_plan`: a mutant survives exactly when all its tests pass, however the runs are split and ordered | `runJob`, `-test.failfast` |
-| `Verdict` | `narrowed_survivor_passed_whole`, `narrowed_detects`: narrowing to subtests never makes a survivor | `runTests`, `narrowings` |
+| `Verdict` | `narrowed_survivor_passed_whole`, `narrowed_detects`: narrowing to subtests never makes a survivor; the other way, a narrowed run's kill is not one of the whole test (a subtest fails alone over what one left out prepares), which the model does not exclude: `runTests` does not narrow | (none: every test runs whole) |
 | `Verdict` | `plan_perm`: the plan runs each covering test exactly once | `plan` |
 | `Cache` | `reuse_sound`: a reused verdict is the verdict a run would give now, if the hashes are `Adequate` | `reusable` |
 | `Cache` | `step_inconsistent`: `execute` keeps an out-of-scope `NoCoverage` that coverage no longer supports, which the shortcut then reports | `execute`, `cachedVerdicts` |
@@ -117,11 +117,21 @@ The model makes these assumptions explicit. The Go code has to make them true.
   value printed) is outside the model. Which tests and subtests
   of a mutant's run failed, the runtime notes as each ends (its cleanup,
   `t.Failed()`), not read from the output: a test, or `TestMain`, can print
-  the results of a test binary it runs; where the record is not whole, the
-  output's failures of the tests the run selected stand in (the verdict is
-  not reused anyway), but in a run that ended at a test's panic, which is
-  that test (`PanicMark`), and the dry run reads testing's own lines only (the
-  marked ones of `-test.v=test2json`). What a worker's tests read under
+  the results of a test binary it runs; only those noted before `m.Run()`
+  returned, of the tests the run selected (`TestMain`'s code can run tests
+  of its own, `testing.RunTests`). An example's failure no record names
+  (testing decides it from what the example printed, once it returns):
+  where no test failed, an example the output names is the killer only if
+  it fails on its own with the mutant, else the kill is named for no test.
+  A run that ended at a test's panic failed that test (`PanicMark`), if it
+  is one of the run's (not one a test ran itself with `testing.RunTests`),
+  and in records no write left cut short (a line without its line break
+  counts for nothing). Elsewhere, where the record is not whole, the
+  output's failures of the tests the run selected stand in for which test
+  failed, or none (the verdict is not reused anyway). The dry run reads
+  testing's own lines only (the marked ones of `-test.v=test2json`, a mark
+  within a line beginning one, as test2json reads them), of the binary's
+  tests (a test can pass on the marked lines of a binary it runs). What a worker's tests read under
   the temporary directories that worker's processes get counts for no other
   worker; a path with `..` is kept as the test named it, whatever it leads
   to as the log is read (a link can point elsewhere later, the file be made);

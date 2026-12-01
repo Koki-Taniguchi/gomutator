@@ -215,7 +215,6 @@ type engine struct {
 	baselines                      map[string]*baselineRun // package and filter -> run without a mutant
 	twinChecks                     map[string]*twinCheck   // package and test -> did the copies fail it
 	noTwin                         map[string]bool         // binaries that run without the copies
-	narrowed                       atomic.Int64            // runs narrowed down to subtests
 	unconfirmed                    atomic.Int64            // failing runs that passed when run again
 	flaky                          map[string]bool         // the tests that failed in them (under mu)
 	slowdowns                      []float64               // sorted slowdowns of passing runs against the dry run

@@ -1,9 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -18,7 +18,6 @@ type procResult struct {
 	timedOut  bool
 	failed    []string // top-level tests that failed, in order
 	durations map[string]float64
-	subFailed []string           // subtests that failed
 	subDurs   map[string]float64 // subtest durations, by full name
 	elapsed   time.Duration
 	buf       []byte
@@ -32,34 +31,38 @@ func (r *procResult) tail() string {
 	return string(b)
 }
 
-// selectedOnly keeps of r's failures those of the tests selected (names, and
+// selectedOnly keeps of r's results those of the tests selected (names, and
 // their subtests): a test that prints the output of a test binary it runs
 // shows that binary's results, under names that are not this one's tests or
-// that name one of them that did not fail.
+// that name one of them that did not fail, and TestMain's code can run tests
+// of its own (testing.RunTests), which the runtime notes too.
 func (r *procResult) selectedOnly(names []string) {
 	other := func(name string) bool {
 		top, _, _ := strings.Cut(name, "/")
 		return !slices.Contains(names, top)
 	}
 	r.failed = slices.DeleteFunc(r.failed, other)
-	r.subFailed = slices.DeleteFunc(r.subFailed, other)
+	maps.DeleteFunc(r.durations, func(name string, _ float64) bool { return other(name) })
+	maps.DeleteFunc(r.subDurs, func(name string, _ float64) bool { return other(name) })
 }
 
-// fromRecords takes the failures of r from what the runtime noted as they
-// happened (FailMark: the tests and subtests that failed, as testing knows
-// it), not from the output; the examples' alone from the output, which no
-// test notes.
+// fromRecords takes the failed tests of r from what the runtime noted as
+// they happened (FailMark: the tests that failed, as testing knows it, and
+// their subtests, which count by their test), not from the output. The
+// examples, which testing decides once they return, from what they printed,
+// no record names: where no test failed, the examples the output names stand
+// in, which exampleKiller checks.
 func (r *procResult) fromRecords(fails []string) {
 	examples := slices.DeleteFunc(r.failed, func(name string) bool { return !strings.HasPrefix(name, "Example") })
-	r.failed, r.subFailed = nil, nil
+	r.failed = nil
 	for _, name := range fails {
-		if strings.Contains(name, "/") {
-			r.subFailed = append(r.subFailed, name)
-		} else {
+		if !strings.Contains(name, "/") {
 			r.failed = append(r.failed, name)
 		}
 	}
-	r.failed = append(r.failed, examples...)
+	if len(r.failed) == 0 {
+		r.failed = examples
+	}
 }
 
 var resultLine = regexp.MustCompile(`^\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
@@ -67,10 +70,14 @@ var resultLine = regexp.MustCompile(`^\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)
 // lineWriter scans test output for top-level results and keeps its tail.
 // With -test.v=test2json (json), testing marks its own lines (\x16), and a
 // line without the mark is what a test printed (another binary's results).
+// As test2json reads it, a mark that does not begin a line begins one (a
+// test printed what does not end with a line break), unless escaped (\x1b,
+// which testing puts before a mark in what a test logs).
 type lineWriter struct {
 	partial []byte
 	res     *procResult
 	json    bool
+	escaped bool // the next byte is escaped (json)
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -78,14 +85,22 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	if len(w.res.buf) > 64000 {
 		w.res.buf = append([]byte(nil), w.res.buf[len(w.res.buf)-32000:]...)
 	}
-	w.partial = append(w.partial, p...)
-	for {
-		i := bytes.IndexByte(w.partial, '\n')
-		if i < 0 {
-			break
+	for _, c := range p {
+		switch {
+		case c == '\n': // escaped too (test2json's indexEOL)
+			w.line(string(w.partial))
+			w.partial = w.partial[:0]
+			continue
+		case !w.json:
+		case w.escaped:
+			w.escaped = false
+		case c == '\x1b':
+			w.escaped = true
+		case c == '\x16' && len(w.partial) > 0:
+			w.line(string(w.partial))
+			w.partial = w.partial[:0]
 		}
-		w.line(string(w.partial[:i]))
-		w.partial = w.partial[i+1:]
+		w.partial = append(w.partial, c)
 	}
 	return len(p), nil
 }
@@ -102,9 +117,6 @@ func (w *lineWriter) line(s string) {
 	d, _ := strconv.ParseFloat(m[3], 64)
 	if strings.Contains(m[2], "/") {
 		w.res.subDurs[m[2]] = d
-		if m[1] == "FAIL" {
-			w.res.subFailed = append(w.res.subFailed, m[2])
-		}
 		return
 	}
 	w.res.durations[m[2]] = d

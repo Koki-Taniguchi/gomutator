@@ -268,6 +268,13 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if r.timedOut {
 		return nil, fmt.Errorf("%s: the dry run did not end within %s (a TestMain that does not reach m.Run?)\n%s", ip, dryTimeout+time.Minute, r.tail())
 	}
+	// Of the binary's tests: a test can pass on what a test binary it runs
+	// with -test.v=test2json prints, marked as testing's own lines are.
+	var own []string
+	for _, t := range d.tests {
+		own = append(own, t.Name)
+	}
+	r.selectedOnly(own)
 	if r.exit != 0 || r.err != nil {
 		failing := ""
 		if len(r.failed) > 0 {

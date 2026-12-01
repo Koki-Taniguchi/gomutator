@@ -439,15 +439,14 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 	}
 }
 
-func TestSlowTestNarrowedToSubtests(t *testing.T) {
+// TestSlowTestsWhole: slow tests whose subtests use what an earlier one
+// prepares, or check what an earlier one computed, decide their mutants
+// whole.
+func TestSlowTestsWhole(t *testing.T) {
 	endToEnd(t)
 	setSlowTest(t, 0.25) // the fixture's tests sleep a quarter of a second
 	dir := fixture(t, "slow")
-	var log strings.Builder
-	res := run(t, dir, func(c *Config) { c.Log = &log })
-	if !strings.Contains(log.String(), "narrowed down to subtests") {
-		t.Errorf("no run was narrowed:\n%s", log.String())
-	}
+	res := run(t, dir, nil)
 	for _, c := range []struct{ fn, mutator, replacement, status string }{
 		{"Sum", "AssignmentOperator", "t -= q", Killed},
 		{"Pick", "ConditionalExpression", "false", Killed},
@@ -485,8 +484,8 @@ func TestResultLines(t *testing.T) {
 	if _, err := w.Write([]byte("--- FAIL: TestA (1.50s)\n    --- FAIL: TestA/x_y (0.25s)\n    --- PASS: TestA/z (0.10s)\n\x16--- PASS: TestB/w (0.20s)\n")); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(res.failed, ",") != "TestA" || strings.Join(res.subFailed, ",") != "TestA/x_y" {
-		t.Errorf("failed %v, subtests %v", res.failed, res.subFailed)
+	if strings.Join(res.failed, ",") != "TestA" {
+		t.Errorf("failed %v", res.failed)
 	}
 	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
 		t.Errorf("durations %v %v", res.durations, res.subDurs)
@@ -498,8 +497,53 @@ func TestResultLines(t *testing.T) {
 	if _, err := w.Write([]byte("\x16--- FAIL: TestA/sub (0.00s)\n--- FAIL: TestGhost (0.00s)\n    --- FAIL: TestA/other (0.00s)\n\x16--- FAIL: TestA (0.00s)\n")); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(res.failed, ",") != "TestA" || strings.Join(res.subFailed, ",") != "TestA/sub" {
-		t.Errorf("test2json: failed %v, subtests %v", res.failed, res.subFailed)
+	if strings.Join(res.failed, ",") != "TestA" {
+		t.Errorf("test2json: failed %v", res.failed)
+	}
+	// As test2json reads it: a mark that does not begin a line begins one
+	// (what a test printed ends without a line break), but not an escaped
+	// one (testing escapes the marks in what a test logs), across writes too.
+	res = &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	w = &lineWriter{res: res, json: true}
+	for _, s := range []string{"tail without newline\x16--- FAIL: TestA (0.00s)\n", "\x1b\x16--- FAIL: TestEsc (0.00s)\n", "x\x1b", "\x16--- FAIL: TestEsc2 (0.00s)\n"} {
+		if _, err := w.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(res.failed, ",") != "TestA" {
+		t.Errorf("test2json, marks within lines: failed %v", res.failed)
+	}
+}
+
+// TestSelectedOnly: of the results, those of the tests selected and their
+// subtests, durations too.
+func TestSelectedOnly(t *testing.T) {
+	r := &procResult{
+		failed:    []string{"TestA", "TestOther", "ProbePrivate"},
+		durations: map[string]float64{"TestA": 1, "TestOther": 2}, subDurs: map[string]float64{"TestA/x": 1, "TestOther/y": 2},
+	}
+	r.selectedOnly([]string{"TestA", "TestB"})
+	if fmt.Sprint(r.failed, r.durations, r.subDurs) != "[TestA] map[TestA:1] map[TestA/x:1]" {
+		t.Errorf("%v %v %v", r.failed, r.durations, r.subDurs)
+	}
+}
+
+// TestFromRecords: the failures are the runtime's records; the examples
+// the output names stand in only where no test failed (no record names an
+// example).
+func TestFromRecords(t *testing.T) {
+	for _, c := range []struct {
+		output, fails []string
+		want          string
+	}{
+		{[]string{"TestInner", "ExampleF"}, []string{"TestOuter/sub", "TestOuter"}, "[TestOuter]"},
+		{[]string{"TestInner", "ExampleF", "ExampleG"}, nil, "[ExampleF ExampleG]"},
+	} {
+		r := &procResult{failed: slices.Clone(c.output)}
+		r.fromRecords(c.fails)
+		if got := fmt.Sprint(r.failed); got != c.want {
+			t.Errorf("output %v, records %v: %s, want %s", c.output, c.fails, got, c.want)
+		}
 	}
 }
 
@@ -534,7 +578,7 @@ func TestBinaryThatDoesNotStart(t *testing.T) {
 	dir := t.TempDir()
 	e := &engine{bins: map[string]string{"p": filepath.Join(dir, "missing.test")}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, runBin: runProcess,
 		killed: make([]bool, 1), next: &Snapshot{Binaries: map[string]*BinaryState{}}, hits: map[string]int64{}}
-	status, _, _ := e.runMutant(context.Background(), &job{m: instrument.Mutant{Key: "k", File: "f.go"}}, "p", []string{"TestX"}, "^TestX$", 0.1, 0, nil)
+	status, _ := e.runMutant(context.Background(), &job{m: instrument.Mutant{Key: "k", File: "f.go"}}, "p", []string{"TestX"}, "^TestX$", 0.1, 0, nil)
 	if status != Pending || e.procErr == nil {
 		t.Errorf("status %s, error %v", status, e.procErr)
 	}
@@ -1691,6 +1735,235 @@ func TestOuter(t *testing.T) {
 	res := run(t, dir, func(c *Config) { c.NoCache = true })
 	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestOuter" {
 		t.Errorf("x >= 0: %s, killed by %v", m.Status, m.KilledBy)
+	}
+}
+
+// killerThenEdit runs the module of files: F's x != 0 is killed by killer
+// (the package's test or example of the name; "" for none named); once the
+// test file's first old is new, it survives, without the cache and with it
+// (the verdict is not reused through a test that did not kill it). The
+// expectations are the mutant applied by hand under go test.
+func killerThenEdit(t *testing.T, files map[string]string, killer, old, new string) {
+	t.Helper()
+	files["calc/calc.go"] = "package calc\n\nfunc F(x int) bool { return x == 0 }\n"
+	dir := module(t, files)
+	m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0")
+	want := []string{"example.com/m/calc#" + killer}
+	if killer == "" {
+		want = nil
+	}
+	if m.Status != Killed || !slices.Equal(m.KilledBy, want) {
+		t.Errorf("x != 0: %s, killed by %v, want Killed by %v", m.Status, m.KilledBy, want)
+	}
+	if old == "" {
+		return
+	}
+	edit(t, filepath.Join(dir, "calc", "calc_test.go"), old, new)
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 after the edit: %s (reused %v), want Survived", m.Status, m.Reused)
+	}
+	if m := find(t, run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() }), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 after the edit, without the cache: %s, want Survived", m.Status)
+	}
+}
+
+// TestKillerNotTestMainsOwnTests: the tests TestMain's code runs itself
+// after m.Run() (testing.RunTests), which the runtime notes as failing too,
+// are not the run's: not a name the binary does not have (which stopped the
+// run), nor one of its tests that passed.
+func TestKillerNotTestMainsOwnTests(t *testing.T) {
+	endToEnd(t)
+	const main = `package calc
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code != 0 {
+		_ = flag.Set("test.failfast", "false")
+		testing.RunTests(func(string, string) (bool, error) { return true, nil },
+			[]testing.InternalTest{{Name: "NAME", F: func(t *testing.T) { t.Fatal("diagnostic suite") }}})
+	}
+	os.Exit(code)
+}
+
+func TestF(t *testing.T) {
+	if F(1) {
+		t.Fatal("F(1)")
+	}
+}
+
+func TestWitness(t *testing.T) { _ = F(1) }
+`
+	for _, name := range []string{"ProbePrivate", "TestWitness"} {
+		t.Run(name, func(t *testing.T) {
+			src := strings.Replace(main, "NAME", name, 1)
+			killerThenEdit(t, map[string]string{"calc/calc_test.go": src}, "TestF", "t.Fatal(\"F(1)\")", "_ = t")
+		})
+	}
+}
+
+// TestKillerOfANestedSuite: a panic of a test a test ran itself
+// (testing.RunTests: ProbePrivate, which the binary does not have) ends go
+// test, and kills the mutant, as by hand; which of the run's tests it
+// ended in is not known, so the kill is named for none, and is not reused.
+func TestKillerOfANestedSuite(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc F(x int) bool { return x == 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import "testing"
+
+var inner bool
+
+func TestEntry(t *testing.T) {
+	if inner && F(1) {
+		panic("probe")
+	}
+}
+
+func TestOuter(t *testing.T) {
+	inner = true
+	defer func() { inner = false }()
+	testing.RunTests(func(string, string) (bool, error) { return true, nil },
+		[]testing.InternalTest{{Name: "ProbePrivate", F: TestEntry}})
+}
+`,
+	})
+	for i, reused := range []bool{false, false} {
+		m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0")
+		if m.Status != Killed || len(m.KilledBy) != 0 || m.Reused != reused {
+			t.Errorf("run %d: x != 0: %s, killed by %v, reused %v", i+1, m.Status, m.KilledBy, m.Reused)
+		}
+	}
+}
+
+// TestKillerNotAnExampleItPrinted: an example's failure is noted by no
+// record (testing decides it once the example returns, from what it
+// printed), and the output can name an example that passed: a test that
+// prints another binary's results, or a failing example's own output. The
+// killer is the test that failed; where only examples did, the one the
+// output names that fails on its own.
+func TestKillerNotAnExampleItPrinted(t *testing.T) {
+	endToEnd(t)
+	const exampleF = "\nfunc ExampleF() {\n\t_ = F(1)\n\tfmt.Println(\"ok\")\n\t// Output: ok\n}\n"
+	t.Run("a test prints it", func(t *testing.T) {
+		killerThenEdit(t, map[string]string{
+			"calc/calc_test.go": "package calc\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
+				"func TestOuter(t *testing.T) {\n\tif F(1) {\n\t\tfmt.Print(\"--- FAIL: ExampleF (0.00s)\\ngot:\\nno\\nwant:\\nok\\n\")\n\t\tt.Fatal(\"F(1)\")\n\t}\n}\n" + exampleF,
+		}, "TestOuter", "t.Fatal(\"F(1)\")", "_ = t")
+	})
+	t.Run("a test that panics prints it", func(t *testing.T) {
+		killerThenEdit(t, map[string]string{
+			"calc/calc_test.go": "package calc\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
+				"func TestOuter(t *testing.T) {\n\tif F(1) {\n\t\tfmt.Print(\"--- FAIL: ExampleF (0.00s)\\ngot:\\nno\\nwant:\\nok\\n\")\n\t\tpanic(\"boom\")\n\t}\n}\n" + exampleF,
+		}, "TestOuter", "panic(\"boom\")", "_ = t")
+	})
+	t.Run("a failing example prints it", func(t *testing.T) {
+		killerThenEdit(t, map[string]string{
+			"calc/calc_test.go": "package calc\n\nimport \"fmt\"\n" + exampleF +
+				"\nfunc ExampleF_second() {\n\tif F(1) {\n\t\tfmt.Println(\"--- FAIL: ExampleF (0.00s)\")\n\t}\n\tfmt.Println(\"g\")\n\t// Output: g\n}\n",
+		}, "ExampleF_second", "", "")
+	})
+}
+
+// TestEnteredFileNamedAsAMark: a function entered under the mutant in a file
+// at the module's root whose name begins as a mark does ("fail helper.go",
+// which go builds) is in the verdict's records: edited, it is decided again.
+func TestEnteredFileNamedAsAMark(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"x.go":           "package m\n\nfunc F(x int) bool { return x == 0 }\n",
+		"fail helper.go": "package m\n\nfunc Hidden() bool { return true }\n",
+		"x_test.go":      "package m\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) && Hidden() {\n\t\tt.Fatal(\"F(1)\")\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Fatalf("x != 0: %s, want Killed", m.Status)
+	}
+	edit(t, filepath.Join(dir, "fail helper.go"), "return true", "return false")
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 once Hidden is false: %s (reused %v), want Survived", m.Status, m.Reused)
+	}
+}
+
+// TestSubtestsDecideWhole: a slow test's subtests that reach the mutant
+// decide it only with the others, as go test runs the test, by hand: alone,
+// one fails over what another one left out does (reset, after the test's
+// own check, which a child's output naming "TestOuter/reset" accompanies)
+// or prepares (ready, without which check panics, or fails).
+func TestSubtestsDecideWhole(t *testing.T) {
+	endToEnd(t)
+	setSlowTest(t, 0.25) // reset and prepare sleep
+	const reset = `package calc
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+var marked bool
+
+func TestOuter(t *testing.T) {
+	if os.Getenv("CHILD") != "" {
+		t.Run("reset", func(t *testing.T) { t.Fatal("child") })
+		return
+	}
+	t.Run("check", func(t *testing.T) { marked = F(1) })
+	t.Run("reset", func(t *testing.T) {
+		time.Sleep(400 * time.Millisecond)
+		marked = false
+	})
+	if marked {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOuter$/^reset$")
+		cmd.Env = append(os.Environ(), "CHILD=1")
+		out, _ := cmd.CombinedOutput()
+		fmt.Print(string(out))
+		t.Fatal("marked")
+	}
+}
+`
+	const prepare = "package calc\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nvar ready bool\n\n" +
+		"func TestF(t *testing.T) {\n\tt.Run(\"prepare\", func(t *testing.T) {\n\t\ttime.Sleep(400 * time.Millisecond)\n\t\tready = true\n\t})\n" +
+		"\tt.Run(\"check\", func(t *testing.T) {\n\t\tif F(1) && !ready {\n\t\t\tFAIL\n\t\t}\n\t})\n}\n"
+	for name, test := range map[string]string{
+		"a child names a subtest left out":   reset,
+		"a panic before what was prepared":   strings.Replace(prepare, "FAIL", "panic(\"not ready\")", 1),
+		"a failure before what was prepared": strings.Replace(prepare, "FAIL", "t.Fatal(\"not ready\")", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := module(t, map[string]string{
+				"calc/calc.go":      "package calc\n\nfunc F(x int) bool { return x == 0 }\n",
+				"calc/calc_test.go": test,
+			})
+			if m := find(t, run(t, dir, func(c *Config) { c.NoCache = true }), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+				t.Errorf("x != 0: %s, killed by %v, want Survived", m.Status, m.KilledBy)
+			}
+		})
+	}
+}
+
+// TestDryRunFailures: the dry run's failing tests are the binary's, as
+// test2json reads testing's marks: one that does not begin a line begins
+// one (a cleanup printed no line break before testing's result), and a
+// marked line of a test the binary does not have is another binary's.
+func TestDryRunFailures(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc F(x int) bool { return x == 0 }\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
+			"func TestOuter(t *testing.T) {\n\t_ = F(1)\n\tfmt.Print(\"\\x16--- FAIL: TestChildOnly (0.00s)\\n\")\n\tt.Cleanup(func() { fmt.Print(\"tail without newline\") })\n\tt.Fail()\n}\n",
+	})
+	_, err := Run(context.Background(), Config{Dir: dir, CacheDir: t.TempDir(), Jobs: 1})
+	if err == nil || !strings.Contains(err.Error(), "; failing tests: TestOuter\n") {
+		t.Errorf("dry run: %v", err)
 	}
 }
 

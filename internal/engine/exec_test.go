@@ -343,42 +343,6 @@ func TestLocksFree(t *testing.T) {
 	}
 }
 
-// TestNarrowings: the subtests a slow test is narrowed to for a mutant.
-func TestNarrowings(t *testing.T) {
-	next := newSnapshot()
-	next.Binaries["m/p"] = &BinaryState{Reached: []string{"init"}}
-	e := &engine{next: next}
-	subs := []SubTest{
-		{Name: "setup", Reached: []string{"a"}},
-		{Name: "x", Reached: []string{"a", "k"}, Infected: []string{"k"}},
-		{Name: "y", Reached: []string{"k", "w"}},
-		{Name: "z", Reached: []string{"b"}},
-	}
-	test := &TestState{Pkg: "m/p", Subs: subs, Body: []string{"body"}}
-	for _, c := range []struct {
-		t    *TestState
-		m    instrument.Mutant
-		want string
-	}{
-		{test, instrument.Mutant{Key: "k"}, "[[x y] [setup x y]]"},
-		{test, instrument.Mutant{Key: "k", Weak: true}, "[[x] [setup x]]"},
-		{test, instrument.Mutant{Key: "a"}, "[[setup x]]"}, // the first subtest is in it
-		{test, instrument.Mutant{Key: "w"}, "[[y] [setup y]]"},
-		{&TestState{Pkg: "m/p", Subs: subs[1:]}, instrument.Mutant{Key: "k"}, "[[x y]]"}, // with the first: all but none
-		{test, instrument.Mutant{Key: "body"}, "[]"},                                     // the test's own code
-		{test, instrument.Mutant{Key: "init"}, "[]"},                                     // initialization
-		{test, instrument.Mutant{Key: "none"}, "[]"},                                     // no subtest reaches it
-		{&TestState{Pkg: "m/p", Subs: subs[:2]}, instrument.Mutant{Key: "k"}, "[[x]]"},
-		{&TestState{Pkg: "m/p", Subs: subs[1:3]}, instrument.Mutant{Key: "k"}, "[]"}, // all of them
-		{&TestState{Pkg: "m/p", Subs: subs[:1]}, instrument.Mutant{Key: "a"}, "[]"},  // one subtest
-		{&TestState{Pkg: "m/q", Subs: subs}, instrument.Mutant{Key: "k"}, "[]"},      // no dry run of the binary
-	} {
-		if got := fmt.Sprint(e.narrowings(c.t, &c.m)); got != c.want {
-			t.Errorf("%s in %v: %s, want %s", c.m.Key, c.t.Subs, got, c.want)
-		}
-	}
-}
-
 // TestInShard: every key is in exactly one shard of n; all are without
 // shards.
 func TestInShard(t *testing.T) {
@@ -557,6 +521,10 @@ func TestReadEntered(t *testing.T) {
 		"panic TestA\npanic TestB\n":               "",
 		"panic TestA\nran 1\n":                     "",
 		"child\npanic TestA\n":                     "",
+		// A line without its line break, cut short: not the name the
+		// runtime wrote, nor whole records.
+		"e.go 0\npanic TestPac":             "",
+		"panic TestPacket\nfail TestPacket": "",
 	} {
 		write(s)
 		if rec := e.readEntered(path, got); rec.diedAt() != want {
@@ -572,5 +540,11 @@ func TestReadEntered(t *testing.T) {
 		if rec := e.readEntered(path, got); rec.dying != want || rec.diedAt() != "TestA/x" {
 			t.Errorf("%q: dying %v, died at %q", s, rec.dying, rec.diedAt())
 		}
+	}
+	// The failures before m.Run() returned: TestMain's code can then run
+	// tests of its own (testing.RunTests).
+	write("fail TestA\nran 1\nfail ProbePrivate\ne.go 0\nend 4\n")
+	if rec := e.readEntered(path, got); !rec.complete() || strings.Join(rec.fails, ",") != "TestA" {
+		t.Errorf("failed %q, complete %v", rec.fails, rec.complete())
 	}
 }

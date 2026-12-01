@@ -16,21 +16,6 @@ func TestUnion(t *testing.T) {
 	}
 }
 
-// TestSubFilter: the filter that runs the subtests chosen, and its seconds:
-// the test's own code plus those subtests.
-func TestSubFilter(t *testing.T) {
-	ts := &TestState{Name: "TestA", Duration: 3, Subs: []SubTest{{Name: "x_y", Duration: 1}, {Name: "z", Duration: 0.5}, {Name: "w.v", Duration: 1}}}
-	filter, secs := subFilter(ts, []string{"x_y", "w.v"})
-	if filter != `^TestA$/^(x_y|w\.v)$` || secs != 2.5 {
-		t.Errorf("filter %q, %v seconds; want ^TestA$/^(x_y|w\\.v)$, 2.5", filter, secs)
-	}
-	// Subtests timed longer than their test (rounding) leave it no time.
-	ts.Duration = 2
-	if _, secs := subFilter(ts, []string{"z"}); secs != 0.5 {
-		t.Errorf("%v seconds, want 0.5", secs)
-	}
-}
-
 func TestDryName(t *testing.T) {
 	if got := dryName("example.com/m/p q"); !strings.HasPrefix(got, "example_com_m_p_q-") {
 		t.Errorf("dryName: %q", got)

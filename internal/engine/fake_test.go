@@ -79,6 +79,10 @@ type fakeModule struct {
 	// strays reports whether mutant m's runs panic in a goroutine their
 	// first test started: exit 2, no mark, nothing recovers it.
 	strays func(m instrument.Mutant) bool
+	// foreignFails are noted failing after a failing run's tests, before
+	// m.Run() returns: tests a test that ran beside them in parallel ran
+	// itself (testing.RunTests), not the binary's.
+	foreignFails []string
 	// dryNoStart: the dry run's binary does not start; dryCancel is called
 	// as it starts (an interruption); child returns the records a process
 	// the tests started writes, if any.
@@ -639,8 +643,8 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		failing = append(failing, f.unprepared(run)...)
 		for _, t := range run {
 			if slices.Contains(failing, t) {
-				noteFail := func(name string) { // as the test's cleanup does (watchFailure)
-					if entered != "" && !f.noRuntime {
+				noteFail := func(name string) { // as the test's cleanup does (watchFailure); no example has one
+					if entered != "" && !f.noRuntime && !strings.HasPrefix(name, "Example") {
 						f.note(entered, rtsrc.FailMark+" "+name)
 					}
 				}
@@ -654,6 +658,11 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 				break // -test.failfast
 			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
+		}
+		if res.exit != 0 && entered != "" && !f.noRuntime {
+			for _, name := range f.foreignFails {
+				f.note(entered, rtsrc.FailMark+" "+name)
+			}
 		}
 		_, _ = fmt.Fprintln(w, map[int]string{0: "PASS", 1: "FAIL"}[res.exit]) // m.Run() returns
 		if entered != "" && !f.noRuntime {
