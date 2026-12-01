@@ -47,6 +47,9 @@ type fakeModule struct {
 	// twinBreaks is a test that fails while the uninstrumented copies of
 	// the functions (twins) run, with a mutant or without.
 	twinBreaks string
+	// twinExits: outside the dry run, the binary exits 1 with no test
+	// failing while the copies run (its TestMain checks a function's name).
+	twinExits bool
 	// needs maps a test to one that must run before it (it prepares what
 	// the test uses): without it, the test fails, with a mutant or not.
 	needs map[string]string
@@ -600,6 +603,9 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
 		}
+		if f.twinExits && getenv("GOMUTATOR_NOTWIN") == "" {
+			res.exit = 1
+		}
 	default:
 		twins := getenv("GOMUTATOR_NOTWIN") == ""
 		f.record(fmt.Sprintf("base %s %s twins %v", rel, full, twins))
@@ -610,6 +616,9 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 				break
 			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
+		}
+		if f.twinExits && twins {
+			res.exit = 1
 		}
 	}
 	return res

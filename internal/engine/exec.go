@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -978,6 +979,11 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	j.reason = v.reason
 	switch {
+	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, args, worker, v.timeout):
+		// The copies failed the binary outside any test (its TestMain sees
+		// their names), not the environment: decide again without them
+		// (the lock, if any, is held).
+		return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
 	case v.stop != nil:
 		e.mu.Lock()
 		if e.procErr == nil {
@@ -1203,6 +1209,20 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 	// The copies are off now, by this check or another one that ran while
 	// the runs, made with them, did: they are made again without.
 	return e.noTwin[pkg], c.alone
+}
+
+// twinsFailBinary reports whether the tests args select of pkg, which
+// failed outside any test without a mutant, pass without the uninstrumented
+// copies; the binary then runs without them from now on.
+func (e *engine) twinsFailBinary(ctx context.Context, pkg string, args []string, worker int, timeout time.Duration) bool {
+	r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout)
+	if r.err != nil || r.timedOut || r.exit != 0 {
+		return false
+	}
+	e.mu.Lock()
+	e.noTwin[pkg] = true
+	e.mu.Unlock()
+	return true
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.

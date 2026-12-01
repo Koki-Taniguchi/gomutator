@@ -281,6 +281,34 @@ func TestTwinsCaused(t *testing.T) {
 	}
 }
 
+// TestTwinsFailTheBinary: a binary that fails outside any test while the
+// copies run (its TestMain sees their names), without a mutant too, does
+// not stop the run as a broken environment: without the copies it passes,
+// and its mutants are decided without them.
+func TestTwinsFailTheBinary(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	f.twinExits = true
+	res, err := f.run(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ fn, mutator, replacement, want string }{
+		{"Add", "ArithmeticOperator", "a - b", Killed + "/"},
+		{"Pos", "EqualityOperator", "a >= 0", Survived + "/"},
+	} {
+		if s := status(res, c.fn, c.mutator, c.replacement); s != c.want {
+			t.Errorf("%s %s: %s, want %s", c.fn, c.replacement, s, c.want)
+		}
+	}
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); !slices.Contains(m.KilledBy, "example.com/m/calc#TestAdd") {
+		t.Errorf("a - b killed by %v", m.KilledBy)
+	}
+	if !slices.ContainsFunc(f.ran("base"), func(r string) bool { return strings.HasSuffix(r, "twins false") }) {
+		t.Errorf("no run without the copies: %v", f.ran("base"))
+	}
+}
+
 // TestInterruptedRun: verdicts the interruption cut short are not reported
 // or kept as survivors.
 func TestInterruptedRun(t *testing.T) {
