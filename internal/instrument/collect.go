@@ -1136,6 +1136,11 @@ var (
 )
 
 func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
+	if len(x.Args) == 1 {
+		if _, ok := c.info.TypeOf(x.Args[0]).(*types.Tuple); ok {
+			return nil, nil // f(g()), g's results: no operand to hold them
+		}
+	}
 	var vs []variant
 	mayPanic := false
 	// None of the functions here is variadic (nor are min and max for a

@@ -174,6 +174,24 @@ func TestShadow(t *testing.T) {
 	}
 }
 
+// TestMultiValueArgument: strings.TrimPrefix(pair()) passes two values in
+// one argument: not mutated (its operands cannot be written one by one).
+func TestMultiValueArgument(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+import "strings"
+
+func pair() (string, string) { return "foobar", "foo" }
+
+func F() string { return strings.TrimPrefix(pair()) }
+`, nil))
+	for k := range got {
+		if strings.Contains(k, "|MethodExpression|") {
+			t.Errorf("mutated: %s", k)
+		}
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.
