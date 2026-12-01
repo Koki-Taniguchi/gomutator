@@ -272,9 +272,9 @@ func TestKeepCoverage(t *testing.T) {
 func TestMergeDry(t *testing.T) {
 	setSlowTest(t, 1)
 	dt := func(keys ...string) *dryTest {
-		d := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+		d := newDryTest()
 		for _, k := range keys {
-			d.reached[k], d.infected[k], d.scopes["s/"+k] = true, true, true
+			d.reached[k], d.infected[k], d.scopes["s/"+k] = struct{}{}, struct{}{}, struct{}{}
 		}
 		return d
 	}
@@ -333,7 +333,7 @@ func TestPartialRecords(t *testing.T) {
 	e := &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
 		modOf: map[string]string{}, testDeps: map[string][]string{},
 		pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{{Name: "TestA"}}}}}
-	empty := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+	empty := newDryTest()
 	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, partial: true})
 	bin := e.next.Binaries["m/p"]
 	if !bin.Partial || len(e.result.Warnings) != 1 || !strings.HasPrefix(e.result.Warnings[0], "m/p: TestMain ended neither") {

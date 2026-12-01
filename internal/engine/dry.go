@@ -109,7 +109,7 @@ func (c staleCode) staleTest(old *TestState, hash string) bool {
 }
 
 type dryTest struct {
-	reached, infected, scopes map[string]bool
+	reached, infected, scopes map[string]struct{}
 }
 
 type dryResult struct {
@@ -291,7 +291,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	// reaches the site's n mutants at once (H): width maps the first to n,
 	// so that every mutant of the site gets the count.
 	var width []map[int]int
-	cur := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+	cur := newDryTest()
 	dr.tests[""] = cur
 	ended := false
 	sc := bufio.NewScanner(f)
@@ -313,7 +313,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 		case 'T':
 			name := strings.TrimPrefix(strings.TrimPrefix(line, "T"), " ")
 			if dr.tests[name] == nil {
-				dr.tests[name] = &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+				dr.tests[name] = newDryTest()
 				dr.order = append(dr.order, name)
 			}
 			cur = dr.tests[name]
@@ -338,17 +338,17 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			case 'H':
 				for i := l; i < l+int(n); i++ {
 					if k := key(i); k != "" {
-						cur.reached[k] = true
+						cur.reached[k] = struct{}{}
 					}
 				}
 				width[fi][l] = max(width[fi][l], int(n))
 			case 'I':
 				if k := key(l); k != "" {
-					cur.infected[k] = true
+					cur.infected[k] = struct{}{}
 				}
 			case 'S':
 				if 0 <= l && l < len(scopes[fi]) && scopes[fi][l] != "" {
-					cur.scopes[scopes[fi][l]] = true
+					cur.scopes[scopes[fi][l]] = struct{}{}
 				}
 			case 'C':
 				for i := l; i < l+max(width[fi][l], 1); i++ {
@@ -427,7 +427,7 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 		case "T":
 			dt := dr.tests[rest]
 			if dt == nil {
-				dt = &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+				dt = newDryTest()
 				dr.tests[rest] = dt
 				dr.order = append(dr.order, rest)
 			}
@@ -452,16 +452,16 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 				case "H":
 					for i := max(l, 0); i < l+n && i < len(keys[fi]); i++ {
 						if k := keys[fi][i]; k != "" {
-							dt.reached[k] = true
+							dt.reached[k] = struct{}{}
 						}
 					}
 				case "I":
 					if 0 <= l && l < len(keys[fi]) && keys[fi][l] != "" {
-						dt.infected[keys[fi][l]] = true
+						dt.infected[keys[fi][l]] = struct{}{}
 					}
 				case "S":
 					if 0 <= l && l < len(scopes[fi]) && scopes[fi][l] != "" {
-						dt.scopes[scopes[fi][l]] = true
+						dt.scopes[scopes[fi][l]] = struct{}{}
 					}
 				}
 			}
@@ -470,7 +470,11 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 	return sc.Err()
 }
 
-func keysOf(m map[string]bool) []string {
+func newDryTest() *dryTest {
+	return &dryTest{reached: map[string]struct{}{}, infected: map[string]struct{}{}, scopes: map[string]struct{}{}}
+}
+
+func keysOf[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

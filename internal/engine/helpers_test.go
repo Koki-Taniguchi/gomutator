@@ -45,9 +45,9 @@ func TestDryName(t *testing.T) {
 // unobserved.
 func TestSubtests(t *testing.T) {
 	reached := func(keys ...string) *dryTest {
-		dt := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}}
+		dt := newDryTest()
 		for _, k := range keys {
-			dt.reached[k] = true
+			dt.reached[k] = struct{}{}
 		}
 		return dt
 	}

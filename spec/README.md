@@ -77,6 +77,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   least, and each function left out one or two; `min` and `max` are predeclared (Go 1.21), so looking one
   up finds it or a declaration that hides it; and a qualified function's
   package is the one its package name imports.
+- **The engine leaves out checks its own construction rules out**, and some
+  rest on Go: a package the engine mutates is of the main module, so it has
+  one (`allErrors`); every instrumented file has its overlay file
+  (`overlaysExist`); a package instrumented again has a result for every
+  file, and a compiler error at a site names one not disabled (disabled
+  sites are left out of the output: `disableFailingSites`), and the files
+  the overlay replaces stay the same; `--no-cache` starts from an empty
+  snapshot, where every binary is stale (`affectedTests`); a selection's
+  first tests are among the run's, so a lock they need is held
+  (`runMutant`); `filepath.Abs("")` is the working directory, and `Rel` of
+  two absolute paths does not fail (`discover`, `writeCache`); hit counts of
+  zero and absent are the same (`keepCoverage`).
 
 ## What is not modeled
 

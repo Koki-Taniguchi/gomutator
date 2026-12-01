@@ -61,6 +61,12 @@ type fakeModule struct {
 	reads     func(m instrument.Mutant) []string
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
+	// dryNoStart: the dry run's binary does not start; dryCancel is called
+	// as it starts (an interruption); child returns the records a process
+	// the tests started writes, if any.
+	dryNoStart bool
+	dryCancel  context.CancelFunc
+	child      func(e *engine) string
 	// compileError names a mutant ("Func Mutator Replacement") whose site
 	// the compiler rejects, until it is left out. buildFails is what the go
 	// command prints when it builds no binary at all ("ROOT" is the root).
@@ -454,10 +460,22 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 	case getenv("GOMUTATOR_MODE") == "dry" && f.dryHangs:
 		f.record(fmt.Sprintf("dry %s hangs, killed after %s", rel, timeout))
 		return &procResult{exit: -1, timedOut: true}
+	case getenv("GOMUTATOR_MODE") == "dry" && (f.dryNoStart || f.dryCancel != nil):
+		err := errors.New("exec format error")
+		if f.dryCancel != nil {
+			f.dryCancel()
+			err = ctx.Err()
+		}
+		return &procResult{exit: -1, err: err}
 	case getenv("GOMUTATOR_MODE") == "dry":
 		f.record("dry " + rel)
 		if err := f.dry(e, rel, run, getenv("GOMUTATOR_OUT")); err != nil {
 			f.t.Error(err)
+		}
+		if f.child != nil {
+			if err := os.WriteFile(getenv("GOMUTATOR_OUT")+".child.1", []byte(f.child(e)), 0o644); err != nil {
+				f.t.Error(err)
+			}
 		}
 		for _, t := range run {
 			if slices.Contains(f.dryFails, t) {

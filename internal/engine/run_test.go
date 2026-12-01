@@ -205,8 +205,26 @@ func TestDryRunFails(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 
+	f.dryFails = []string{"TestAdd", "TestPos"}
+	if _, err := f.run(nil); !errors.Is(err, ErrBaseline) || !strings.Contains(err.Error(), "failing tests: TestAdd, TestPos\n") {
+		t.Errorf("two failing: %v", err)
+	}
+	// A binary that does not start: no test failed.
+	f.dryFails, f.dryNoStart = nil, true
+	if _, err := f.run(nil); !errors.Is(err, ErrBaseline) || !strings.HasPrefix(err.Error(), fakeModPath+"/calc: "+ErrBaseline.Error()+" (exit -1)\n") {
+		t.Errorf("a binary that does not start: %v", err)
+	}
+	// An interruption is not a failure.
+	f.dryNoStart = false
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.ctx, f.dryCancel = ctx, cancel
+	if _, err := f.run(nil); !errors.Is(err, context.Canceled) || errors.Is(err, ErrBaseline) {
+		t.Errorf("interrupted: %v", err)
+	}
+	f.ctx, f.dryCancel = nil, nil
 	// One that does not end is killed a minute after its tests' timeout.
-	f.dryFails, f.dryHangs = nil, true
+	f.dryHangs = true
 	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "did not end within 1h1m0s") || fmt.Sprint(f.ran("dry")) != "[dry calc hangs, killed after 1h1m0s]" {
 		t.Errorf("a dry run that hangs: %v, %v", err, f.ran("dry"))
 	}
@@ -1225,8 +1243,8 @@ func TestOnlyBuildsWhatTheDryRunDidNot(t *testing.T) {
 	res := f.mustRun(func(c *Config) {
 		c.Only = []string{keys["Pos EqualityOperator a >= 0"], keys["Add ArithmeticOperator a - b"]}
 	})
-	if got := fmt.Sprint(f.ran("build"), f.ran("dry")); got != "[build example.com/m/calc build example.com/m/calc] []" {
-		t.Errorf("builds and dry runs: %s", got)
+	if got := fmt.Sprint(f.ran("build"), f.ran("dry")); got != "[build example.com/m/calc build example.com/m/calc] []" || strings.Contains(f.log.String(), "dry run") {
+		t.Errorf("builds and dry runs: %s\n%s", got, f.log)
 	}
 	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ^(TestAdd|TestPos)$]" {
 		t.Errorf("ran %v", got)
@@ -1707,5 +1725,48 @@ func TestSelectionOfTwoBroken(t *testing.T) {
 		if m.Status != Survived {
 			t.Errorf("%s %s: %s", m.Func, m.Replacement, m.Status)
 		}
+	}
+}
+
+// TestChildRecords: what a process the tests started records counts for the
+// tests that were running when it started; records out of range are left
+// out, and so are those an earlier run left behind.
+func TestChildRecords(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	stale := filepath.Join(f.root, ".gomutator", "dry", dryName(fakeModPath+"/calc")+".txt.child.9")
+	f.write(strings.TrimPrefix(stale, f.root+"/"), "T TestAdd\nF 0 calc/calc.go\nH 0 0 100\n")
+	f.child = func(e *engine) string {
+		local, probe := -1, -1
+		fs := e.fileByRel["calc/calc.go"]
+		for _, m := range fs.Mutants {
+			if m.Func == "Add" && m.Mutator == "ArithmeticOperator" {
+				local = m.Local
+			}
+		}
+		for _, sc := range fs.Scopes {
+			if sc.Name == "Add" {
+				probe = sc.Probe
+			}
+		}
+		return fmt.Sprintf("T TestPos\nF 0 calc/calc.go\nH 0 %d 1\nI 0 %d 1\nS 0 %d 1\nH 1 0 9\nH -1 0 9\nI 0 -1 1\nI 0 9999 1\nS 0 -1 1\nS 0 9999 1\nH 0 0\n", local, local, probe)
+	}
+	res := f.mustRun(nil)
+	for _, m := range res.Mutants {
+		reachedByPos := slices.Contains(m.CoveredBy, fakeModPath+"/calc#TestPos")
+		reachedByAdd := slices.Contains(m.CoveredBy, fakeModPath+"/calc#TestAdd")
+		if want := m.Func == "Pos" || m.Func == "Add" && m.Mutator == "ArithmeticOperator"; reachedByPos != want {
+			t.Errorf("%s %s: covered by %v", m.Func, m.Replacement, m.CoveredBy)
+		}
+		if reachedByAdd != (m.Func == "Add") {
+			t.Errorf("%s %s: covered by %v", m.Func, m.Replacement, m.CoveredBy)
+		}
+	}
+	// TestPos ran Add (in the process it started): an edit of Add collects
+	// its coverage again too.
+	f.child = nil
+	f.write("calc/calc.go", strings.Replace(calc().src["calc.go"], "a + b", "b + a", 1))
+	f.mustRun(nil)
+	if got := f.flagged("test calc -test.count=1 -test.paniconexit0 -test.parallel=1 "); len(got) != 2 || strings.Contains(strings.Join(got, " "), "-test.run=") {
+		t.Errorf("dry runs (both of all the tests): %v", got)
 	}
 }
