@@ -49,6 +49,18 @@ func decideRuns(run runs, timeout time.Duration, canceled func() bool, bin, pkg 
 A decision that is a function of data has small, exact tests: every branch
 gets a case, and a mutant of it fails a test that takes microseconds.
 
+A method that only reads and writes fields is a function of data too, even
+on a large struct: build the struct with the fields it uses in the test.
+`collectResults` (how each mutant is reported), `fingerprint` and
+`staleCode` (what changed since the last run) are tested that way, with an
+`engine` of a few fields and no module, no `go` command.
+
+Where a method mixes the two, split along the I/O. `discover` ran `go env`
+and `go list`, read go.mod, and decided from what they gave; it became the
+I/O plus `parseGoMod`, `readPackages` (which packages to mutate, probe,
+test), `envHash` and `cachedSnapshot`. Its survivors had cost 29 minutes of
+the run; each is now a table test.
+
 ### 2. Inject the effect as a function, test with a script
 
 When a decision needs effects in between (run again, then decide), pass the
@@ -90,9 +102,26 @@ Text a program prints (a summary, a JSON report, generated code) is made of
 string literals, separators, conditions on what to show. `strings.Contains`
 on a part leaves the rest unchecked. Compare the whole output with the
 expected one, including the cases that add or drop a part (a warning, a
-count shown only when not zero, a header with or without a scope). For
-generated code, compile it and run it against a reference (the differential
-property test of the instrumentation).
+count shown only when not zero, a header with or without a scope).
+
+For generated code, both:
+
+- a golden file: one source with every construct, its output compared whole
+  with a file in `testdata` (`go test -run TestGolden -update` rewrites it;
+  the diff is reviewed like code). `TestGolden` pins the mutants and the
+  instrumented code of `testdata/all.go` in a millisecond;
+- a differential test that compiles the output and runs it against a
+  reference: `TestSwitchingRuns` checks that mutant k active computes what
+  the source with mutant k applied computes. It builds ten programs (18 s)
+  and skips under `-short`.
+
+In a `--short` run without the golden file, 67 of the renderer's mutants
+survived, each running the 40 tests that reach it.
+
+The same holds for hashes and keys: a test per input that must change the
+value, a test per input that must not (`TestFingerprint`, `TestHashInputs`).
+Where the value itself is a compatibility surface (the cache key: a new
+value starts every cache over), also pin it to a fixed value.
 
 ### 5. Waits and thresholds as variables
 
@@ -118,6 +147,13 @@ gomutator's own tests that run gomutator several times and compare the cache
 with a cold run skip under `-short`: 39.8 s for all tests became 12.7 s, and
 the run on itself 4 h 20 min became 73 min.
 
+A test skipped under `-short` leaves what only it checks unchecked in a
+`--short` run: its mutants survive there, and each survivor runs every test
+that reaches it. Give what a skipped test checks a fast counterpart: the
+cache tests skip, so the hashes they relied on got unit tests
+(`TestHashInputs`, `TestStaleTests`), and the differential test of the
+instrumentation got a golden file (pattern 4).
+
 ### 7. Both sides of every boundary
 
 `x > 0` has the mutants `x >= 0`, `x <= 0`, `true`, `false`. A test with
@@ -136,10 +172,17 @@ they are equivalent, and survive forever. Examples gomutator had:
 - the call statements kept from removal listed `print` and `println`, which
   are logging and left out before that check.
 
+- scope keys were checked for a `#`, which every key has;
+- the go line of go.mod was read only once, and a go.mod has one.
+
 Delete such branches. What must stay (a defensive check, a performance
 shortcut whose only effect is speed) goes into `gomutator.accepted.json`
 with the reason, so it is not run again and the reason is reviewed when the
-code changes.
+code changes; or, when the choice is worth pinning, make it a function and
+test it. The generated `TestMain` goes into the external test package when
+a package has only external tests, which only saves compiling the package
+again for its test binary; `testMainPackage` decides it, and a two-row
+test kills its mutants.
 
 ### 9. No state shared between tests
 
@@ -158,6 +201,12 @@ environment variable to explore other seeds), and keep time and the
 environment out of assertions. gomutator's property tests drew new inputs at
 every run, and 19 mutants changed verdict between two runs of the same code.
 
+A time bound in a test needs room for a loaded machine: a mutation run is
+the busiest the machine gets. The test that a process left holding the
+output does not hold the run up allowed 2 s against the 3 s the process
+held it; at load 35 (a mutation run beside it) it took 2.7 s. It now holds
+it 5 s and allows 4 s.
+
 ### 11. Zero values beside an error
 
 `return "", err`: a caller that checks the error never looks at the string,
@@ -174,6 +223,15 @@ the `go` command saw a `PWD` that named another directory, resolved the
 link, and reported paths outside the module root found before. It surfaced
 as a test for the default working directory was written for a surviving
 mutant.
+
+### 13. Tests never write into the source tree
+
+Test binaries run in their package's directory. A mutant can change a path
+(a default directory `""` becomes `"gomutator"`), and the file lands in the
+repository: a run of gomutator on itself left
+`cmd/gomutator/gomutator/mutation.json`, which got committed. Pass explicit
+temporary directories in the tests, and ignore what a mutant can still
+write.
 
 ## Reading the gaps
 
