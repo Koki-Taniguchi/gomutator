@@ -505,11 +505,11 @@ func Double(x int) int { return x * 2 }
 	}
 }
 
-// TestCopiesOnTheWayToCallerByValue: a reader of the stack (or a function on
-// the way to one) referred to as a value may be called through any function
-// value: every function that calls one (Name through via, Field through a
-// field, Arg through a parameter) gets no copy. Without such a value, a call
-// through one does not count (Other).
+// TestCopiesOnTheWayToCallerByValue: a reader of the stack may be called
+// through any function value: every function that calls one (Name through
+// via, Field through a field, Arg through a parameter) gets no copy, whether
+// the package's files show it holding a reader of theirs or not (one of
+// another package's, which a test sets).
 func TestCopiesOnTheWayToCallerByValue(t *testing.T) {
 	copies := func(src string) string {
 		res := instrumentSrc(t, src, nil)
@@ -567,8 +567,8 @@ func where() string { return "x" }
 var via = where
 
 func Name(n int) string { return via() + "y" }
-` + funcs); got != "[where() Name(n Field(s Arg(g Conv(b Double(x]" {
-		t.Errorf("no reader: copies of %v, want all", got)
+` + funcs); got != "[where() Conv(b Double(x]" {
+		t.Errorf("no reader of the package: copies of %v, want where, Conv and Double", got)
 	}
 }
 

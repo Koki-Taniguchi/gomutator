@@ -52,7 +52,7 @@ func Loop(xs []int, p *T) (n int) {_gmF_c012fed3.S(8); if _gmF_c012fed3.Off(43, 
 	return n
 }
 
-func Kinds(m map[string]int, xs []float64, ch chan int, s string, u uint) (float64, string, error) {_gmF_c012fed3.S(9); if _gmF_c012fed3.Off(74, 140) { return _gmTc012fed3_9(m, xs, ch, s, u) }; switch _gmF_c012fed3.V(74, 3) { case 1: return 0, "", nil; case 2: return 1, "", nil; case 3: return 0, "", _gmrt.Err; }; 
+func Kinds(m map[string]int, xs []float64, ch chan int, s string, u uint) (float64, string, error) {_gmF_c012fed3.S(9); switch _gmF_c012fed3.V(74, 3) { case 1: return 0, "", nil; case 2: return 1, "", nil; case 3: return 0, "", _gmrt.Err; }; 
 	total := func() float64 { switch _gmF_c012fed3.V(77, 2) { case 1: return 1.5; case 2: return -0.5; }; return 0.5 }()
 	for i := range xs {
 		if _gmF_c012fed3.V(79, 1) == 0 { { _gm1 := func() float64 { _gmk := _gmF_c012fed3.V(82, 1); _gm0 := xs[i]; var _gm1 float64 = func() float64 { switch _gmF_c012fed3.V(83, 2) { case 1: return 3.0; case 2: return 1.0; }; return 2.0 }(); if _gmrt.Dry { var _gmo float64 = _gm0 / _gm1; return _gmo }; switch _gmk { case 1: return _gm0 * _gm1; }; return _gm0 / _gm1 }(); switch _gmF_c012fed3.V(80, 2) { case 1: total -= _gm1; case 2: total = _gm1; default: total += _gm1 } } }
@@ -207,37 +207,6 @@ func _gmTc012fed3_8(xs []int, p *T) (n int) /*line :40:35*/{
 		}
 	}
 	return n
-}
-
-func _gmTc012fed3_9(m map[string]int, xs []float64, ch chan int, s string, u uint) (float64, string, error) /*line :55:100*/{
-	total := 0.5
-	for i := range xs {
-		total += xs[i] / 2.0
-	}
-	switch v := m[s]; {
-	case v > 10:
-		total *= 1.5
-	case v%2 == 0:
-		total -= float64(v << 1)
-	default:
-		total = -total
-	}
-	select {
-	case n := <-ch:
-		total += float64(n)
-	default:
-	}
-	defer record(len(s))
-	go record(0)
-	f := func(x int) int { return x &^ 1 }
-	if _, ok := m["k"]; !ok && u>>2 != 0 {
-		return total, "", nil
-	}
-	label := s + "-" + strings.Repeat("x", f(int(u)))
-	if len(label) >= limit {
-		return 0, "", errors.New("too long: " + label)
-	}
-	return total, label, nil
 }
 
 func _gmTc012fed3_12(p *T) int /*line :99:20*/{

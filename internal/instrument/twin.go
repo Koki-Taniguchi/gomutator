@@ -3,8 +3,6 @@ package instrument
 import (
 	"go/ast"
 	"go/types"
-	"path"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -137,28 +135,20 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 	return decl, "return " + call
 }
 
-// framesSeen returns the package's functions from which a reader of the
+// framesSeen returns the package's functions whose frames a reader of the
 // stack (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack)
-// is reached through the package's own functions: it sees their frames, and
-// a copy's is another function's. A reference counts as a call. A reader,
-// or a function on the way to one, may also be called through a value: one
-// referred to as a value (var via = where, L{}.Where), a function literal
-// (wherever it is: a variable, what a function returns, what init sets), a
-// method (through an interface), a test of the package that reads the stack
-// (TestsReadFrames) or names one of the functions a reader is reached from
-// (TestNames: via = where in a test, or a test's function the package calls
-// through a value calling it), and then every function that calls a
-// function value (a variable, a field, a parameter, a call's result), an
-// interface method or reflect's Call may reach one. Frames a function of
-// another package reads (a logger's source) are not followed. It sets
-// pkg.Reaching.
+// may see, which a copy changes (another name, a frame more): those from
+// which one is reached through the package's own functions, and those that
+// call a function value (a variable, a field, a parameter, a call's
+// result), an interface method or reflect's Call, which may hold a reader
+// the package's files do not show (a function of another package, one a
+// test sets); and every function that refers to one of them (a reference
+// counts as a call), whose frame such a reader sees further up. A function
+// of another package called by its name is not followed (a logger's
+// source).
 func framesSeen(pkg *Package) map[types.Object]bool {
 	callers := map[types.Object][]types.Object{} // a function -> the package's functions that refer to it
 	seen := map[types.Object]bool{}
-	valued := map[types.Object]bool{} // functions referred to other than as the one called
-	byValue := pkg.TestsReadFrames    // a reader, or a function on the way to one, may be a value
-	var dynamic []types.Object        // functions that call a function value
-	var lits []*ast.FuncLit
 	var queue []types.Object
 	mark := func(fn types.Object) {
 		if !seen[fn] {
@@ -166,44 +156,16 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 			queue = append(queue, fn)
 		}
 	}
-	walk := func() {
-		for len(queue) > 0 {
-			g := queue[0]
-			queue = queue[1:]
-			for _, fn := range callers[g] {
-				mark(fn)
-			}
-		}
-	}
 	for _, f := range pkg.Files {
-		callees := map[*ast.Ident]bool{}
-		ast.Inspect(f.AST, func(n ast.Node) bool { // a call before its callee
-			switch n := n.(type) {
-			case *ast.CallExpr:
-				if id := callee(n.Fun); id != nil {
-					callees[id] = true
-				}
-			case *ast.Ident:
-				if g, ok := pkg.Info.Uses[n].(*types.Func); ok && !callees[n] {
-					valued[g.Origin()] = true
-					byValue = byValue || readsFrames(g)
-				}
-			case *ast.FuncLit:
-				lits = append(lits, n)
-			}
-			return true
-		})
 		for _, d := range f.AST.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
 				continue
 			}
 			fn := pkg.Info.Defs[fd.Name]
-			calls := false
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok && !calls && callsValue(pkg.Info, call) {
-					calls = true
-					dynamic = append(dynamic, fn)
+				if call, ok := n.(*ast.CallExpr); ok && callsValue(pkg.Info, call) {
+					mark(fn)
 				}
 				id, _ := n.(*ast.Ident)
 				g, ok := pkg.Info.Uses[id].(*types.Func)
@@ -218,33 +180,12 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 			})
 		}
 	}
-	walk()
-	var reaching []string
-	for fn := range seen {
-		recv := fn.Type().(*types.Signature).Recv() != nil
-		byValue = byValue || valued[fn] || recv || pkg.TestNames[fn.Name()]
-		reaching = append(reaching, fn.Name())
-	}
-	slices.Sort(reaching)
-	pkg.Reaching = slices.Compact(reaching)
-	for _, lit := range lits {
-		ast.Inspect(lit.Body, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.FuncLit:
-				return false // in lits too: walked once
-			case *ast.Ident:
-				if g, ok := pkg.Info.Uses[n].(*types.Func); ok && (readsFrames(g) || seen[g.Origin()]) {
-					byValue = true
-				}
-			}
-			return !byValue
-		})
-	}
-	if byValue {
-		for _, fn := range dynamic {
+	for len(queue) > 0 {
+		g := queue[0]
+		queue = queue[1:]
+		for _, fn := range callers[g] {
 			mark(fn)
 		}
-		walk()
 	}
 	return seen
 }
@@ -288,49 +229,6 @@ func callsValue(info *types.Info, call *ast.CallExpr) bool {
 		return true
 	}
 	return false
-}
-
-// ReadsFrames reports whether file f refers to a reader of the stack
-// (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack), by
-// its imports' names: for test files, which are not type-checked.
-func ReadsFrames(f *ast.File) bool {
-	readers := map[string][]string{"runtime": {"Caller", "Callers", "Stack"}, "runtime/debug": {"Stack", "PrintStack"}}
-	names := map[string][]string{} // an import's name -> its readers
-	for _, spec := range f.Imports {
-		p, _ := strconv.Unquote(spec.Path.Value)
-		name := path.Base(p)
-		if spec.Name != nil {
-			name = spec.Name.Name
-		}
-		names[name] = append(names[name], readers[p]...)
-	}
-	found := false
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.SelectorExpr:
-			if x, ok := n.X.(*ast.Ident); ok && slices.Contains(names[x.Name], n.Sel.Name) {
-				found = true
-			}
-		case *ast.Ident:
-			if slices.Contains(names["."], n.Name) {
-				found = true
-			}
-		}
-		return !found
-	})
-	return found
-}
-
-// Names returns the identifiers file f uses, for Package.TestNames.
-func Names(f *ast.File) []string {
-	var names []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			names = append(names, id.Name)
-		}
-		return true
-	})
-	return names
 }
 
 // readsFrames reports whether f reads the stack, with the functions' names.

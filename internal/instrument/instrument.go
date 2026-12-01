@@ -47,23 +47,6 @@ type Package struct {
 	Types *types.Package
 	Info  *types.Info
 	Files []*SourceFile
-	// TestsReadFrames is whether a test file of the package (its own or
-	// an external test's) refers to a reader of the stack (ReadsFrames):
-	// a test can put one into the package's function values or have it
-	// called through the package's interfaces, which the package's files
-	// do not show.
-	TestsReadFrames bool
-	// TestNames are the identifiers the package's test files use
-	// (Names): a function of the package a test names, one from which a
-	// reader of the stack is reached, may be put into the package's function
-	// values, or called from a test's function the package calls through one.
-	TestNames map[string]bool
-	// Reaching is set by Instrument: the names of the package's functions
-	// from which a reader of the stack is reached through its own calls,
-	// the ones TestNames count for. They depend on the package's files
-	// alone, so that what of TestNames matters is known without
-	// instrumenting it again.
-	Reaching []string
 
 	sets typeSets // the type sets of its constraints, made by newCollector
 }

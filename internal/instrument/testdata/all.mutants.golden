@@ -247,7 +247,7 @@ scope p/p.go#Compare Compare 703856fa6cdbdba0 probe 5 lines 26-26 local false re
 scope p/p.go#Neg Neg 8407c0d4033f39b2 probe 6 lines 28-28 local false readers [] vars []
 scope p/p.go#Text Text 49fc2ff010754204 probe 7 lines 30-38 local false readers [] vars []
 scope p/p.go#Loop Loop 2dddaa0077efebb9 probe 8 lines 40-53 local false readers [] vars []
-scope p/p.go#Kinds Kinds 23e34164a1692bd1 probe 9 lines 55-84 local false readers [] vars []
+scope p/p.go#Kinds Kinds 80e0179b32470268 probe 9 lines 55-84 local false readers [] vars []
 scope p/p.go#Ignored Ignored 604054e2d594628c probe 10 lines 89-89 local false readers [] vars []
 scope p/p.go#Generic Generic e5f66123071ea588 probe 11 lines 91-97 local false readers [] vars []
 scope p/p.go#Nil Nil 74e104743059da55 probe 12 lines 99-104 local false readers [] vars []

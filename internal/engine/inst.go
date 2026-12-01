@@ -52,17 +52,11 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
-		d.framesInTests, d.testNames = testsReadFrames(d.list.Dir, slices.Concat(d.list.TestGoFiles, d.list.XTestGoFiles))
-		parts = append(parts, "frames in tests", strconv.FormatBool(d.framesInTests))
 		parts = append(parts, "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
-		d.inputParts = parts
+		d.inputHash = hashStrings(parts...)
 		old := e.snap.Packages[ip]
-		if old != nil {
-			d.reaching = old.Reaching // the same while its files are (in parts)
-		}
-		d.inputHash = d.hashInputs()
 		if old != nil && old.InputHash == d.inputHash {
 			// The sites that did not compile still do not; once the code or
 			// the types it uses change, they may.
@@ -97,38 +91,6 @@ func (e *engine) instrument(ctx context.Context) error {
 	}
 	e.indexScopes()
 	return e.writeOverlay()
-}
-
-// hashInputs hashes what the package's instrumentation depends on: its
-// inputs (inputParts), and whether its tests name a function a reader of the
-// stack is reached from (instrument.Package's TestNames and Reaching): not
-// every name they use, which would instrument it again at most edits of a
-// test. Reaching is the last instrumentation's while the package's files
-// are the same, and its own once instrumented again.
-func (d *pkgData) hashInputs() string {
-	named := slices.ContainsFunc(d.reaching, func(n string) bool { return d.testNames[n] })
-	return hashStrings(append(slices.Clone(d.inputParts), "named in tests", strconv.FormatBool(named))...)
-}
-
-// testsReadFrames reports whether one of a package's test files (in dir)
-// reads the stack (instrument.ReadsFrames): it can have the package's
-// function values call a reader. One that does not parse might: it does not
-// build either. If none does, it returns the identifiers they use
-// (instrument.Names): one naming a function of the package a reader is
-// reached from does the same.
-func testsReadFrames(dir string, names []string) (bool, map[string]bool) {
-	fset := token.NewFileSet()
-	used := map[string]bool{}
-	for _, n := range names {
-		f, err := parser.ParseFile(fset, filepath.Join(dir, n), nil, parser.SkipObjectResolution)
-		if err != nil || instrument.ReadsFrames(f) {
-			return true, nil
-		}
-		for _, id := range instrument.Names(f) {
-			used[id] = true
-		}
-	}
-	return false, used
 }
 
 func (e *engine) targetCount() int {
@@ -291,7 +253,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 			d.target, d.files = false, nil
 			continue
 		}
-		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs, TestsReadFrames: d.framesInTests, TestNames: d.testNames}); err != nil {
+		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
 			return err
 		}
 	}
@@ -303,8 +265,6 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
 	results := instrument.Instrument(tpkg, opts)
-	d.reaching = tpkg.Reaching
-	d.inputHash = d.hashInputs()
 	d.files = nil
 	for _, r := range results {
 		out := overlayFile(r.Rel)
@@ -329,7 +289,7 @@ func (e *engine) setPkgState(d *pkgData) {
 		parts = append(parts, r, e.next.Hashes[r].Hash)
 	}
 	d.declHash = hashStrings(parts...)
-	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, Reaching: d.reaching}
+	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash}
 }
 
 // overlayFile returns where, relative to the cache, the overlay puts the

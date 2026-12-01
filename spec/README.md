@@ -255,8 +255,12 @@ The model makes these assumptions explicit. The Go code has to make them true.
   of the fingerprint, which `Adequate` takes as given.
 - The uninstrumented copies (twins) that run in place of a function without
   the active mutant: the copy adds a stack frame and has another name, which
-  a test can see (`runtime.Caller`, a logger's source position); a kill is
-  confirmed by running the killer again without the copies. Whether a
-  function has none because a reader of the stack sees it (`framesSeen`,
-  which the package's test files also decide) is in its scope's hash, so no
-  verdict of a run that entered it is reused across a change of it.
+  a test can see (`runtime.Caller`, a logger's source position). A function
+  has none when a reader of the stack of its package, or a function value
+  or interface method it calls (which may hold any reader), sees it, or
+  calls one that does (`framesSeen`); only a function of another package
+  called by its name can see a copy, and a kill is confirmed by running the
+  killer again without the copies (which does not catch what the copy
+  changes only with the mutant). Whether a function has a copy is in its
+  scope's hash, so no verdict of a run that entered it is reused across a
+  change of it.

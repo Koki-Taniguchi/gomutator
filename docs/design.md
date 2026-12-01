@@ -60,35 +60,34 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   blank parameter, a call of the builtin `recover` (it only works in the
   deferred function itself; told by its type, however it is written:
   `recover ()`), and a call that reads the stack (`runtime.Caller`, `Callers`,
-  `Stack`, `debug.Stack`, `PrintStack`: the copy adds a frame), directly or
-  through calls within the package. A reader may also be called through a
-  value: when such a reader, or a function on the way to one, is referred to
-  as a value (`var via = where`, `L{}.Where`), when a function literal reaches
-  one (wherever it is: a variable, what a function returns, what `init`
-  sets), when a method reaches one (an interface may call it), or when a test
-  file of the package refers to one (`instrument.ReadsFrames`: a test can set
-  the package's function values or implement its interfaces) or names a
-  function of the package a reader is reached from (`TestNames`, the test
-  files' identifiers: `via = where` in a test, or a test's function the
-  package calls through a value calling it), every function that calls a
+  `Stack`, `debug.Stack`, `PrintStack`: the copy has another name and adds a
+  frame), directly or through calls within the package, or a call of a
   function value (a variable, a field, a parameter, a call's result), an
-  interface method or reflect's `Call` is taken to reach it too. Calls into
-  another package (a logger's source position) are not followed: the check
-  below catches what they make a test fail. Whether a function has no copy
-  for this reason is in its scope's hash: an edit elsewhere (a test file
-  that starts reading the stack) that gives or takes its copy decides again
-  what ran it. The other reasons are in the function's own tokens (a
+  interface method or reflect's `Call`: what it calls may read the stack,
+  whatever the package's files show it holding (a function of another
+  package that a test puts there sees the caller's name). So do the
+  functions that call one of these (a reference counts as a call), whose
+  frames a reader sees further up: 178 of the 330 copies of gomutator's own
+  functions are left. A function of another package called by its name (a
+  logger's source position) is not followed: the check below catches what
+  that makes a test fail without the mutant. Whether a function has no copy
+  for this reason is in its scope's hash: an edit of another function (a
+  callee that starts calling a value) that gives or takes its copy decides
+  again what ran it. The other reasons are in the function's own tokens (a
   directive, in its file's bytes), and a copy is otherwise one no test can
   tell apart, so that whether it has mutants (and so a copy) needs no place
   there.
-- A copy is still a frame of its own with a name of its own, which a test can
-  see deeper down (the function of a `slog` record's source, a caller a fixed
-  number of frames up). The dry run has no copies, so such a test passes
-  there and would kill every mutant it runs for. A kill's failing test is
-  therefore run once without a mutant: if it fails with the copies and passes
-  without them (`GOMUTATOR_NOTWIN`), its binary runs without the copies from
-  then on and the mutant is decided again; so is a mutant whose runs had
-  the copies when another worker's check turned them off meanwhile.
+- A copy is still a frame of its own with a name of its own, which a function
+  of another package called by its name can see (the function of a `slog`
+  record's source, a caller a fixed number of frames up). The dry run has no
+  copies, so such a test passes there and would kill every mutant it runs
+  for. A kill's failing test is therefore run once without a mutant: if it
+  fails with the copies and passes without them (`GOMUTATOR_NOTWIN`), its
+  binary runs without the copies from then on and the mutant is decided
+  again; so is a mutant whose runs had the copies when another worker's
+  check turned them off meanwhile. What such a reader sees only on the
+  mutant's path (the test fails, or passes, because of a copy only with the
+  mutant) is not caught.
 - The `/*line*/` directive also maps compiler errors in a copy back to the
   original lines, where they would disable a site of the instrumented body.
   A copy is the original's text with the same free identifiers, so it does

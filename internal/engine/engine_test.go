@@ -787,9 +787,8 @@ func TestFramesReadInTests(t *testing.T) {
 
 // TestFramesThroughTestNames: a test that puts the package's own reader of
 // the stack into its function value (via = where, without importing runtime
-// itself) keeps the copies away too; an edit of the test alone that starts
-// or stops doing so instruments the package again, and decides again what
-// ran the functions whose copies come or go.
+// itself) sees the function that calls it, which has no copy; an edit of the
+// test alone that starts or stops doing so decides again what it kills.
 func TestFramesThroughTestNames(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
@@ -816,30 +815,30 @@ func TestFramesThroughTestNames(t *testing.T) {
 	}
 }
 
-// TestFramesChangeWithTests: an edit of a test file that gives or takes a
-// function's copy (a benchmark that does not run starts reading the stack)
-// decides again what ran the function: a reader in another package (which
-// framesSeen does not follow) sees the copy's name or the function's.
-func TestFramesChangeWithTests(t *testing.T) {
+// TestFramesReadInAnotherPackage: a reader of the stack in another package,
+// which a test puts into the package's function value, sees the function
+// that calls the value as go test does, both ways (the test fails if it
+// sees it, or if it does not): that function has no copy, whatever the
+// test files read. An edit of a benchmark that does not run (it starts
+// reading the stack itself) changes nothing.
+func TestFramesReadInAnotherPackage(t *testing.T) {
 	endToEnd(t)
-	dir := module(t, map[string]string{
-		"q/q.go":       "package q\n\nimport \"runtime\"\n\nfunc Where() string {\n\tpc, _, _, _ := runtime.Caller(1)\n\treturn runtime.FuncForPC(pc).Name()\n}\n",
-		"calc/calc.go": "package calc\n\nvar via func() string\n\nfunc Name(n int) string {\n\tif n > 0 {\n\t\treturn via()\n\t}\n\treturn \"\"\n}\n\nfunc Double(x int) int { return x * 2 }\n",
-		"calc/calc_test.go": "package calc\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n\n\t\"example.com/m/q\"\n)\n\nfunc init() { via = q.Where }\n\n" +
-			"func TestDouble(t *testing.T) {\n\tif Double(2) != 4 && Name(1) == \"example.com/m/calc.Name\" {\n\t\tt.Fatal(Double(2))\n\t}\n}\n\n" +
-			"func BenchmarkUnused(b *testing.B) { _ = runtime.GOOS }\n",
-	})
-	run(t, dir, nil)
-	test := filepath.Join(dir, "calc", "calc_test.go")
-	for i, c := range []struct{ from, to, want string }{
-		{"_ = runtime.GOOS", "_, _, _, _ = runtime.Caller(0)", Killed}, // no copy of Name
-		{"_, _, _, _ = runtime.Caller(0)", "_ = runtime.GOOS", Survived},
-	} {
-		edit(t, test, c.from, c.to)
+	for _, c := range []struct{ cmp, want string }{{"==", Killed}, {"!=", Survived}} {
+		dir := module(t, map[string]string{
+			"q/q.go":       "package q\n\nimport \"runtime\"\n\nfunc Where() string {\n\tpc, _, _, _ := runtime.Caller(1)\n\treturn runtime.FuncForPC(pc).Name()\n}\n",
+			"calc/calc.go": "package calc\n\nvar via func() string\n\nfunc Name(n int) string {\n\tif n > 0 {\n\t\treturn via()\n\t}\n\treturn \"\"\n}\n\nfunc Double(x int) int { return x * 2 }\n",
+			"calc/calc_test.go": "package calc\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n\n\t\"example.com/m/q\"\n)\n\nfunc init() { via = q.Where }\n\n" +
+				"func TestDouble(t *testing.T) {\n\tif Double(2) != 4 && Name(1) " + c.cmp + " \"example.com/m/calc.Name\" {\n\t\tt.Fatal(Double(2))\n\t}\n}\n\n" +
+				"func BenchmarkUnused(b *testing.B) { _ = runtime.GOOS }\n",
+		})
+		if m := find(t, run(t, dir, nil), "Double", "ArithmeticOperator", "x / 2"); m.Status != c.want {
+			t.Errorf("Name(1) %s Name: x * 2 -> x / 2 %s, want %s", c.cmp, m.Status, c.want)
+		}
+		edit(t, filepath.Join(dir, "calc", "calc_test.go"), "_ = runtime.GOOS", "_, _, _, _ = runtime.Caller(0)")
 		cached := run(t, dir, nil)
 		fresh := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
 		if m := find(t, fresh, "Double", "ArithmeticOperator", "x / 2"); m.Status != c.want {
-			t.Fatalf("edit %d: x * 2 -> x / 2 without the cache %s, want %s", i, m.Status, c.want)
+			t.Errorf("Name(1) %s Name, the benchmark reading the stack: x * 2 -> x / 2 %s, want %s", c.cmp, m.Status, c.want)
 		}
 		sameVerdicts(t, cached, fresh)
 	}

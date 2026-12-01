@@ -102,9 +102,11 @@ func NoMutants() {}
 			}
 		}
 	}
-	// A recover however it is written, the builtin's (Shadows calls its own).
-	if strings.Join(withCopy, " ") != "Add Inc Shadows init Get Documented" || len(twins) != 6 {
-		t.Fatalf("copies of %v (%d), want Add, Inc, Shadows, T.init, Get, Documented:\n%s", withCopy, len(twins), res.Out)
+	// A recover however it is written, the builtin's; Shadows calls a
+	// function value of its own, which may read the stack
+	// (TestCopyNotSeenThroughValues).
+	if strings.Join(withCopy, " ") != "Add Inc init Get Documented" || len(twins) != 5 {
+		t.Fatalf("copies of %v (%d), want Add, Inc, T.init, Get, Documented:\n%s", withCopy, len(twins), res.Out)
 	}
 	out := string(res.Out)
 	for _, want := range []string{"return _gmT", "(t, by...); return }"} {
@@ -208,5 +210,71 @@ func Run2(x int) int {
 	}
 	if tried != 2 {
 		t.Errorf("%d mutants x != 0, want 2", tried)
+	}
+}
+
+// TestCopyNotSeenThroughValues: a function that calls a function value (a
+// parameter named recover here, which hides the builtin) has no copy, nor
+// do the functions that call it: the value may be a function of another
+// package that reads the stack (its caller's name, or frames further up),
+// which the package's own files do not show. With the mutant of F active
+// (x == 0 -> x != 0), Catch calls the reader, which sees Catch, as in the
+// program without the instrumentation, and Outer above it.
+func TestCopyNotSeenThroughValues(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	res := instrumentSrc(t, `package p
+
+func F(x int) bool { return x == 0 }
+
+func Catch(recover func() string, n int) string {
+	if n > 0 {
+		return recover()
+	}
+	return ""
+}
+
+func Outer(read func() string, n int) string {
+	if n > 1 {
+		return Catch(read, n-1)
+	}
+	return ""
+}
+`, nil)
+	run := buildProgram(t, map[string]string{
+		"p/p.go": string(res.Out),
+		"reader/reader.go": `package reader
+
+import (
+	"runtime"
+	"strings"
+)
+
+// Callers names its caller and the function that called it.
+func Callers() string {
+	var names []string
+	for _, skip := range []int{1, 2} {
+		pc, _, _, _ := runtime.Caller(skip)
+		name := runtime.FuncForPC(pc).Name()
+		names = append(names, name[strings.LastIndexByte(name, '.')+1:])
+	}
+	return strings.Join(names, " ")
+}
+`,
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/p\"\n\t\"example.com/m/reader\"\n)\n\nfunc main() {\n\tif p.F(1) {\n\t\tfmt.Println(p.Outer(reader.Callers, 2))\n\t}\n}\n",
+	})
+	tried := 0
+	for _, m := range res.Mutants {
+		if m.Func != "F" || m.Replacement != "x != 0" {
+			continue
+		}
+		tried++
+		if out, err := run("GOMUTATOR_ACTIVE=p/p.go#" + strconv.Itoa(m.Local)); err != nil || out != "Catch Outer\n" {
+			t.Errorf("with x != 0: %q, %v, want the frames of Catch and Outer", out, err)
+		}
+	}
+	if tried != 1 {
+		t.Errorf("%d mutants x != 0, want 1", tried)
 	}
 }
