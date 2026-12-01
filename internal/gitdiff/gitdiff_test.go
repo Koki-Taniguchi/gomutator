@@ -1,6 +1,7 @@
 package gitdiff
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -334,6 +336,10 @@ func TestDiffSymlinks(t *testing.T) {
 	}
 	git("add", "-A")
 	git("commit", "-qm", "init")
+	var reads []linkRead
+	for _, l := range []string{"x.go", "y.go", "c.go", "o.go", "s.go"} {
+		reads = append(reads, readsThrough(t, filepath.Join(dir, "p"), l))
+	}
 	if err := os.Remove(filepath.Join(dir, "p/x.go")); err != nil {
 		t.Fatal(err)
 	}
@@ -345,6 +351,9 @@ func TestDiffSymlinks(t *testing.T) {
 	c, err := Diff(context.Background(), filepath.Join(dir, "p"), "HEAD")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, r := range reads {
+		r.mustSee(t, c)
 	}
 	if fmt.Sprint(c.Whole) != "map[c.go:true o.go:true x.go:true y.go:true]" {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
@@ -378,13 +387,21 @@ func TestDiffLinksOnTheWay(t *testing.T) {
 	symlink(t, dir, "x.go", "current/body.inc")
 	symlink(t, dir, "redir", "dir/inner")
 	symlink(t, dir, "y.go", "redir/../body.inc")
-	git("add", "-A")
-	git("commit", "-qm", "init")
+	var reads []linkRead // as at the last commit
+	commit := func() {
+		git("add", "-A")
+		git("commit", "-qm", "c")
+		reads = []linkRead{readsThrough(t, dir, "x.go"), readsThrough(t, dir, "y.go")}
+	}
+	commit()
 	diff := func() string {
 		t.Helper()
 		c, err := Diff(context.Background(), dir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, r := range reads {
+			r.mustSee(t, c)
 		}
 		return fmt.Sprint(c.Whole)
 	}
@@ -395,8 +412,7 @@ func TestDiffLinksOnTheWay(t *testing.T) {
 	if got := diff(); got != "map[x.go:true]" {
 		t.Errorf("the directory link on the way pointed elsewhere: whole %s", got)
 	}
-	git("add", "-A")
-	git("commit", "-qm", "b")
+	commit()
 	write("dir/body.inc", "1\ntwo\n") // what y.go reads; body.inc stays
 	if got := diff(); got != "map[y.go:true]" {
 		t.Errorf("the file past redir/.. changed: whole %s", got)
@@ -437,9 +453,18 @@ func TestDiffLinkSpelling(t *testing.T) {
 	if len(c.Whole) != 0 {
 		t.Errorf("nothing changed: whole %v", c.Whole)
 	}
-	write("body.inc", "one\n")
-	if c, err := Diff(context.Background(), dir, "HEAD"); err != nil || fmt.Sprint(c.Whole) != "map[x.go:true]" {
-		t.Errorf("body.inc changed: whole %v, %v", c.Whole, err)
+	for _, e := range []struct{ file, link string }{{"body.inc", "x.go"}, {decomposed2, "w.go"}, {composed, "y.go"}} {
+		read := readsThrough(t, dir, e.link)
+		write(e.file, "one\n")
+		c, err := Diff(context.Background(), dir, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		read.mustSee(t, c)
+		if fmt.Sprint(c.Whole) != "map["+e.link+":true]" {
+			t.Errorf("%s changed: whole %v", e.file, c.Whole)
+		}
+		write(e.file, "1\n")
 	}
 }
 
@@ -467,5 +492,120 @@ func TestDiffLinkAsksOnlyItsPaths(t *testing.T) {
 	}
 	if fmt.Sprint(c.Whole) != "map[y.go:true]" {
 		t.Errorf("whole %v", c.Whole)
+	}
+	// What x.go is changed, git names it from the top, though diff.relative
+	// would have git diff name it from mod.
+	git("config", "diff.relative", "true")
+	write("mod/body.inc", "2\n")
+	if c, err := Diff(context.Background(), filepath.Join(dir, "mod"), "base"); err != nil || fmt.Sprint(c.Whole) != "map[x.go:true y.go:true]" {
+		t.Errorf("body.inc changed, diff.relative: whole %v, %v", c.Whole, err)
+	}
+}
+
+// TestDiffLinkSpellingHardLink: a link that spells its file otherwise than
+// the directory does (ZBody.inc for zbody.inc, on a file system that does
+// not tell names apart by case) leads to that file, not to another name of
+// the same file in the directory (a.inc, a hard link to it): zbody.inc made
+// a hard link of a.inc changed what x.go is, and git sees zbody.inc
+// changed, not a.inc.
+func TestDiffLinkSpellingHardLink(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write("a.inc", "a\n")
+	write("zbody.inc", "1\n")
+	if _, err := os.Lstat(filepath.Join(dir, "ZBODY.INC")); err != nil {
+		t.Skip("names differ by case on this file system")
+	}
+	symlink(t, dir, "x.go", "ZBody.inc")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	read := readsThrough(t, dir, "x.go")
+	if err := os.Remove(filepath.Join(dir, "zbody.inc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "a.inc"), filepath.Join(dir, "zbody.inc")); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.mustSee(t, c)
+	if fmt.Sprint(c.Whole) != "map[x.go:true]" {
+		t.Errorf("zbody.inc changed: whole %v", c.Whole)
+	}
+}
+
+// TestDiffLinksGitRuns: git is asked about the linked Go files' paths
+// together, not two commands for each: 96 links run as many git commands
+// as one.
+func TestDiffLinksGitRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the counting git is a shell script")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	runs := func(links int) int {
+		t.Helper()
+		dir, git, write := newRepo(t)
+		write("body.inc", "1\n")
+		for i := range links {
+			write(fmt.Sprintf("d%d/other.inc", i), "1\n")
+			symlink(t, dir, fmt.Sprintf("x%d.go", i), "body.inc")
+			symlink(t, dir, fmt.Sprintf("d%d/y.go", i), "other.inc")
+		}
+		git("add", "-A")
+		git("commit", "-qm", "init")
+		bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+		script := "#!/bin/sh\necho run >> '" + log + "'\nexec '" + real + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+		c, err := Diff(context.Background(), dir, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Whole) != 0 {
+			t.Errorf("%d links, nothing changed: whole %v", links, c.Whole)
+		}
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(b), "run\n")
+	}
+	one, many := runs(1), runs(48)
+	t.Logf("git ran %d times for 2 links, %d for 96", one, many)
+	if many != one {
+		t.Errorf("git ran %d times for 96 links, %d for 2", many, one)
+	}
+}
+
+// linkRead is what a Go file that is a link read when the repository was
+// committed: the expectation, apart from how Diff finds it, that the file
+// counts as changed if go now reads other bytes through it.
+type linkRead struct {
+	dir, name string
+	was       []byte
+}
+
+func readsThrough(t *testing.T, dir, name string) linkRead {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return linkRead{dir, name, b}
+}
+
+// mustSee fails the test if the bytes go reads through the link changed and
+// c does not count it as changed all over.
+func (r linkRead) mustSee(t *testing.T, c *Changes) {
+	t.Helper()
+	now, err := os.ReadFile(filepath.Join(r.dir, r.name))
+	if (err != nil || !bytes.Equal(now, r.was)) && !c.Whole[r.name] {
+		t.Errorf("%s reads %q now (was %q), not counted as changed: whole %v", r.name, now, r.was, c.Whole)
 	}
 }
