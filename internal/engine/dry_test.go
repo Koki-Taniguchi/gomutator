@@ -259,7 +259,7 @@ func TestKeepCoverage(t *testing.T) {
 	if len(e.next.Binaries) != 1 || e.next.Binaries["m/q"] != snap.Binaries["m/q"] {
 		t.Errorf("binaries kept: %v", e.next.Binaries)
 	}
-	if fmt.Sprint(e.hits) != "map[k1:5]" {
+	if e.hits["k1"] != 5 || e.hits["k2"] != 0 {
 		t.Errorf("hits %v", e.hits)
 	}
 	if snap.Tests["m/p#TestA"].Hash != "old" {

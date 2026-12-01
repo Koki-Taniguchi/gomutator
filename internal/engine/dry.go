@@ -25,7 +25,8 @@ func (e *engine) affectedTests() map[string]bool {
 	c := e.staleCode()
 	affected := map[string]bool{}
 	for _, ip := range e.order {
-		all := e.cfg.NoCache || c.staleBinary(e.snap.Binaries[ip], e.binModules(ip), e.readsChanged)
+		// With --no-cache the snapshot is empty: every binary is stale.
+		all := c.staleBinary(e.snap.Binaries[ip], e.binModules(ip), e.readsChanged)
 		for _, t := range e.pkgs[ip].tests {
 			id := testID(ip, t.Name)
 			if all || c.staleTest(e.snap.Tests[id], t.Hash) {
@@ -211,9 +212,7 @@ func (e *engine) keepCoverage(affected map[string]bool, byPkg map[string][]strin
 		}
 	}
 	for k, ms := range e.snap.Mutants {
-		if ms.Hits > 0 {
-			e.hits[k] = ms.Hits
-		}
+		e.hits[k] = ms.Hits
 	}
 }
 

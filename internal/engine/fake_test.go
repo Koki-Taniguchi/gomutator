@@ -299,6 +299,9 @@ func (f *fakeModule) list(args []string) []byte {
 			switch {
 			case !strings.HasSuffix(name, "_test.go"):
 				lp.GoFiles = append(lp.GoFiles, name)
+				if strings.Contains(p.src[name], `"os/exec"`) {
+					lp.Imports = append(lp.Imports, "os/exec")
+				}
 			case strings.Contains(p.src[name], "package "+lp.Name+"_test"):
 				lp.XTestGoFiles = append(lp.XTestGoFiles, name)
 			default:

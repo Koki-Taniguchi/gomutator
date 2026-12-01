@@ -291,8 +291,8 @@ func TestInterruptedRun(t *testing.T) {
 	f.ctx = nil
 	f.onRun = nil
 	again := f.mustRun(nil)
-	if again.Ran == 0 {
-		t.Error("the mutants the interruption cut short did not run again")
+	if again.Ran == 0 || again.Reused == 0 {
+		t.Errorf("after the interruption: ran %d, reused %d (the verdicts reached are kept)", again.Ran, again.Reused)
 	}
 }
 
@@ -312,9 +312,60 @@ func TestSinceRun(t *testing.T) {
 	if res.Since != "main" {
 		t.Errorf("since %q", res.Since)
 	}
+	// A new file (untracked, or added whole).
+	f.changes = &gitdiff.Changes{Whole: map[string]bool{"calc/calc.go": true}}
+	if res := f.mustRun(cfg); len(res.Mutants) == 0 || !res.Mutants[0].InScope {
+		t.Errorf("a whole file: %d mutants", len(res.Mutants))
+	}
+	// No Go file changed, but a mutant given: it runs.
+	f.changes = &gitdiff.Changes{}
+	res = f.mustRun(func(c *Config) { c.Since, c.Only = "main", []string{res.Mutants[0].Key} })
+	if res.Ran != 1 {
+		t.Errorf("--only with nothing changed: ran %d", res.Ran)
+	}
 	f.changes = nil
 	if _, err := f.run(cfg); err == nil || !strings.Contains(err.Error(), "not a git repository") {
 		t.Errorf("a failing git diff: %v", err)
+	}
+}
+
+// TestSinceCommands: with --since, a binary whose module code runs
+// commands (os/exec) runs whatever changed, as one that links it does; a
+// change in a package only probed puts nothing in scope.
+func TestSinceCommands(t *testing.T) {
+	cli := &fakePkg{
+		src: map[string]string{
+			"cli.go":      "package cli\n\nimport \"os/exec\"\n\nvar run = exec.Command\n\nfunc Name() string { return \"x\" }\n",
+			"cli_test.go": "package cli\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {}\n",
+		},
+		calls: map[string][]string{"TestName": {"Name"}},
+	}
+	util := &fakePkg{
+		src:   map[string]string{"util.go": "package util\n\nfunc Twice(x int) int { return x * 2 }\n", "util_test.go": "package util\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestTwice": {"Twice"}},
+	}
+	p := calc()
+	p.links = []string{"util", "cli"}
+	f := newFake(t, map[string]*fakePkg{"calc": p, "cli": cli, "util": util})
+	f.changes = &gitdiff.Changes{Ranges: map[string][][2]int{"calc/calc.go": {{5, 5}}}}
+	f.mustRun(func(c *Config) { c.Since = "main" })
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry calc dry cli]" {
+		t.Errorf("dry runs: %s", got)
+	}
+	f.changes = &gitdiff.Changes{Ranges: map[string][][2]int{"util/util.go": {{3, 3}}}}
+	if res := f.mustRun(func(c *Config) { c.Since, c.Patterns = "main", []string{"./calc", "./cli"} }); len(f.runs) != 0 || len(res.Mutants) != 0 {
+		t.Errorf("a change in a package only probed: %d mutants, runs %v", len(res.Mutants), f.runs)
+	}
+	// Only probed itself (--serial-on), its tests still run: they can run
+	// a command that links the mutants.
+	f.mustRun(func(c *Config) { c.SerialOn, c.NoCache = []string{"./cli"}, true })
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry calc dry cli dry util]" {
+		t.Errorf("dry runs with cli only probed: %s", got)
+	}
+	// Not given (only linked), its tests do not run.
+	f.mustRun(func(c *Config) { c.Patterns, c.NoCache = []string{"./calc"}, true })
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry calc]" {
+		t.Errorf("dry runs of calc: %s", got)
 	}
 }
 
@@ -326,13 +377,15 @@ func TestDiscoverFails(t *testing.T) {
 		err   string
 	}{
 		{"outside a module", func(f *fakeModule) { f.env = map[string]string{"GOMOD": os.DevNull} }, "is not inside a Go module"},
+		{"without modules", func(f *fakeModule) { f.env = map[string]string{"GOMOD": ""} }, "is not inside a Go module"},
+		{"a cache under a file", func(f *fakeModule) { f.write("file", "") }, "file"},
 		{"no module path", func(f *fakeModule) { f.write("go.mod", "go 1.27\n") }, "no module path"},
 		{"the runtime's directory taken", func(f *fakeModule) { f.write("gomutatorrt/x.go", "package gomutatorrt\n") }, "already exists"},
 		{"a package that does not load", func(f *fakeModule) { f.listErr = "syntax error" }, "example.com/m/calc: syntax error"},
 	} {
 		f := newFake(t, map[string]*fakePkg{"calc": calc()})
 		c.setup(f)
-		if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), c.err) {
+		if _, err := f.run(func(cfg *Config) { cfg.CacheDir = filepath.Join(f.root, "file", "cache") }); err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -756,6 +809,11 @@ func TestFlakyAndBrokenRuns(t *testing.T) {
 	if i := slices.Index(runs, "run calc Add ArithmeticOperator a - b ^(TestAdd)$"); i < 0 || len(runs)-i-1 > 2 {
 		t.Errorf("runs after the failure:\n%s", strings.Join(runs, "\n"))
 	}
+	// The broken run keeps nothing: the cache is the first run's.
+	f.noStart = ""
+	if res := f.mustRun(nil); res.Ran > 1 { // the flaky one, unconfirmed
+		t.Errorf("after the broken run: ran %d", res.Ran)
+	}
 }
 
 // TestRunOutsideModule: Run with the real go command, in a directory
@@ -795,6 +853,9 @@ func TestLinkedPackagesRun(t *testing.T) {
 	}
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
 		t.Errorf("a - b: %s", s)
+	}
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry calc]" { // not util's tests
+		t.Errorf("dry runs: %s", got)
 	}
 	// Given too, both are mutated; an edit of util runs calc's tests again.
 	all := func(c *Config) { c.Patterns = []string{"./..."} }
@@ -1284,5 +1345,95 @@ func TestSerialOnRuns(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.most["calc"] != 1 || f.most["other"] < 2 {
 		t.Errorf("runs at once: calc %d (calls util), other %d", f.most["calc"], f.most["other"])
+	}
+}
+
+// TestEngineDefaults: the workers default to GOMAXPROCS; the runtime's
+// variables a test under gomutator inherited are not passed on.
+func TestEngineDefaults(t *testing.T) {
+	if e := newEngine(Config{}); e.cfg.Jobs != runtime.GOMAXPROCS(0) || fmt.Sprint(e.cfg.Patterns) != "[./...]" {
+		t.Errorf("jobs %d, patterns %v", e.cfg.Jobs, e.cfg.Patterns)
+	}
+	if e := newEngine(Config{Jobs: 1}); e.cfg.Jobs != 1 {
+		t.Errorf("jobs %d", e.cfg.Jobs)
+	}
+	t.Setenv("GOMUTATOR_ACTIVE", "p/p.go#1")
+	t.Setenv("KEPT", "1")
+	e := newEngine(Config{})
+	if !slices.Contains(e.env, "KEPT=1") || slices.ContainsFunc(e.env, func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") }) {
+		t.Errorf("env %v", e.env)
+	}
+}
+
+// TestWarmRunShortcut: with nothing changed, the verdicts come from the
+// snapshot without instrumenting or a dry run; a file touched but the same
+// is not hashed again, and its new time is kept; a file changed with its
+// time put back is seen by its size.
+func TestWarmRunShortcut(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	cold := f.mustRun(nil)
+	if cold.Only || cold.Shard != "" {
+		t.Errorf("only %v, shard %q", cold.Only, cold.Shard)
+	}
+	src := filepath.Join(f.root, "calc", "calc.go")
+	later := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(src, later, later); err != nil {
+		t.Fatal(err)
+	}
+	warm := f.mustRun(nil)
+	if warm.Ran != 0 || warm.Timing.Instrument != 0 || warm.Timing.DryRun != 0 {
+		t.Errorf("nothing changed: ran %d, timing %+v", warm.Ran, warm.Timing)
+	}
+	snap := loadSnapshot(filepath.Join(f.root, ".gomutator", "snapshot.json"))
+	if fh := snap.Hashes["calc/calc.go"]; fh.ModTime != later.UnixNano() {
+		t.Errorf("the touched file's time: %d, want %d", fh.ModTime, later.UnixNano())
+	}
+	// The same time, another size: changed.
+	f.write("calc/calc.go", strings.Replace(calc().src["calc.go"], "a > 0", "a > 10", 1))
+	if err := os.Chtimes(src, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if edited := f.mustRun(nil); edited.Ran == 0 {
+		t.Error("an edit with the time put back was not seen")
+	}
+}
+
+// TestEnvironmentInTheKey: GOFLAGS and a go.work change what the tests
+// build: nothing is reused after either changes.
+func TestEnvironmentInTheKey(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	cold := f.mustRun(nil)
+	t.Setenv("GOFLAGS", "-mod=mod")
+	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
+		t.Errorf("GOFLAGS changed: reused %d, ran %d", res.Reused, res.Ran)
+	}
+	f.write("go.work", "go 1.27\n\nuse .\n")
+	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
+		t.Errorf("a go.work: reused %d, ran %d", res.Reused, res.Ran)
+	}
+}
+
+// TestPatternsKeepTheRest: a run of some packages keeps the others'
+// verdicts in the cache for a later run of all; an edit of what only the
+// initialization runs collects the coverage of all the binary's tests again.
+func TestPatternsKeepTheRest(t *testing.T) {
+	other := &fakePkg{
+		src:   map[string]string{"other.go": "package other\n\nfunc Neg(x int) int { return -x }\n\nfunc Setup() int { return 1 }\n", "other_test.go": "package other\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+		init:  []string{"Setup"},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	cold := f.mustRun(nil)
+	f.mustRun(func(c *Config) { c.Patterns = []string{"./calc"} })
+	if res := f.mustRun(nil); res.Ran != 0 || res.Reused != cold.Ran {
+		t.Errorf("after a run of calc only: ran %d, reused %d of %d", res.Ran, res.Reused, cold.Ran)
+	}
+	// What only the package initialization runs: the binary changed, all
+	// its tests run again.
+	f.write("other/other.go", strings.Replace(other.src["other.go"], "return 1", "return 2", 1))
+	f.mustRun(nil)
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry other]" {
+		t.Errorf("dry runs after an edit of the initialization: %s", got)
 	}
 }

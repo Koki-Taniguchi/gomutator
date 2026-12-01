@@ -257,11 +257,7 @@ func (e *engine) logf(format string, args ...any) {
 
 func (e *engine) run(ctx context.Context) (*Result, error) {
 	t := time.Now()
-	defer func() {
-		if e.cacheLock != nil {
-			_ = e.cacheLock.Close() // lets go of the lock
-		}
-	}()
+	defer func() { _ = e.cacheLock.Close() }() // lets go of the lock (nil: none taken)
 	if err := e.discover(ctx); err != nil {
 		return nil, err
 	}
@@ -351,27 +347,20 @@ func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool)
 	changed := map[string]bool{}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
-		if !d.target || d.probeOnly {
-			continue
-		}
-		for _, n := range d.list.GoFiles {
-			if rel := e.rel(filepath.Join(d.list.Dir, n)); changes.Whole[rel] || len(changes.Ranges[rel]) > 0 {
-				changed[ip] = true
-				break
-			}
+		if d.target && !d.probeOnly && slices.ContainsFunc(d.list.GoFiles, func(n string) bool {
+			rel := e.rel(filepath.Join(d.list.Dir, n))
+			return changes.Whole[rel] || len(changes.Ranges[rel]) > 0
+		}) {
+			changed[ip] = true
 		}
 	}
 	bins := map[string]bool{}
 	for _, ip := range e.order {
-		if e.pkgs[ip].commands {
+		if e.pkgs[ip].commands || slices.ContainsFunc(append([]string{ip}, e.testDeps[ip]...), func(dep string) bool {
+			dep, _, _ = strings.Cut(dep, " ")
+			return changed[dep]
+		}) {
 			bins[ip] = true
-			continue
-		}
-		for _, dep := range append([]string{ip}, e.testDeps[ip]...) {
-			if dep, _, _ = strings.Cut(dep, " "); changed[dep] {
-				bins[ip] = true
-				break
-			}
 		}
 	}
 	return bins, len(changed) > 0
@@ -395,11 +384,7 @@ func (e *engine) saveSnapshot() {
 
 // discover finds the module and the packages to mutate and test.
 func (e *engine) discover(ctx context.Context) error {
-	dir := e.cfg.Dir
-	if dir == "" {
-		dir = "."
-	}
-	abs, err := filepath.Abs(dir)
+	abs, err := filepath.Abs(e.cfg.Dir) // "": the working directory
 	if err != nil {
 		return err
 	}
