@@ -94,6 +94,35 @@ func TestReadPackages(t *testing.T) {
 	}
 }
 
+// TestCommandsThroughDependencies: a test binary can start a command built
+// with the mutants when code in it outside the standard library imports
+// os/exec: the module's, or a dependency's (a test helper that runs go run).
+func TestCommandsThroughDependencies(t *testing.T) {
+	main := &listModule{Path: "m", Main: true}
+	dep := &listModule{Path: "x.org/runner", Version: "v1.0.0"}
+	list := []*listPkg{
+		{ImportPath: "m/a", Dir: "/m/a", GoFiles: []string{"a.go"}, TestGoFiles: []string{"a_test.go"}, Module: main},
+		{ImportPath: "m/a.test", Deps: []string{"m/a", "x.org/runner"}, Module: main},
+		{ImportPath: "m/b", Dir: "/m/b", GoFiles: []string{"b.go"}, TestGoFiles: []string{"b_test.go"}, Module: main},
+		{ImportPath: "m/b.test", Deps: []string{"m/b", "net/http/cgi", "os/exec"}, Module: main},
+		{ImportPath: "m/c", Dir: "/m/c", GoFiles: []string{"c.go"}, TestGoFiles: []string{"c_test.go"}, Module: main},
+		{ImportPath: "m/c.test", Deps: []string{"m/c", "m/cli"}, Module: main},
+		{ImportPath: "m/cli", Dir: "/m/cli", GoFiles: []string{"cli.go"}, Imports: []string{"os/exec"}, DepOnly: true, Module: main},
+		{ImportPath: "x.org/runner", Dir: "/mod/runner", GoFiles: []string{"r.go"}, Imports: []string{"os/exec"}, Module: dep},
+		{ImportPath: "net/http/cgi", Imports: []string{"os/exec"}, Standard: true},
+		{ImportPath: "os/exec", Standard: true},
+	}
+	e := &engine{modPath: "m"}
+	if err := e.readPackages(list); err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]bool{"m/a": true, "m/b": false, "m/c": true} {
+		if got := e.pkgs[ip].commands; got != want {
+			t.Errorf("%s: commands %v, want %v", ip, got, want)
+		}
+	}
+}
+
 // TestReadPackagesError: a package given that go list could not load fails
 // the run, as go test fails.
 func TestReadPackagesError(t *testing.T) {

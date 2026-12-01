@@ -150,7 +150,7 @@ type pkgData struct {
 	probeOnly  bool // instrumented with entry probes only, not mutated
 	shared     bool // a --serial-on package
 	mutantless bool // its test binary links no package with mutants
-	commands   bool // the module's code its test binary links imports os/exec
+	commands   bool // code its test binary links (but the standard library's) imports os/exec
 	files      []*FileState
 	testFiles  []*instrument.TestFileResult
 	tests      []*TestState
@@ -566,11 +566,13 @@ func (e *engine) readPackages(list []*listPkg) error {
 	sort.Strings(e.order)
 	// A test binary that links no package with mutants cannot detect one,
 	// and is not run (the tests of gomutator's own runtime would see the
-	// variables meant for the copy in the overlay), unless the module's code
-	// in it imports os/exec: its tests can run a command built with them.
+	// variables meant for the copy in the overlay), unless code in it
+	// outside the standard library imports os/exec, the module's or a
+	// dependency's (a test helper that runs go run): its tests can run a
+	// command built with them.
 	execs := map[string]bool{}
 	for _, p := range list {
-		if p.Module != nil && p.Module.Main && slices.Contains(p.Imports, "os/exec") {
+		if !p.Standard && slices.Contains(p.Imports, "os/exec") {
 			execs[p.ImportPath] = true
 		}
 	}
