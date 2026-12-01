@@ -25,7 +25,12 @@ func TestGolden(t *testing.T) {
 	}
 	res := instrumentSrc(t, string(src), nil)
 	var ms strings.Builder
+	keys := map[string]bool{} // one each: a node has one site, and its own path
 	for _, m := range res.Mutants {
+		if keys[m.Key] {
+			t.Errorf("key %s twice (%s %q)", m.Key, m.Mutator, m.Replacement)
+		}
+		keys[m.Key] = true
 		weak := ""
 		if m.Weak {
 			weak = " weak"

@@ -116,7 +116,6 @@ type collector struct {
 	conds     map[ast.Expr]int
 	parents   []ast.Node
 	names     map[string]int
-	keys      map[string]bool // the mutants' keys so far
 
 	feedsLog map[ast.Stmt]bool   // statements of the current function that only feed logging
 	skip     map[ast.Node]bool   // expressions not to mutate
@@ -138,7 +137,6 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		noSite:  map[ast.Node]bool{},
 		skip:    map[ast.Node]bool{},
 		names:   map[string]int{},
-		keys:    map[string]bool{},
 	}
 	for _, spec := range f.AST.Imports {
 		pn := c.info.PkgNameOf(spec)
@@ -590,7 +588,8 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	// What is shown collapses white space, in literals too: the left and the
 	// right operand alone of (s == "a  b") && (s == "a b") show alike. Each
 	// of those gets a number in its key, the first too: the key they would
-	// share names none of them (an accepted one is told gone).
+	// share names none of them (an accepted one is told gone). Keys are then
+	// unique: a node has one site, and its path is its own.
 	alike := map[string]int{}
 	for _, v := range kept {
 		alike[v.mutator+"\x00"+v.display]++
@@ -602,10 +601,6 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 			nth[k]++
 			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, strconv.Itoa(nth[k]))
 		}
-		for i := 1; c.keys[key]; i++ {
-			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, "+"+strconv.Itoa(i))
-		}
-		c.keys[key] = true
 		m := &Mutant{
 			Key:  key,
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,

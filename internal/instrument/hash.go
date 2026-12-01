@@ -76,7 +76,7 @@ func code(src []byte) string {
 		case lit == "":
 			lit = tok.String()
 		case tok == token.STRING && strings.Contains(lit, "\n"): // only a raw string has one
-			v, _ := strconv.Unquote(lit) // a token of Go source; a raw string has no CR
+			v, _ := strconv.Unquote(lit) // a token of Go source; Unquote drops a raw string's CRs, as Go does
 			lit = strconv.Quote(v)
 		}
 		b.WriteString(lit)

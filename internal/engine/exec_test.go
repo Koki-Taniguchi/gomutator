@@ -482,7 +482,7 @@ func TestRemoveStale(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ran 0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !removeStale(path) || !removeStale(path) {
+	if removed := removeStale(path); !removed || !removeStale(path) { // and then none
 		t.Error("a file removed, or none, is not gone")
 	}
 	if err := os.WriteFile(path, []byte("ran 0\n"), 0o644); err != nil {
