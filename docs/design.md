@@ -220,7 +220,10 @@ A run whose inputs (every source, test, embedded and testdata file, what the
 tests read, the linked modules, the Go version and the options) hash the
 same as the last run, and
 whose in-scope verdicts all hold, reports from the snapshot without building
-anything.
+anything. A file's content hash is kept with its size, modification time and
+change time, and taken again when one of them differs: setting the
+modification time back after an edit changes the change time (not on
+Windows, where `syscall` gives none).
 
 Instrumentation is cached per package, keyed by its files, the API (the
 declarations without function bodies) of the module packages it depends on,

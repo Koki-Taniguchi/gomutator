@@ -27,10 +27,12 @@ type Snapshot struct {
 	Mutants  map[string]*MutantState `json:"mutants"`
 }
 
-// FileHash caches a file's content hash by size and modification time.
+// FileHash caches a file's content hash by size, modification time and
+// change time (changeTime).
 type FileHash struct {
 	Size    int64  `json:"size"`
 	ModTime int64  `json:"mtime"`
+	CTime   int64  `json:"ctime,omitempty"`
 	Hash    string `json:"hash"`
 }
 

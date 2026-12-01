@@ -62,7 +62,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   against a mutant depends only on the mutant's function and on what the
   test's fingerprint hashes: the test (an example with the comment it ends
   with, its expected output), its support code and testdata, the
-  functions it ran, and the declarations of its binary's packages. A mutant
+  functions it ran, and the declarations of its binary's packages. A file's
+  hash is its content's, taken again when its size, modification time or
+  change time differ (an edit whose modification time is set back changes
+  the change time; Windows has none). A mutant
   can take a test into functions the original never runs; the hashes of those
   its runs entered are kept with the verdict (`MutantState.Entered`) and
   checked with the fingerprints, which `Cache` folds into `fp` and `Entered`

@@ -731,27 +731,36 @@ func (e *engine) hashInputs() (string, error) {
 	return hashStrings(append([]string{e.envHash}, lines...)...), nil
 }
 
+// fileHash hashes the file's content, or takes the hash of this run or the
+// last one while its size, modification time and change time are the same.
 func (e *engine) fileHash(path string) (string, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
 	rel := e.rel(path)
-	// The workers hash what their mutant runs read at once (runJob).
+	fh := FileHash{Size: st.Size(), ModTime: st.ModTime().UnixNano(), CTime: changeTime(st)}
+	// The workers hash what their mutant runs read at once (runJob): they
+	// share the table, not the reading.
 	e.hashMu.Lock()
-	defer e.hashMu.Unlock()
-	if old, ok := e.snap.Hashes[rel]; ok && old.Size == st.Size() && old.ModTime == st.ModTime().UnixNano() {
-		e.next.Hashes[rel] = old
-		return old.Hash, nil
+	for _, hashes := range []map[string]FileHash{e.next.Hashes, e.snap.Hashes} {
+		if old, ok := hashes[rel]; ok && old.Size == fh.Size && old.ModTime == fh.ModTime && old.CTime == fh.CTime {
+			e.next.Hashes[rel] = old
+			e.hashMu.Unlock()
+			return old.Hash, nil
+		}
 	}
+	e.hashMu.Unlock()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	e.hashesChanged = true
 	sum := sha256.Sum256(b)
-	fh := FileHash{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Hash: hex.EncodeToString(sum[:8])}
+	fh.Hash = hex.EncodeToString(sum[:8])
+	e.hashMu.Lock()
+	e.hashesChanged = true
 	e.next.Hashes[rel] = fh
+	e.hashMu.Unlock()
 	return fh.Hash, nil
 }
 

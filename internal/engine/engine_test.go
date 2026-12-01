@@ -629,6 +629,80 @@ func TestExampleOutputRunsAgain(t *testing.T) {
 	}
 }
 
+// TestFileHash: a file's hash of this run or the last is taken while its
+// size, modification time and change time are the same; past an edit with
+// the modification time set back, the file is hashed again.
+func TestFileHash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(path, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{root: dir, snap: newSnapshot(), next: newSnapshot()}
+	h, err := e.fileHash(path)
+	if err != nil || !e.hashesChanged {
+		t.Fatalf("hash %q, %v; changed %v", h, err, e.hashesChanged)
+	}
+	fh := e.next.Hashes["a.txt"]
+	fh.Hash = "this run"
+	e.next.Hashes["a.txt"] = fh
+	if got, _ := e.fileHash(path); got != "this run" {
+		t.Errorf("hashed again in the same run: %q", got)
+	}
+	fh.Hash = "last run"
+	e.snap, e.next = newSnapshot(), newSnapshot()
+	e.snap.Hashes["a.txt"] = fh
+	if got, _ := e.fileHash(path); got != "last run" || e.next.Hashes["a.txt"] != fh {
+		t.Errorf("hashed again after the last run: %q", got)
+	}
+	if !hasChangeTime {
+		return
+	}
+	if err := os.WriteFile(path, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	e.next = newSnapshot()
+	if got, _ := e.fileHash(path); got == "last run" || got == h {
+		t.Errorf("an edit with the modification time set back: hash %q", got)
+	}
+}
+
+// TestRestoredModTime: a file edited to the same size, its modification time
+// set back, is hashed again (its change time cannot be set back).
+func TestRestoredModTime(t *testing.T) {
+	endToEnd(t)
+	if !hasChangeTime {
+		t.Skip("no change time here")
+	}
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc F(x int) int {\n\tif x == 0 {\n\t\treturn hidden()\n\t}\n\treturn 1\n}\n",
+		"calc/hidden.go":    "package calc\n\nfunc hidden() int { return 2 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	path := filepath.Join(dir, "calc", "hidden.go")
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Fatalf("x != 0: %s, want Killed", m.Status)
+	}
+	edit(t, path, "return 2", "return 1")
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 once hidden returns 1: %s, want Survived", m.Status)
+	}
+}
+
 // TestChildProcessCoverage: a command the tests run with go run contains the
 // mutants, and what it reaches counts for the test that started it.
 func TestChildProcessCoverage(t *testing.T) {
