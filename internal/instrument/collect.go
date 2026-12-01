@@ -60,6 +60,10 @@ type site struct {
 	// mayPanic: the original can panic where a weak variant does not (an
 	// integer division, or an operand a variant skips); see panicGuard.
 	mayPanic bool
+	// lines: what the site's operation does, the original's and the
+	// variants', shows no line (no panic, no call into another package), so
+	// that its operands are written on their own lines (setup).
+	lines bool
 }
 
 type operand struct {
@@ -534,6 +538,12 @@ func (c *collector) stmt(s ast.Stmt) {
 		st := c.newSite(skAssignOp, s) // registered with a variant at least (addVariants)
 		st.orig = s.Tok
 		st.ops = []*operand{c.operand(s.Lhs[0]), c.operand(s.Rhs[0])}
+		// The left side is written after the right one.
+		rhs := c.info.TypeOf(s.Rhs[0])
+		st.lines = c.panicFree(s.Lhs[0]) && c.opPanicFree(s.Tok-token.ADD_ASSIGN+token.ADD, lt, lt, rhs)
+		for _, v := range vs {
+			st.lines = st.lines && (v.op == token.ASSIGN || c.opPanicFree(v.op-token.ADD_ASSIGN+token.ADD, lt, lt, rhs))
+		}
 		c.addVariants(st, s, nil, vs...)
 	case *ast.IncDecStmt:
 		if !c.inList() || c.multiline(s.X) {
@@ -926,7 +936,8 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 				to = token.LAND
 			}
 			// The same tokens, and no call: two calls written alike are
-			// apart, which a callee can see (runtime.Caller).
+			// apart, which a callee can see (runtime.Caller). Nor is a
+			// panic on another line the same (a recover can read where).
 			same := tokenHash(c.src(x.Y)) == tokenHash(c.src(x.X)) && c.sideEffectFree(x.X)
 			// What may panic includes every call and receive: what has side
 			// effects.
@@ -936,7 +947,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 				break
 			}
 			s = c.newSite(skLogical, x)
-			s.op = x.Op
+			s.op, s.lines = x.Op, true
 			s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
 			// Swapping the operator, or leaving an operand out, changes whether
 			// the right operand is evaluated: equal values decide nothing if it
@@ -949,7 +960,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			vs = append(vs,
 				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: weak},
 				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
-			if !same { // a && a: the same program
+			if !same || !c.panicFree(x.X) && c.multiline(x) { // a && a: the same program
 				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak && c.sideEffectFree(x.X)})
 			}
 			break
@@ -972,6 +983,11 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		s = c.newSite(skBinary, x)
 		s.op = x.Op
 		s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
+		t, tx, ty := c.info.TypeOf(x), c.info.TypeOf(x.X), c.info.TypeOf(x.Y)
+		s.lines = c.opPanicFree(x.Op, t, tx, ty)
+		for _, to := range tos {
+			s.lines = s.lines && c.opPanicFree(to, t, tx, ty)
+		}
 		// An integer division by zero panics. A float one does not, but
 		// only weak variants, of integers here, get the panic guard and the
 		// guard of the probe.
@@ -988,7 +1004,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			return
 		}
 		s = c.newSite(skUnary, x)
-		s.op = x.Op
+		s.op, s.lines = x.Op, true
 		s.ops = []*operand{c.operand(x.X)}
 		mut := "UnaryOperator"
 		if x.Op == token.NOT {
@@ -1005,6 +1021,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		if s == nil {
 			s = c.newSite(skCond, e)
 			s.ops = []*operand{c.operand(e)}
+			s.lines = true
 		}
 		s.mayPanic = !c.panicFree(e) // so does the site's own, if any
 		// A constant condition skips evaluating the expression: equal values
@@ -1154,21 +1171,7 @@ func (c *collector) panicFree(e ast.Expr) bool {
 	case *ast.UnaryExpr:
 		return e.Op != token.ARROW && c.panicFree(e.X)
 	case *ast.BinaryExpr:
-		switch e.Op {
-		case token.QUO, token.REM:
-			// An integer division by zero panics, of a type parameter's
-			// type set too.
-			if !allBasic(c.info.TypeOf(e), types.IsFloat|types.IsComplex) {
-				return false
-			}
-		case token.SHL, token.SHR:
-			return false
-		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-			if underBasic(c.info.TypeOf(e.X)) == nil || underBasic(c.info.TypeOf(e.Y)) == nil {
-				return false
-			}
-		}
-		return c.panicFree(e.X) && c.panicFree(e.Y)
+		return c.opPanicFree(e.Op, c.info.TypeOf(e), c.info.TypeOf(e.X), c.info.TypeOf(e.Y)) && c.panicFree(e.X) && c.panicFree(e.Y)
 	case *ast.SelectorExpr:
 		if sel := c.info.Selections[e]; sel != nil {
 			return sel.Kind() == types.FieldVal && !sel.Indirect() && c.panicFree(e.X)
@@ -1177,6 +1180,22 @@ func (c *collector) panicFree(e ast.Expr) bool {
 		return ok
 	}
 	return false
+}
+
+// opPanicFree reports whether the binary operator op cannot panic on
+// operands of types x and y, with a result of type t: an integer division
+// can, of a type parameter's type set too, a shift can (a negative count),
+// a comparison of values that are not basic can (an interface's).
+func (c *collector) opPanicFree(op token.Token, t, x, y types.Type) bool {
+	switch op {
+	case token.QUO, token.REM:
+		return allBasic(t, types.IsFloat|types.IsComplex)
+	case token.SHL, token.SHR:
+		return false
+	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		return underBasic(x) != nil && underBasic(y) != nil
+	}
+	return true
 }
 
 // multiline reports whether n spans more than one line.
@@ -1228,7 +1247,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		}
 	}
 	var vs []variant
-	mayPanic := false
+	mayPanic, lines := false, false
 	// None of the functions here is variadic (nor are min and max for a
 	// call with ...): their calls have no ... to keep.
 	args := func() string {
@@ -1270,6 +1289,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			return nil, nil
 		}
 		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", fun: to, weak: true})
+		lines = true // a builtin, no frame
 	case *ast.SelectorExpr:
 		// A function of another package (pkg.Fn); a method has no package
 		// name before it.
@@ -1304,7 +1324,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		return nil, nil
 	}
 	s := c.newSite(skCall, x)
-	s.mayPanic = mayPanic
+	s.mayPanic, s.lines = mayPanic, lines
 	s.fun = code(c.src(x.Fun))
 	for _, a := range x.Args {
 		s.ops = append(s.ops, c.operand(a))
@@ -1645,10 +1665,14 @@ func (c *collector) operands(s *site, byStart []*site) bool {
 		// sides of assignments, which are no constants).
 		return true
 	}
+	multiline := bytes.ContainsRune(c.file.Src[s.start:s.end], '\n')
 	for _, op := range s.ops {
 		// An inlined operand is written several times: it must have no
-		// sites and no line breaks (lines are kept).
-		if op.pure && !hasSites(byStart, op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
+		// sites and no line breaks (lines are kept). Where the operands
+		// are on lines of their own (s.lines), it is written on the line
+		// of the operand after it: it must not panic there.
+		if op.pure && !hasSites(byStart, op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') &&
+			(!s.lines || !multiline || c.panicFree(op.expr)) {
 			op.inline = true
 			continue
 		}

@@ -164,8 +164,8 @@ func Flag(ok bool) int {_gmF_c012fed3.S(17); if _gmF_c012fed3.Off(222, 231) { re
 func Concat(t string, xs []int) string {_gmF_c012fed3.S(18); if _gmF_c012fed3.Off(231, 237) { return _gmTc012fed3_18(t, xs) }; switch _gmF_c012fed3.V(231, 2) { case 1: return ""; case 2: return "xyzzy"; }; 
 	s := func() string { switch _gmF_c012fed3.V(233, 1) { case 1: return "gomutator"; }; return "" }()
 	s += t
-	xs[func() int { _gmk := _gmF_c012fed3.V(234, 1); _gm0 := len(xs); var _gm1 int = func() int { switch _gmF_c012fed3.V(235, 2) { case 1: return 2; case 2: return 0; }; return 1 }(); if _gmrt.Dry { var _gmo int = _gm0 - _gm1; if (_gm0 + _gm1) != _gmo { _gmF_c012fed3.I(234) }; return _gmo }; switch _gmk { case 1: return _gm0 + _gm1; }; return _gm0 - _gm1
- }()]++
+	xs[func() int { _gmk := _gmF_c012fed3.V(234, 1); _gm0 := len(xs); 
+var _gm1 int = func() int { switch _gmF_c012fed3.V(235, 2) { case 1: return 2; case 2: return 0; }; return 1 }(); if _gmrt.Dry { var _gmo int = _gm0 - _gm1; if (_gm0 + _gm1) != _gmo { _gmF_c012fed3.I(234) }; return _gmo }; switch _gmk { case 1: return _gm0 + _gm1; }; return _gm0 - _gm1 }()]++
 	return s
 }
 var _gmF_c012fed3 = _gmrt.Register("p/p.go", 237, 19)

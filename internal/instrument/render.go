@@ -59,9 +59,15 @@ func (r *renderer) emit(a, b, after int) {
 }
 
 // setup writes the declarations of operands from..to-1 of s into refs.
-func (r *renderer) setup(s *site, i int, refs []string, from, to int) {
+// Where the site's operation shows no line (s.lines), each one starts on its
+// operand's line, as the site's text written from begin counts them: what an
+// operand calls, and where it panics, are on the lines of the source.
+func (r *renderer) setup(s *site, i int, refs []string, from, to, begin int) {
 	for k := from; k < to; k++ {
 		op := s.ops[k]
+		if s.lines && !op.inline {
+			r.padTo(s.start, op.a, begin)
+		}
 		switch {
 		case op.inline:
 			refs[k] = "(" + string(r.src[op.a:op.b]) + ")"
@@ -89,7 +95,13 @@ func (r *renderer) setup(s *site, i int, refs []string, from, to int) {
 // (written from begin) lost, so that the lines after it keep their numbers.
 // It is called inside a block, where blank lines are harmless.
 func (r *renderer) pad(s *site, begin int) {
-	want := bytes.Count(r.src[s.start:s.end], []byte{'\n'})
+	r.padTo(s.start, s.end, begin)
+}
+
+// padTo writes line breaks until the text written from begin has as many as
+// the source from start to end.
+func (r *renderer) padTo(start, end, begin int) {
+	want := bytes.Count(r.src[start:end], []byte{'\n'})
 	have := bytes.Count(r.buf.Bytes()[begin:], []byte{'\n'})
 	for ; have < want; have++ {
 		r.buf.WriteByte('\n')
@@ -150,15 +162,15 @@ func (r *renderer) render(s *site, i int) {
 		if s.kind == skCall { // with one argument at least (callSite)
 			// A dropped call returns its first argument before the others
 			// are evaluated.
-			r.setup(s, i, refs, 0, 1)
+			r.setup(s, i, refs, 0, 1, begin)
 			for j, v := range s.vars {
 				if v.drop {
 					r.w("if "+r.p+"k == %d { return %s }; ", j+1, refs[0])
 				}
 			}
-			r.setup(s, i, refs, 1, len(s.ops))
+			r.setup(s, i, refs, 1, len(s.ops), begin)
 		} else {
-			r.setup(s, i, refs, 0, len(s.ops))
+			r.setup(s, i, refs, 0, len(s.ops), begin)
 		}
 		orig := r.origExpr(s, refs)
 		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, orig)
@@ -186,7 +198,7 @@ func (r *renderer) render(s *site, i int) {
 			}
 		}
 		refs := make([]string, len(s.ops))
-		r.setup(s, i, refs, 0, len(s.ops))
+		r.setup(s, i, refs, 0, len(s.ops), begin)
 		// A variant is infected where the right operand, evaluated, decides
 		// the result (inner: the swap, the left operand alone), or where it
 		// is not evaluated (outer: the swap, the right operand alone, whose
@@ -245,7 +257,7 @@ func (r *renderer) render(s *site, i int) {
 	case skAssignOp:
 		refs := make([]string, len(s.ops))
 		r.w("{ ")
-		r.setup(s, i, refs, 1, 2)
+		r.setup(s, i, refs, 1, 2, begin)
 		r.w("switch %s.V(%d, %d) { ", r.file, s.first, n)
 		for j, v := range s.vars {
 			r.w("case %d: ", j+1)

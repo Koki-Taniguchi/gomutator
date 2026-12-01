@@ -17,8 +17,9 @@ namespace GomutatorSpec
 nothing: the same value, as two calls alike need not be, a callee seeing
 where it is): the operator swapped and either operand alone are all `a`
 (`collect.go`, the `same` operands of a logical site: with no panic, the
-whole site goes; else only the right operand alone, the left one's
-copy). -/
+whole site goes; else, on one line, only the right operand alone, the left
+one's copy: over two lines its panic is on another line, which a recover
+reads, so it stays). -/
 theorem logical_same (a : Bool) : (a && a) = (a || a) ∧ (a || a) = a ∧ (a && a) = a := by
   cases a <;> decide
 

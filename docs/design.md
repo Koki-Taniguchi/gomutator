@@ -42,6 +42,14 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   arguments).
 - Nothing added contains a newline, and line breaks a site's text loses are
   written back inside the function literal, so every line keeps its number.
+  Where what the site's operation does shows no line (`&&`, `||`, `+`, `-`,
+  a comparison of basic values, `min`, `+=`, ...: not an integer division,
+  a shift, a comparison of values that are not basic, a call into another
+  package), an operand is declared on its own line: what it calls and where
+  it panics are where they are in the source (`runtime.Caller`, the frames
+  of a recovered panic), with a mutant active and without. An operand
+  written inline there cannot panic. `v[0] &&` over `v[0]` on the next line
+  gets the right operand alone, whose panic is on the second line.
 - Every function with mutants also gets an uninstrumented copy after the
   file's last line, its body under a `/*line*/` directive so that it keeps its
   positions. The function's entry calls the copy unless the active mutant is
@@ -429,4 +437,8 @@ lock while other mutants could run.
 - Where code is, which a program can see (`runtime.Caller`, a panic's
   stack), is in no hash: the hashes take tokens, so a verdict that depends
   on a line number holds across a change of layout, but in a file with a
-  directive, whose bytes are hashed.
+  directive, whose bytes are hashed. Nor is it kept everywhere: in a site
+  whose operation shows its line (an integer division panics on the line
+  of its operator, a call into another package is a frame), an operand on a
+  later line is evaluated on an earlier one, as is the operation after an
+  operand with a line break in it.
