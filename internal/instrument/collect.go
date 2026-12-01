@@ -850,7 +850,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			// What may panic includes every call and receive: what has side
 			// effects.
 			if same && c.panicFree(x.X) {
-				return // a && a: a || a and a are the same program
+				// a && a: a || a and a are the same program; a condition
+				// set to true or false is not.
+				break
 			}
 			s = c.newSite(skLogical, x)
 			s.op = x.Op

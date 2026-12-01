@@ -117,6 +117,30 @@ func Pure(y int) int {
 	}
 }
 
+// TestSameOperandsCondition: a && a has no logical variants (the same
+// program), but as a condition it is still set to true and to false.
+func TestSameOperandsCondition(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func G(a bool) int {
+	if a && a {
+		return 1
+	}
+	return 2
+}
+`, nil))
+	var ms []string
+	for k := range got {
+		if !strings.Contains(k, "|FnValue|") && !strings.Contains(k, "|NumberLiteral|") {
+			ms = append(ms, k)
+		}
+	}
+	slices.Sort(ms)
+	if fmt.Sprint(ms) != "[G|ConditionalExpression|a && a|false G|ConditionalExpression|a && a|true]" {
+		t.Errorf("mutants %v", ms)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.
