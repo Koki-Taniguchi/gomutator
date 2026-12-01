@@ -22,6 +22,19 @@ fixture module): each reached almost every line of the engine, so every
 mutant there ran all 54 of them, 57 CPU seconds, and a survivor paid all of
 it. Survivors took 65 % of the time, with 14 s for the median one.
 
+The runs on itself since (6,600 to 6,900 mutants, 10 workers):
+
+| run | time | worker time | survivors (time) |
+|---|---|---|---|
+| all tests | 4 h 20 min | | 2,910 |
+| `--short`, the slowest end-to-end tests skipped | 73 min | 728 min | 1,940 (477 min) |
+| decisions split out and unit-tested, cheap tests first | 39.5 min | 391 min | 1,171 (246 min) |
+| the outside replaceable, end-to-end tests out of mutation testing | 13.2 min | 131 min | 1,188 (55 min) |
+
+The last step left as many survivors and took a fifth of the time: a
+survivor no longer runs the end-to-end tests that could not kill it
+(pattern 6).
+
 ## Patterns
 
 ### 1. Decisions as functions of data, effects at the edges
@@ -135,29 +148,47 @@ lower them in the tests:
 - the test of a pipe held open by another process waited the 2-second
   `WaitDelay`: with `waitDelay` a variable, 0.13 s.
 
-### 6. Few end-to-end tests, skippable
+### 6. Mutation-test with the unit tests; end-to-end tests guard the contract
 
-An end-to-end test reaches everything, so it runs for every mutant, and a
-survivor runs all of them. Keep the ones that check the wiring, move what
-they check about decisions into unit tests (patterns 1 and 2), and skip the
-slow ones under `go test -short`. Mutation-test with `--short` routinely
-(it passes `-test.short`), without it now and then.
+Mutation testing asks whether the tests notice a small fault in the code;
+the tests are the detectors. An end-to-end test is a poor one:
 
-gomutator's own tests that run gomutator several times and compare the cache
-with a cold run skip under `-short`: 39.8 s for all tests became 12.7 s, and
-the run on itself 4 h 20 min became 73 min.
+- it is expensive where it costs most: it reaches nearly everything, so
+  every mutant runs it, and every survivor pays for it in full;
+- it is coarse: it checks the end result, and most faults in the decisions
+  on the way leave the end result of its scenario alone.
+
+gomutator's engine survivors were almost all reached by its end-to-end
+tests, and not killed by them.
+
+What an end-to-end test protects is the contract with what is outside the
+code: the output of the real `go` command, the compiler's errors, the
+runtime inside a real test binary. That is for `go test` and CI. Skip the
+end-to-end tests under `go test -short` and mutation-test with `--short`:
+the unit tests decide. What only an end-to-end test reaches, the thin layer
+that talks to the outside, shows as not reached, and stays thin.
+
+For the unit tests to reach the rest, make the outside replaceable. The
+engine takes the go command, the test binary runner, `git diff` and the
+importer of the type checker as functions (`goRun`, `runBin`, `diff`,
+`importer`); its unit tests pass a fake module (`fake_test.go`) that
+answers `go list`, writes empty binaries for `go test -c`, and in place of
+a test binary writes the dry run's records as the runtime would, or fails
+the tests a table says a mutant fails. A whole run, cold or cached, with an
+edit, `--only`, `--since`, a compile error, a timeout, an interruption, is
+a unit test of a few milliseconds. The runtime, which runs inside test
+binaries, is tested in the same process (`configure`, an `exit` variable).
+
+Unit-test coverage went from 75 % to 95.6 %; 22 end-to-end tests that
+checked decisions went, 13 that check the contract stay, skipped under
+`-short`. The engine's tests take 1 s under `-short` and 14 s in full
+(95 s before). The fake also found a bug: dry-run records with a negative
+index made the engine panic.
 
 A test skipped under `-short` leaves what only it checks unchecked in a
-`--short` run: its mutants survive there, and each survivor runs every test
-that reaches it. Give what a skipped test checks a fast counterpart: the
-cache tests skip, so the hashes they relied on got unit tests
-(`TestHashInputs`, `TestStaleTests`), and the differential test of the
-instrumentation got a golden file (pattern 4).
-
-An assertion added to an end-to-end test that already runs costs nothing:
-the test reached the code anyway. `TestShort` does a cold run; it now also
-checks that every phase reports its time, which no test looked at, and kills
-the mutants that drop a timing.
+`--short` run. Give it a fast counterpart: the differential test of the
+instrumentation builds programs and skips, so the instrumentation got a
+golden file (pattern 4).
 
 ### 7. Both sides of every boundary
 
@@ -253,8 +284,9 @@ code that only does I/O is a sign the decision is still inside it
 ## A workflow
 
 - In CI, `--since` the merge base: only the changed lines' mutants run.
-- Day to day, `--short` with the cache: the fast tests decide.
-- Now and then, a full run, and the accepted file reviewed.
+- Day to day, `--short` with the cache: the unit tests decide.
+- `go test` and CI run the end-to-end tests too; mutation testing does not.
+- Now and then, the accepted file reviewed.
 - Keep working while a long run goes on in a copy (`git worktree add`): the
   test binaries are built at the start, but they read `testdata` as it is
   when they run. A golden file rewritten mid-run fails a test without any
