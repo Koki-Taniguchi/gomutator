@@ -129,7 +129,8 @@ func batches(pkgs []string) [][]string {
 }
 
 // disableFailingSites maps compiler errors in instrumented files to sites,
-// disables them and instruments the packages again.
+// disables them and instruments the packages again, into the files the
+// overlay already names.
 func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	touched := map[string]*pkgData{}
 	found := false
@@ -140,24 +141,21 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 		}
 		d := e.pkgOfFile(at.rel)
 		if fs.result == nil {
-			// Instrumented in an earlier run: instrument again to map the error.
+			// Instrumented in an earlier run: instrument again to map the
+			// error (the package's files then have their results).
 			if err := e.instrumentPkgs(ctx, []*pkgData{d}); err != nil {
 				return err
 			}
 			e.indexScopes()
 			fs = e.fileByRel[at.rel]
-			if fs == nil || fs.result == nil {
-				continue
-			}
 		}
+		// The sites in the output are those not disabled.
 		keys := fs.result.SitesAt(at.line, at.col)
 		for _, k := range keys {
-			if !e.disabled[k] {
-				e.disabled[k] = true
-				found = true
-			}
+			e.disabled[k] = true
 		}
 		if len(keys) > 0 {
+			found = true
 			touched[d.list.ImportPath] = d
 		}
 	}
@@ -171,7 +169,7 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 		e.setPkgState(d)
 	}
 	e.indexScopes()
-	return e.writeOverlay()
+	return nil // the same files are replaced: the overlay stands
 }
 
 // allErrors returns the -gcflags that make the compiler report every error

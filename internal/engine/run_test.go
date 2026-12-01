@@ -273,6 +273,10 @@ func TestInterruptedRun(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error %v", err)
 	}
+	// The third run, and one the other worker had started; no more.
+	if n := len(f.ran("run ")); n > 4 {
+		t.Errorf("%d runs", n)
+	}
 	if res != nil {
 		pending := 0
 		for _, m := range res.Mutants {
@@ -535,6 +539,10 @@ func TestProgressLog(t *testing.T) {
 		}
 	}
 	last := fmt.Sprintf("gomutator: mutants %d/%d (killed %d, survived %d, timeout 0) ", res.Ran, res.Ran, killed, res.Ran-killed)
+	// Done in under 5 s: the last line only, and no run was narrowed.
+	if n := strings.Count(log, "gomutator: mutants "); n != 1 || strings.Contains(log, "narrowed") || len(res.Warnings) != 0 {
+		t.Errorf("%d progress lines, warnings %q:\n%s", n, res.Warnings, log)
+	}
 	for _, want := range []string{"gomutator: building 1 test binaries\n", "gomutator: dry run: 2 tests in 1 packages\n", last} {
 		if !strings.Contains(log, want) {
 			t.Errorf("no %q in the log:\n%s", want, log)
@@ -741,6 +749,12 @@ func TestFlakyAndBrokenRuns(t *testing.T) {
 	f.noStart = "Add ArithmeticOperator a - b"
 	if _, err := f.run(func(c *Config) { c.NoCache = true }); err == nil || !strings.Contains(err.Error(), "exec format error") {
 		t.Errorf("a binary that does not start: %v", err)
+	}
+	// Then at most what the other worker had started (one run, and its
+	// confirmation) follows.
+	runs := slices.DeleteFunc(slices.Clone(f.runs), func(r string) bool { return !strings.HasPrefix(r, "run ") })
+	if i := slices.Index(runs, "run calc Add ArithmeticOperator a - b ^(TestAdd)$"); i < 0 || len(runs)-i-1 > 2 {
+		t.Errorf("runs after the failure:\n%s", strings.Join(runs, "\n"))
 	}
 }
 
@@ -1153,6 +1167,19 @@ func TestOnlyBuildsWhatTheDryRunDidNot(t *testing.T) {
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
 		t.Errorf("the rejected site: %s", s)
 	}
+	f.buildFails = "# example.com/m/calc\nbroken\n"
+	if _, err := f.run(func(c *Config) { c.Only = []string{keys["Pos EqualityOperator a >= 0"]} }); err == nil || !strings.Contains(err.Error(), "cannot build test binaries") {
+		t.Errorf("a build that fails then: %v", err)
+	}
+	// What a mutant run entered goes to a directory of the cache.
+	f.buildFails = ""
+	if err := os.RemoveAll(filepath.Join(f.root, ".gomutator", "entered")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(".gomutator/entered", "in the way")
+	if _, err := f.run(func(c *Config) { c.Only = []string{keys["Pos EqualityOperator a >= 0"]} }); err == nil || !strings.Contains(err.Error(), "entered") {
+		t.Errorf("a file in the way of entered/: %v", err)
+	}
 }
 
 // TestBuildFails: a build that fails where no site is is an error, with
@@ -1165,6 +1192,11 @@ func TestBuildFails(t *testing.T) {
 	}
 	if n := len(f.ran("build")); n != 1 {
 		t.Errorf("built %d times", n)
+	}
+	// An error in an instrumented file, where no site is.
+	f.buildFails = "# example.com/m/calc\nROOT/.gomutator/overlay/calc/calc.go:1:1: expected package\n"
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "cannot build test binaries") || len(f.ran("build")) != 1 {
+		t.Errorf("no site at the error: %v, built %d times", err, len(f.ran("build")))
 	}
 	f.buildFails = ""
 	f.write(".gomutator/bin/tmp/0/calc.test/x", "")
@@ -1204,6 +1236,13 @@ func TestRebuildWhatFailed(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// A site of the second package: its package is instrumented again.
+	f = newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	f.compileError = "Neg UnaryOperator x"
+	res = f.mustRun(nil)
+	if s := status(res, "Neg", "UnaryOperator", "x"); s != CompileError+"/" || fmt.Sprint(f.ran("build")) != "[build example.com/m/calc example.com/m/other build example.com/m/other]" {
+		t.Errorf("the rejected site: %s, %v", s, f.ran("build"))
+	}
 }
 
 // TestAllErrorsUnlessGcflags: the build asks the compiler for every error
@@ -1224,5 +1263,26 @@ func TestAllErrorsUnlessGcflags(t *testing.T) {
 		if got := f.flagged("build "); len(got) != 1 || strings.Contains(got[0], "-gcflags=example.com/m/...=-e") != c.all {
 			t.Errorf("%s=%s: %v", c.name, c.value, got)
 		}
+	}
+}
+
+// TestSerialOnRuns: with --serial-on, the runs of tests that call into the
+// packages given do not overlap; those of tests that do not, do.
+func TestSerialOnRuns(t *testing.T) {
+	util := &fakePkg{
+		src:   map[string]string{"util.go": "package util\n\nfunc Twice(x int) int { return x * 2 }\n", "util_test.go": "package util\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestTwice": {"Twice"}},
+	}
+	p := calc()
+	p.links = []string{"util"}
+	p.calls["TestAdd"] = []string{"Add", "Twice"}
+	p.calls["TestPos"] = []string{"Pos", "Twice"}
+	f := newFake(t, map[string]*fakePkg{"calc": p, "other": calc(), "util": util})
+	f.runTime = 20 * time.Millisecond
+	f.mustRun(func(c *Config) { c.SerialOn, c.Jobs = []string{"./util"}, 4 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.most["calc"] != 1 || f.most["other"] < 2 {
+		t.Errorf("runs at once: calc %d (calls util), other %d", f.most["calc"], f.most["other"])
 	}
 }
