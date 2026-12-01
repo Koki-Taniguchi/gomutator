@@ -103,7 +103,7 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 }
 
 // TestDiff: the lines changed in the working tree against a ref, untracked
-// files whole, and the error of a ref git does not know. It runs git.
+// files whole, names with spaces and other than ASCII, and the error of a ref git does not know. It runs git.
 func TestDiff(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("needs git")
@@ -128,17 +128,22 @@ func TestDiff(t *testing.T) {
 	}
 	git("init", "-q")
 	write("p/a.go", "1\n2\n3\n4\n")
+	write("p/a b.go", "1\n")
+	write("p/日本.go", "1\n")
 	write(".gitignore", "ignored.go\n")
 	git("add", "-A")
 	git("commit", "-qm", "init")
 	write("p/a.go", "1\ntwo\n3\n4\nfive\n")
+	write("p/a b.go", "one\n")
+	write("p/日本.go", "one\n")
 	write("p/new.go", "x\n")
+	write("p/新 規.go", "x\n")
 	write("ignored.go", "x\n")
 	c, err := Diff(context.Background(), filepath.Join(dir, "p"), "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(c.Ranges) != "map[a.go:[[2 2] [5 5]]]" || fmt.Sprint(c.Whole) != "map[new.go:true]" {
+	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[new.go:true 新 規.go:true]" {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
 	}
 	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") {

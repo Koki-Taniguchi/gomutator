@@ -46,11 +46,12 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 		return nil, fmt.Errorf("git diff %s: %v\n%s", ref, err, stderr.String())
 	}
 	c := Parse(out)
-	cmd = exec.CommandContext(ctx, "git", "ls-files", "--others", "--exclude-standard")
+	// -z: the names as they are, not quoted.
+	cmd = exec.CommandContext(ctx, "git", "ls-files", "-z", "--others", "--exclude-standard")
 	cmd.Dir = dir
 	if out, err := cmd.Output(); err == nil {
-		for l := range strings.SplitSeq(string(out), "\n") {
-			if l = strings.TrimSpace(l); l != "" {
+		for l := range strings.SplitSeq(string(out), "\x00") {
+			if l != "" {
 				c.Whole[l] = true
 			}
 		}
@@ -68,7 +69,8 @@ func Parse(diff []byte) *Changes {
 		line := sc.Text()
 		switch {
 		case strings.HasPrefix(line, "+++ "):
-			file = strings.TrimPrefix(line, "+++ ")
+			// git ends a name with a space in it with a tab.
+			file = strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
 			if file == "/dev/null" {
 				file = ""
 			}
