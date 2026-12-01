@@ -789,6 +789,9 @@ func TestAcceptedMutants(t *testing.T) {
 	if got := find(t, only, "Pos", "EqualityOperator", "a <= 0"); got.Status != Survived {
 		t.Errorf("accepted mutant with --only: %s", got.Status)
 	}
+	if !only.Only || res.Only {
+		t.Errorf("result says --only %v, and %v without it", only.Only, res.Only)
+	}
 }
 
 // TestOutsideInputsRunAgain: a file outside testdata and an environment
@@ -1045,8 +1048,13 @@ func TestShort(t *testing.T) {
 		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip()\n\t}\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
 	})
-	if m := find(t, run(t, dir, nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+	res := run(t, dir, nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
 		t.Errorf("without --short: %s", m.Status)
+	}
+	// A cold run goes through every phase, and reports the time of each.
+	if tm := res.Timing; tm.List <= 0 || tm.Instrument <= 0 || tm.Build <= 0 || tm.DryRun <= 0 || tm.Mutants <= 0 || tm.Total < tm.List+tm.Instrument+tm.DryRun+tm.Mutants {
+		t.Errorf("timing %+v", tm)
 	}
 	if m := find(t, run(t, dir, func(c *Config) { c.Short = true }), "Add", "ArithmeticOperator", "a - b"); m.Status != NoCoverage {
 		t.Errorf("with --short: %s, want not reached (the test skips)", m.Status)
