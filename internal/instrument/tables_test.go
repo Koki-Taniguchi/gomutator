@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // mutantsOf returns "Func|Mutator|Original|Replacement" for every mutant.
@@ -1596,5 +1597,49 @@ func TestIOCount(t *testing.T) {
 	}
 	if !slices.Equal(got, names[:7]) {
 		t.Errorf("literals mutated beside the error in %v, want %v", got, names[:7])
+	}
+}
+
+// TestLongTexts: the report cuts a text over 120 bytes, at a character; the
+// keys and the code use it whole: operands that start alike are not the
+// same (a && a), each has its own mutant, and a long callee is written out.
+func TestLongTexts(t *testing.T) {
+	long := strings.Repeat("x", 120)
+	res := instrumentSrc(t, `package p
+
+import "slices"
+
+type T struct{ Aaaaaaaaaaaaaaaa, Bbbbbbbbbbbbbbbbbbbbb, Cccccccccccccccccccccc, Ddddddddddddddddddddd, Eeeeeeeeeeeeeeeeeeeeeeeeee int }
+
+func F(s string) bool {
+	return s == "`+long+`a" && s == "`+long+`b"
+}
+
+func G(s string) string { return "`+strings.Repeat("あ", 50)+`" + s }
+
+type `+strings.Repeat("I", 120)+` int
+
+func H(xs []`+strings.Repeat("I", 120)+`) `+strings.Repeat("I", 120)+` {
+	return slices.Min[[]`+strings.Repeat("I", 120)+`](xs)
+}
+`, nil)
+	keys := map[string]bool{}
+	logical := 0
+	for _, m := range res.Mutants {
+		if keys[m.Key] {
+			t.Errorf("key %s twice", m.Key)
+		}
+		keys[m.Key] = true
+		if m.Mutator == "LogicalOperator" {
+			logical++
+		}
+		for _, s := range []string{m.Original, m.Replacement} {
+			if !utf8.ValidString(s) || len(s) > 120 || len(s) > 117 && !strings.HasSuffix(s, "...") {
+				t.Errorf("report text %q", s)
+			}
+		}
+	}
+	if logical != 3 {
+		t.Errorf("%d LogicalOperator mutants of two long operands that start alike, want 3", logical)
 	}
 }

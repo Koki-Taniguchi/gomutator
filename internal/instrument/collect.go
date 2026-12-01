@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type siteKind int
@@ -579,12 +580,12 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	}
 	// The original's tokens: a mutant accepted as equivalent is not the
 	// same mutant once the code it replaces changed.
-	origHash := tokenHash(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())])
+	origHash := tokenHash(c.src(n))
 	for _, v := range kept {
 		m := &Mutant{
 			Key:  hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display),
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
-			Mutator: v.mutator, Original: orig, Replacement: v.display,
+			Mutator: v.mutator, Original: cut(orig), Replacement: cut(v.display),
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
 			Weak: v.weak,
 		}
@@ -597,11 +598,26 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 
 // text returns n's source with runs of white space collapsed.
 func (c *collector) text(n ast.Node) string {
-	s := strings.Join(strings.Fields(string(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())])), " ")
-	if len(s) > 120 {
-		s = s[:117] + "..."
+	return strings.Join(strings.Fields(string(c.src(n))), " ")
+}
+
+// cut shortens a text over 120 bytes for the report, at a character (source
+// is UTF-8: within 3 bytes). Keys and code use the whole text: two long
+// operands that start alike are different mutants.
+func cut(s string) string {
+	if len(s) <= 120 {
+		return s
 	}
-	return s
+	k := 117
+	for !utf8.RuneStart(s[k]) {
+		k--
+	}
+	return s[:k] + "..."
+}
+
+// src returns n's source.
+func (c *collector) src(n ast.Node) []byte {
+	return c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())]
 }
 
 // pure reports whether e can be evaluated more than once without side effects.
@@ -817,7 +833,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			if x.Op == token.LOR {
 				to = token.LAND
 			}
-			same := c.text(x.Y) == c.text(x.X)
+			same := tokenHash(c.src(x.Y)) == tokenHash(c.src(x.X)) // the same tokens
 			// What may panic includes every call and receive: what has side
 			// effects.
 			if same && c.panicFree(x.X) {
