@@ -128,8 +128,8 @@ parameter is one, whatever alias of another file it spells (`*M`): go test
 calls it with a `*testing.M`. A `TestMain` that ends another way (a
 helper of another package calling `os.Exit`), or that calls `m.Run()` where
 the file does not show it (a struct field, an interface, a helper of
-another package) and exits, which leaves the last example running for
-`Exiting`, leaves the records provisional: its binary collects coverage
+another package) and exits or returns, which leaves the last example
+running for `Exiting` and `Flush`, leaves the records provisional: its binary collects coverage
 again on every run, the verdicts
 of mutants its tests cover are not reused, with a warning, and its mutants
 are run with its tests rather than decided "not reached" or "not infected"
@@ -138,7 +138,9 @@ from a coverage that may stop short (nor does an unchanged run skip it). An
 into a panic it can recover) writes the records provisional too. What runs outside
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
-package without `TestMain` gets one through the overlay.
+package without `TestMain` gets one through the overlay, in its external
+test package if it has only external tests or a test named `TestMain` in
+the package (`TestMain(t *testing.T)`), else in the package.
 
 Processes the tests start: a binary whose tests can start one (its package,
 or a dependency outside the standard library, imports `os/exec`) is in scope

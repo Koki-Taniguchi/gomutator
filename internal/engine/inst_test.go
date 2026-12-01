@@ -12,16 +12,25 @@ import (
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
+// TestTestMainPackage: the generated TestMain goes into the package, or the
+// external one when there are only external tests, unless a test named
+// TestMain (TestMain(t *testing.T)) is there.
 func TestTestMainPackage(t *testing.T) {
+	both := &listPkg{Name: "p", TestGoFiles: []string{"p_test.go"}, XTestGoFiles: []string{"x_test.go"}}
+	only := &listPkg{Name: "p", XTestGoFiles: []string{"x_test.go"}}
 	for _, c := range []struct {
-		p    *listPkg
-		want string
+		p     *listPkg
+		named [2]bool
+		want  string
 	}{
-		{&listPkg{Name: "p", TestGoFiles: []string{"p_test.go"}, XTestGoFiles: []string{"x_test.go"}}, "p"},
-		{&listPkg{Name: "p", XTestGoFiles: []string{"x_test.go"}}, "p_test"},
+		{both, [2]bool{}, "p"},
+		{only, [2]bool{}, "p_test"},
+		{both, [2]bool{true, false}, "p_test"},
+		{only, [2]bool{false, true}, "p"},
+		{both, [2]bool{true, true}, ""},
 	} {
-		if got := testMainPackage(c.p); got != c.want {
-			t.Errorf("%+v: %s, want %s", c.p, got, c.want)
+		if got, ok := testMainPackage(c.p, c.named); got != c.want || ok != (c.want != "") {
+			t.Errorf("%+v %v: %s %v, want %s", c.p, c.named, got, ok, c.want)
 		}
 	}
 }

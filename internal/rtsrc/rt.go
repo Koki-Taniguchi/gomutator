@@ -492,10 +492,16 @@ func recompute() {
 
 // Flush is deferred at the start of TestMain: when TestMain returns, it
 // writes the dry run's records, with what its code after m.Run() reached.
-// A run whose records cannot be written fails.
+// A run whose records cannot be written fails. With a test or an example
+// still running, m.Run() was called where Ran does not see it (through a
+// struct field, an interface): nothing ended the last example, and the
+// records stay provisional, as Exiting's.
 func Flush() {
 	noteEnd()
-	if records(true) != nil {
+	mu.Lock()
+	inTest := len(running) > 0
+	mu.Unlock()
+	if records(!inTest) != nil {
 		exit(1)
 	}
 }

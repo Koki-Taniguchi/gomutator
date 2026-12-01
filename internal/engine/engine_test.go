@@ -999,6 +999,21 @@ func TestBuildFilesRunAgain(t *testing.T) {
 	}
 }
 
+// TestTestMainTakingT: TestMain(t *testing.T) is a test (go test runs it
+// as one): gomutator's TestMain goes into the external test package, and the
+// test after it reaches and kills the mutant.
+func TestTestMainTakingT(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n\nfunc TestZ(t *testing.T) {\n\tif Pos(0) {\n\t\tt.Fatal(0)\n\t}\n}\n",
+	})
+	res := run(t, dir, func(c *Config) { c.NoCache = true })
+	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
+		t.Errorf("x >= 0: %s/%s, want Killed", m.Status, m.Reason)
+	}
+}
+
 // TestTestMainAndInitializers: a mutant that only TestMain's code after
 // m.Run() checks is reached and killed; so is one in an initializer that
 // hands its value to a call, which a test observes elsewhere.

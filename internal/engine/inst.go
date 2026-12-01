@@ -374,7 +374,8 @@ func (e *engine) instrumentTests() error {
 		fset := token.NewFileSet()
 		d.testFiles = nil
 		hasMain := false
-		for _, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
+		var testNamedMain [2]bool // a test named TestMain (TestMain(t *testing.T)): in the package, in the external one
+		for i, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
 			for _, n := range names {
 				path := filepath.Join(d.list.Dir, n)
 				src, err := os.ReadFile(path)
@@ -388,6 +389,7 @@ func (e *engine) instrumentTests() error {
 				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
+				testNamedMain[i] = testNamedMain[i] || slices.ContainsFunc(r.Tests, func(tf instrument.TestFunc) bool { return tf.Name == "TestMain" })
 				if r.Out != nil {
 					out := overlayFile(r.Rel)
 					if err := e.writeCache(out, r.Out); err != nil {
@@ -398,8 +400,12 @@ func (e *engine) instrumentTests() error {
 			}
 		}
 		if !hasMain {
+			pkg, ok := testMainPackage(d.list, testNamedMain)
+			if !ok {
+				return fmt.Errorf("%s: a test named TestMain in both test packages leaves no package for gomutator's TestMain", ip)
+			}
 			out := overlayFile(e.rel(filepath.Join(d.list.Dir, generatedMain)))
-			if err := e.writeCache(out, instrument.GeneratedTestMain(testMainPackage(d.list), e.rtImport)); err != nil {
+			if err := e.writeCache(out, instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
 				return err
 			}
 			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = filepath.Join(e.cache, out)
@@ -412,12 +418,21 @@ func (e *engine) instrumentTests() error {
 // testMainPackage returns the package of the generated TestMain: the
 // external test package when there are only external tests, so that the
 // package is not compiled again for its test binary (with the package itself
-// the tests would run the same, built more slowly).
-func testMainPackage(p *listPkg) string {
+// the tests would run the same, built more slowly); the other one when a
+// test named TestMain (testNamedMain: in the package, in the external one)
+// takes the name. ok is false when both do.
+func testMainPackage(p *listPkg, testNamedMain [2]bool) (pkg string, ok bool) {
+	names := [2]string{p.Name, p.Name + "_test"}
+	first := 0
 	if len(p.TestGoFiles) == 0 {
-		return p.Name + "_test"
+		first = 1
 	}
-	return p.Name
+	for _, i := range []int{first, 1 - first} {
+		if !testNamedMain[i] {
+			return names[i], true
+		}
+	}
+	return "", false
 }
 
 // externalFiles returns the files, with their hashes, of the module's

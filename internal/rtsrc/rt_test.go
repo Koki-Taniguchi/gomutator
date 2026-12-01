@@ -464,6 +464,14 @@ func TestExitingAfterAnExample(t *testing.T) {
 	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records of an os.Exit(0) in an example %q, %v", b, err)
 	}
+	// Nor does a TestMain that returns: Flush.
+	dry(t)
+	flushed, flushErr = false, nil
+	EnterName("ExampleC")
+	Flush()
+	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
+		t.Errorf("records of a TestMain that returns in an example %q, %v", b, err)
+	}
 }
 
 // TestEnterNil: a helper the tests call with a nil *testing.T enters
