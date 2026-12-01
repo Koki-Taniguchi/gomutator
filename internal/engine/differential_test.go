@@ -34,6 +34,10 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		"calc/mode.txt": "a\n",
 		"calc/p.txt":    "a",
 		"calc/perm.txt": "",
+		// In a file of its own, without the directives calc.go has (which
+		// hash it whole): an edit of it is seen only through what the
+		// mutant's runs entered.
+		"calc/hidden.go": "package calc\n\nfunc hidden() int { return 2 }\n",
 		"calc/d/item":   "",
 		".gitignore":    ".gomutator/\n",
 		// A package left as it is (a file name with a line break): its
@@ -117,7 +121,6 @@ func F(x int) int {
 	return 1
 }
 
-func hidden() int { return 2 }
 
 // G reads A only under a mutant.
 func G(x int) int {
@@ -268,7 +271,7 @@ func ExampleLines() {
 		{file: "calc/calc_test.go", a: "if F(1) != 1 {", b: "if F(1) != 2 {", breaks: true},
 		{file: "top/in\nput.go", a: "return 0", b: "return 1"},
 		{file: "twice/twice.txt", a: "a", b: "b"},
-		{file: "calc/calc.go", a: "func hidden() int { return 2 }", b: "func hidden() int { return 1 }"},
+		{file: "calc/hidden.go", a: "func hidden() int { return 2 }", b: "func hidden() int { return 1 }"},
 		{file: "calc/mode.txt", a: "a\n", b: "b\n"},
 		{file: "calc/p.txt", a: "a", b: "b"},
 		{file: "calc/calc.go", a: "//go:embed one.txt\nvar A string\n\n//go:embed two.txt\nvar B string", b: "//go:embed two.txt\nvar A string\n\n//go:embed one.txt\nvar B string"},
@@ -310,6 +313,7 @@ func ExampleLines() {
 	// Every edit twice (there and back), in an order the seed picks.
 	order := append(r.Perm(len(edits)), r.Perm(len(edits))...)
 	t.Logf("PBT_SEED=%d: edits %v", seed, order)
+	visited := map[int]bool{}
 	for step, i := range order {
 		e := edits[i]
 		path := filepath.Join(dir, filepath.FromSlash(e.file))
@@ -361,9 +365,10 @@ func ExampleLines() {
 			}
 		}
 		since := ""
-		if r.IntN(3) == 0 {
-			since = "HEAD" // this step's edit only
+		if r.IntN(3) == 0 || e.file == "calc/hidden.go" && !visited[i] {
+			since = "HEAD" // this step's edit only; hidden's first, which puts mutants in scope, always
 		}
+		visited[i] = true
 		at := func(format string, args ...any) {
 			t.Helper()
 			t.Errorf("step %d (%s -> %s in %s, time set back %v, since %q): "+format, append([]any{step, from, to, e.file, back, since}, args...)...)
@@ -388,6 +393,22 @@ func ExampleLines() {
 			t.Fatalf("step %d: cached %v, without the cache %v", step, cerr, ferr)
 		}
 		cached, fresh := inScope(cr), inScope(fr)
+		// On the diff, what is in scope is the edited file's mutants, some
+		// where the edit is on a line of one (hidden's return).
+		if since != "" {
+			n := 0
+			for _, m := range fr.Mutants {
+				if m.InScope {
+					n++
+					if m.File != e.file {
+						at("%s %s %s in scope, not in the file edited", m.File, m.Func, m.Replacement)
+					}
+				}
+			}
+			if e.file == "calc/hidden.go" && n == 0 {
+				at("no mutant of hidden in scope")
+			}
+		}
 		if len(verdicts(cr)) != len(cr.Mutants) || len(verdicts(fr)) != len(fr.Mutants) {
 			at("two mutants share an id")
 		}
