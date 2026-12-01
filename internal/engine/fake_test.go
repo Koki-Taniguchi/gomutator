@@ -79,6 +79,7 @@ type fakeModule struct {
 
 	// runTime is how long a mutant run takes; overlap counts the runs of a
 	// package going on at once, most the most there were.
+	log     *lockedLog // what the last run logged
 	runTime time.Duration
 	overlap map[string]int
 	most    map[string]int
@@ -120,6 +121,24 @@ func newFake(t *testing.T, pkgs map[string]*fakePkg) *fakeModule {
 	return f
 }
 
+// lockedLog keeps what the engine logs, from any goroutine.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func (f *fakeModule) write(rel, src string) {
 	f.t.Helper()
 	p := filepath.Join(f.root, rel)
@@ -133,7 +152,8 @@ func (f *fakeModule) write(rel, src string) {
 
 // run runs the engine on the module, the configuration changed by mod.
 func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
-	cfg := Config{Dir: f.root, CacheDir: filepath.Join(f.root, ".gomutator"), Jobs: 2}
+	f.log = &lockedLog{}
+	cfg := Config{Dir: f.root, CacheDir: filepath.Join(f.root, ".gomutator"), Jobs: 2, Log: f.log}
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -372,7 +392,10 @@ func (f *fakeModule) tests(dir string) []string {
 
 // runBin runs a fake test binary of the package in dir: a dry run writes the
 // records the runtime would, a mutant run fails the tests fails says.
-func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir string, env []string, timeout time.Duration) *procResult {
+func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult {
+	if _, err := os.Stat(bin); bin == "" || err != nil {
+		f.t.Errorf("no test binary %q for %s", bin, dir)
+	}
 	f.mu.Lock()
 	e := f.e
 	f.mu.Unlock()

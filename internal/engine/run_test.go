@@ -451,6 +451,27 @@ func TestSerialRuns(t *testing.T) {
 	}
 }
 
+// TestProgressLog: the steps and the mutants done are logged, the last
+// line when all are.
+func TestProgressLog(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	res := f.mustRun(nil)
+	log := f.log.String()
+	killed := 0
+	for _, m := range res.Mutants {
+		if m.Status == Killed {
+			killed++
+		}
+	}
+	last := fmt.Sprintf("gomutator: mutants %d/%d (killed %d, survived %d, timeout 0) ", res.Ran, res.Ran, killed, res.Ran-killed)
+	for _, want := range []string{"gomutator: building 1 test binaries\n", "gomutator: dry run: 2 tests in 1 packages\n", last} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %q in the log:\n%s", want, log)
+		}
+	}
+}
+
 // TestBuildFlags: the test binaries build with the overlay, without vet,
 // into a directory of the cache, every compile error reported (-e), with
 // the build tags given; a site that does not compile is left out and its
