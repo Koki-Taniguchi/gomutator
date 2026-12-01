@@ -121,7 +121,7 @@ type MutantState struct {
 	Reads map[string]string `json:"reads,omitempty"`
 	// Whole is set when the binary's tests all ran (the tests selected
 	// failed without the mutant): Covering holds them all, and the verdict
-	// holds while they are the same.
+	// holds while they are the same, and no other.
 	Whole bool `json:"whole,omitempty"`
 }
 

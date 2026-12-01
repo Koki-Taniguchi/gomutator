@@ -772,6 +772,34 @@ func TestSelectionBreaksKiller(t *testing.T) {
 	}
 }
 
+// TestSelectionBrokenByAnEarlierTest: the tests selected for a mutant fail
+// without it when one of them leaves behind what the killer trips on, which
+// a test the selection left out cleans up: all the binary's tests decide,
+// and the verdict holds while they all are the same.
+func TestSelectionBrokenByAnEarlierTest(t *testing.T) {
+	p := calc()
+	p.src["use_test.go"] = "package calc\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\nfunc TestBetween(t *testing.T) {}\n\nfunc TestUse(t *testing.T) {}\n"
+	p.calls["TestFirst"] = []string{"Add"}
+	p.calls["TestUse"] = []string{"Add"}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.breaks = map[string][2]string{"TestUse": {"TestFirst", "TestBetween"}}
+	res := f.mustRun(nil)
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Survived+"/" {
+		t.Errorf("a - b, which no test checks: %s", s)
+	}
+	if got := f.ran("base calc ^(TestFirst|TestUse|TestAdd)$ "); len(got) != 1 {
+		t.Errorf("the selection up to the killer was not run without the mutant: %v", f.ran("base "))
+	}
+	again := f.mustRun(nil)
+	if m := find(t, again, "Add", "ArithmeticOperator", "a - b"); !m.Reused {
+		t.Error("a verdict of all the tests, all the same: not reused")
+	}
+	f.write("calc/use_test.go", p.src["use_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Reused {
+		t.Error("a verdict of all the tests, one more test: reused")
+	}
+}
+
 // TestEnteredUnderMutant: a verdict holds only while the functions its runs
 // entered beyond what its tests' fingerprints hash stay the same: a mutant
 // that turns a branch into code the original never runs.

@@ -191,8 +191,18 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 		}
 	}
 	if old.Whole {
+		// All the binary's tests decided it: they are the same, and no
+		// other.
+		pkgs := map[string]bool{}
 		for id, h := range old.Covering {
-			if t := e.next.Tests[id]; t == nil || t.Fingerprint != h {
+			t := e.next.Tests[id]
+			if t == nil || t.Fingerprint != h {
+				return false
+			}
+			pkgs[t.Pkg] = true
+		}
+		for id, t := range e.next.Tests {
+			if _, ok := old.Covering[id]; pkgs[t.Pkg] && !ok {
 				return false
 			}
 		}

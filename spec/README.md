@@ -91,7 +91,7 @@ The model makes these assumptions explicit. The Go code has to make them true.
   model takes each test's outcome on its own. The engine checks that the
   tests it selected, up to the one that failed, pass without the mutant, and
   else lets all the binary's tests decide; such a verdict is reused only
-  while all of them are the same (`MutantState.Whole`).
+  while they are the same, and no other (`MutantState.Whole`).
 - Confirming a failure by running again (a flaky test), and the records of
   processes the tests start: both only make the outcomes `fails` and the
   coverage `cov` that the model takes as given closer to the truth.

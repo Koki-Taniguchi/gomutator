@@ -992,3 +992,62 @@ func Messages(s S, xs []string, n int) error {
 		}
 	}
 }
+
+// TestZeroBefore: x += y is not made x = y right after x is declared with
+// its zero value, in a block, a case or a select case; it is when x has
+// another value, is declared further up or not by name, or is set by a
+// plain assignment.
+func TestZeroBefore(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type T struct{ n int }
+
+func f() (int, error) { return 0, nil }
+
+func other() {}
+
+func Var(y int) int     { var n int; n += y; return n }
+func Define(y int) int  { n := 0; n += y; return n }
+func Valued(y int) int  { var n int = 5; n += y; return n }
+func Second(y int) int  { var m, n = 3, 0; n += y; return m + n }
+func SecondValued(y int) int { var n, m = 0, 3; m += y; return m + n }
+func One(y int) int     { n := 1; n += y; return n }
+func Plain(y int) int   { n := 2; n = 0; n += y; return n }
+func Multi(y int) int   { n, err := f(); _ = err; n += y; return n }
+func Pair(y int) int    { x, n := 1, 0; n += y; return x + n }
+func Later(y int) int   { var n int; other(); n += y; return n }
+func Param(n, y int) int { n += y; return n }
+func Field(t T, y int) int { t.n = 0; t.n += y; return t.n }
+func Const(y int) int   { n := 1; const k = 0; n += y + k; return n }
+func Case(c, y int) int {
+	switch c {
+	case 1:
+		var n int
+		n += y
+		return n
+	}
+	return 0
+}
+func Select(ch chan int, y int) int {
+	select {
+	case <-ch:
+		var n int
+		n += y
+		return n
+	}
+}
+`, nil))
+	for fn, same := range map[string]bool{
+		"Var": true, "Define": true, "Valued": false, "Second": true, "One": false,
+		"Plain": false, "Multi": false, "Pair": true, "Later": false, "Param": false, "Case": true, "Select": true,
+	} {
+		if made := got[fn+"|AssignmentOperator|n += y|n = y"]; made == same {
+			t.Errorf("%s: n = y made %v, want %v", fn, made, !same)
+		}
+	}
+	for _, k := range []string{"Field|AssignmentOperator|t.n += y|t.n = y", "Const|AssignmentOperator|n += y + k|n = y + k", "SecondValued|AssignmentOperator|m += y|m = y"} {
+		if !got[k] {
+			t.Errorf("missing %s", k)
+		}
+	}
+}

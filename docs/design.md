@@ -180,8 +180,8 @@ the snapshot knows of packages a run was not given is kept for a run on them.
 A verdict is reused when the function's hash is unchanged and the
 fingerprints of the tests it depends on are unchanged: the killer for a kill,
 the covering tests for a survivor (any subset of the tests it survived: fewer
-tests kill no more) and the same covering tests for a timeout; all the
-binary's tests when they all decided it (below). A mutant can take its tests
+tests kill no more) and the same covering tests for a timeout; the
+binary's tests, and no other, when they all decided it (below). A mutant can take its tests
 into code the original never runs (a branch it turns), which no fingerprint
 hashes: the runtime notes the functions a mutant run enters
 (`GOMUTATOR_ENTERED`, written as each is first entered, so that a run that

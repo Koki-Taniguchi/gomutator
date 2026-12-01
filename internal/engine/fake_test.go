@@ -49,7 +49,11 @@ type fakeModule struct {
 	twinBreaks string
 	// needs maps a test to one that must run before it (it prepares what
 	// the test uses): without it, the test fails, with a mutant or not.
-	needs    map[string]string
+	needs map[string]string
+	// breaks maps a test to one that leaves behind what it trips on, and
+	// one that cleans it up: run after the first without the second in
+	// between, the test fails, with a mutant or not.
+	breaks   map[string][2]string
 	dryFails []string // tests that fail in the dry run
 	dryHangs bool     // the dry run does not end
 	// compileError names a mutant ("Func Mutator Replacement") whose site
@@ -538,12 +542,17 @@ func (f *fakeModule) writeEntered(e *engine, rel string, m instrument.Mutant, ru
 }
 
 // unprepared returns the tests of run that fail for want of the test they
-// need before them.
+// need before them, or after one that breaks them.
 func (f *fakeModule) unprepared(run []string) []string {
 	var out []string
 	for i, t := range run {
 		if n, ok := f.needs[t]; ok && !slices.Contains(run[:i], n) {
 			out = append(out, t)
+		}
+		if b, ok := f.breaks[t]; ok {
+			if j := slices.Index(run[:i], b[0]); j >= 0 && !slices.Contains(run[j:i], b[1]) {
+				out = append(out, t)
+			}
 		}
 	}
 	return out
