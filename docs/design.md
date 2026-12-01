@@ -101,7 +101,8 @@ are run with its tests rather than decided "not reached" or "not infected"
 from a coverage that may stop short (nor does an unchanged run skip it). An
 `os.Exit(0)` inside a test (which `-test.paniconexit0` turns into a panic a
 test can recover) writes the records provisional too. What runs outside
-any test, before or after them, is credited to every test of the binary. A
+any test, before or after them, is credited to every test of the binary (the
+last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay.
 
 Processes the tests start: a binary whose tests can start one (its package,
@@ -165,8 +166,9 @@ always run.
   another mutant once the code it replaces changes, and is looked at again.
 - Scope hash: hash of the function's tokens (comments, formatting and
   semicolons ignored).
-- Test hash: the test function's tokens plus the package's test support code
-  (helpers, `TestMain`, `testdata`, embedded test files).
+- Test hash: the test function's tokens (and for an example, the comment
+  that ends it as written: what go test checks it prints) plus the package's
+  test support code (helpers, `TestMain`, `testdata`, embedded test files).
 - Test fingerprint: the test hash plus the hashes of every function the test
   ran or the binary's initialization ran, the declaration hashes (types,
   constants, variables, embedded files) of the packages in its binary, what
@@ -351,5 +353,4 @@ lock while other mutants could run.
 - A compile error drops every mutant of its site, and the drop is remembered
   by key until the package's code or the types it uses change.
 - Tests that need two parallel tests to run at once can hang the dry run.
-- `//line` directives are not followed; `Example` output comments are not part
-  of the test hash.
+- `//line` directives are not followed.

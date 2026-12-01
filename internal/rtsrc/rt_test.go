@@ -431,6 +431,38 @@ func TestExitingInATest(t *testing.T) {
 	}
 }
 
+// TestExitingAfterAnExample: nothing ends the last example but m.Run()
+// returning: the os.Exit of TestMain after it writes the final records, and
+// the code after m.Run() is credited to all the tests.
+func TestExitingAfterAnExample(t *testing.T) {
+	reset(t)
+	exit = func(int) {}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	f := dry(t)
+	flushed, flushErr = false, nil
+	t.Setenv("GOMUTATOR_OUT", out)
+	EnterName("ExampleA")
+	Ran(0)
+	f.V(3, 1)
+	if got := credited(3); len(got) != 1 || got[0] != "" {
+		t.Errorf("a hit after m.Run() credited to %q", got)
+	}
+	if code := Exiting(0); code != 0 {
+		t.Errorf("Exiting(0) after an example returned %d", code)
+	}
+	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
+		t.Errorf("records of an exit 0 after an example %q, %v", b, err)
+	}
+	// The generated TestMain has no Ran: os.Exit(Exiting(m.Run())).
+	dry(t)
+	flushed, flushErr = false, nil
+	EnterName("ExampleB")
+	Exiting(0)
+	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
+		t.Errorf("records of the generated TestMain after an example %q, %v", b, err)
+	}
+}
+
 // TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
 // process enters are appended to the file as they are, once each, whatever
 // the file names hold.

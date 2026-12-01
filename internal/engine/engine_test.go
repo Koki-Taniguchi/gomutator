@@ -612,6 +612,23 @@ func TestOutsideInputsRunAgain(t *testing.T) {
 	}
 }
 
+// TestExampleOutputRunsAgain: go test compares what an example prints with
+// the comment that ends it, which is part of the example's fingerprint.
+func TestExampleOutputRunsAgain(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc F(up bool) string {\n\tif up {\n\t\treturn \"a\\nb\"\n\t}\n\treturn \"b\\na\"\n}\n",
+		"calc/calc_test.go": "package calc\n\nimport \"fmt\"\n\nfunc ExampleF() {\n\tfmt.Println(F(true))\n\t// Output:\n\t// a\n\t// b\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "F", "ConditionalExpression", "false"); m.Status != Killed {
+		t.Fatalf("up -> false: %s, want Killed", m.Status)
+	}
+	edit(t, filepath.Join(dir, "calc", "calc_test.go"), "// Output:", "// Unordered output:")
+	if m := find(t, run(t, dir, nil), "F", "ConditionalExpression", "false"); m.Status != Survived {
+		t.Errorf("up -> false against unordered output: %s, want Survived", m.Status)
+	}
+}
+
 // TestChildProcessCoverage: a command the tests run with go run contains the
 // mutants, and what it reaches counts for the test that started it.
 func TestChildProcessCoverage(t *testing.T) {

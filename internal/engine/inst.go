@@ -364,7 +364,7 @@ func (e *engine) instrumentTests() error {
 				if err != nil {
 					return err
 				}
-				f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+				f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution|parser.ParseComments)
 				if err != nil {
 					return err
 				}

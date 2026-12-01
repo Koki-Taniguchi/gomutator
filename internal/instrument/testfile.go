@@ -105,9 +105,13 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		kind := testKind(fd, testing)
 		switch kind {
 		case "test", "fuzz", "example":
+			h := tokenHash(src[off(fd.Pos()):off(fd.End())])
+			if kind == "example" {
+				h = exampleHash(h, fd, f.Comments, src, off)
+			}
 			res.Tests = append(res.Tests, TestFunc{
 				Name: fd.Name.Name, File: rel, Line: tf.Line(fd.Pos()),
-				Hash: tokenHash(src[off(fd.Pos()):off(fd.End())]),
+				Hash: h,
 			})
 		case "bench":
 		default:
@@ -264,6 +268,24 @@ func isM(t ast.Expr, testing string) bool {
 	}
 	x, ok := sel.X.(*ast.Ident)
 	return ok && x.Name == testing
+}
+
+// exampleHash adds to an example's token hash h the last comment of its
+// body, as written: go test compares what the example prints with it when
+// it starts "Output:" or "Unordered output:", and runs the example only
+// then (go/doc). comments are the file's, in order.
+func exampleHash(h string, fd *ast.FuncDecl, comments []*ast.CommentGroup, src []byte, off func(token.Pos) int) string {
+	var last *ast.CommentGroup
+	for _, cg := range comments {
+		if fd.Body != nil && cg.Pos() > fd.Body.Lbrace && cg.End() < fd.Body.Rbrace {
+			last = cg
+		}
+	}
+	if last == nil {
+		return h
+	}
+	sum := sha256.Sum256([]byte(h + "\x00" + string(src[off(last.Pos()):off(last.End())])))
+	return hex.EncodeToString(sum[:8])
 }
 
 func testKind(fd *ast.FuncDecl, testing string) string {

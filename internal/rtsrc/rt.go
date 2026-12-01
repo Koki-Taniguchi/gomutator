@@ -476,9 +476,12 @@ func Flush() {
 // run's records, and returns the code to exit with (1 if they cannot be
 // written and code is 0). os.Exit(0) while a test runs is a panic under
 // -test.paniconexit0, which the test can recover from and go on: those
-// records are provisional, as Ran's.
+// records are provisional, as Ran's. An example, which runs after the
+// tests, cannot recover (testing panics again): the one left running has
+// ended with m.Run().
 func Exiting(code int) int {
 	mu.Lock()
+	endExample()
 	inTest := len(running) > 0
 	mu.Unlock()
 	if records(code != 0 || !inTest) != nil && code == 0 {
@@ -492,8 +495,21 @@ func Exiting(code int) int {
 // way (a helper outside the test files calling os.Exit) leaves them: what
 // its code after m.Run() reached is missing.
 func Ran(code int) int {
+	mu.Lock()
+	endExample()
+	mu.Unlock()
 	_ = records(false) // the process ends as it would; missing records tell
 	return code
+}
+
+// endExample ends the last example, which nothing else does: m.Run() has
+// returned. Called with mu held.
+func endExample() {
+	if example != "" {
+		move(example, -1)
+		example = ""
+		recompute()
+	}
 }
 
 var (

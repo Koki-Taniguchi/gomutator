@@ -60,7 +60,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
   the other way round, the mutant is infected.
 - **The hashes are adequate** (`Adequate` in `Cache`). A test's outcome
   against a mutant depends only on the mutant's function and on what the
-  test's fingerprint hashes: the test, its support code and testdata, the
+  test's fingerprint hashes: the test (an example with the comment it ends
+  with, its expected output), its support code and testdata, the
   functions it ran, and the declarations of its binary's packages. A mutant
   can take a test into functions the original never runs; the hashes of those
   its runs entered are kept with the verdict (`MutantState.Entered`) and

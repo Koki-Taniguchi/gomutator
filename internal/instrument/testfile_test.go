@@ -147,6 +147,50 @@ func TestTestFileWithoutTesting(t *testing.T) {
 	}
 }
 
+// TestExampleHash: the comment that ends an example's body (what go test
+// expects it to print) is part of its hash; other comments are not.
+func TestExampleHash(t *testing.T) {
+	base := `package p
+
+import (
+	"fmt"
+	"testing"
+)
+
+// ExampleA prints.
+func ExampleA() {
+	// two lines
+	fmt.Println("a\nb")
+	// Output:
+	// a
+	// b
+}
+
+func TestA(t *testing.T) {
+	// a comment
+}
+`
+	hashes := func(src string) (string, string) {
+		r := instrumentTest(t, src)
+		return r.Tests[0].Hash, r.Tests[1].Hash
+	}
+	ex, test := hashes(base)
+	for change, same := range map[string]bool{
+		strings.Replace(base, "// Output:", "// Unordered output:", 1):  false,
+		strings.Replace(base, "// b\n", "// c\n", 1):                    false,
+		strings.Replace(base, "\t// Output:\n\t// a\n\t// b\n", "", 1):  false, // compiled, not run
+		strings.Replace(base, "// ExampleA prints.", "// ExampleA.", 1): true,
+		strings.Replace(base, "// two lines", "// lines", 1):            true,
+	} {
+		if got, _ := hashes(change); (got == ex) != same {
+			t.Errorf("same example hash %v, want %v, after:\n%s", got == ex, same, change)
+		}
+	}
+	if _, got := hashes(strings.Replace(base, "// a comment", "// Output: x", 1)); got != test {
+		t.Error("a test's comment changed its hash")
+	}
+}
+
 // TestSupportHash: what is not a test (helpers, types, variables, TestMain)
 // counts for every test; a test's own function and benchmarks do not.
 func TestSupportHash(t *testing.T) {
