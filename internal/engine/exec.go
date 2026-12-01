@@ -314,11 +314,11 @@ type job struct {
 	killer    string
 	scopeHash string
 	cost      float64
-	entered   map[string]bool // scope keys the mutant runs entered
-	blind     bool            // a run did not record what it entered
-	reads     map[string]bool // what the mutant runs read (testLogReads)
-	whole     map[string]bool // binaries whose tests all ran (runMutant)
-	reason    string          // of a timeout
+	entered   map[string]bool     // scope keys the mutant runs entered
+	blind     bool                // a run did not record what it entered
+	reads     map[string]bool     // what the mutant runs read (testLogReads)
+	whole     map[string]struct{} // binaries whose tests all ran (runMutant)
+	reason    string              // of a timeout
 }
 
 // execute decides every mutant: from coverage, from the cache, or by running it.
@@ -663,7 +663,7 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		st.Covering[id] = e.next.Tests[id].Fingerprint
 	}
 	start := time.Now()
-	j.entered, j.reads, j.whole = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	j.entered, j.reads, j.whole = map[string]bool{}, map[string]bool{}, map[string]struct{}{}
 	defer func() {
 		st.Duration = time.Since(start).Seconds()
 		for pkg := range j.whole {
@@ -972,6 +972,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
 		return r
 	}
+	e.mu.Lock()
+	twinsOff := e.noTwin[pkg] // so are the runs that follow
+	e.mu.Unlock()
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	j.reason = v.reason
 	switch {
@@ -986,22 +989,19 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	case v.passed != nil:
 		e.observe(pkg, secs, v.passed.elapsed)
 	case v.status == Killed && v.killer != "":
-		caused, alone := e.twinCaused(ctx, pkg, v.killer, worker, v.timeout)
+		caused, alone := e.twinCaused(ctx, pkg, v.killer, worker, v.timeout, twinsOff)
 		if caused {
 			// The copies failed the test, not the mutant: decide again
 			// without them (the lock, if any, is held).
 			return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
 		}
-		if !alone && len(names) > 1 {
+		if !alone {
 			// The test passes on its own; with the tests run before it, it
 			// can still fail without the mutant (one leaves behind what it
-			// trips on).
+			// trips on). They are among names: the lock, if they need it,
+			// is held.
 			before, secs := e.testsUpTo(pkg, names, v.killer)
-			l := lock
-			if held {
-				l = nil
-			}
-			alone = len(before) > 1 && !e.baseline(ctx, pkg, before, runFilter(before), secs, worker, l)
+			alone = len(before) > 1 && !e.baseline(ctx, pkg, before, runFilter(before), secs, worker, nil)
 		}
 		if !alone {
 			break
@@ -1014,7 +1014,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			if held {
 				lock = nil
 			}
-			j.whole[pkg] = true
+			j.whole[pkg] = struct{}{}
 			return e.runMutant(ctx, j, pkg, all, runFilter(all), allSecs, worker, lock)
 		}
 	}
@@ -1174,10 +1174,9 @@ type twinCheck struct {
 // mutant run. The binary then runs without the copies from now on. alone
 // reports that the test fails on its own without the copies too. Each test
 // is tried once per run.
-func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, timeout time.Duration) (caused, alone bool) {
+func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, timeout time.Duration, twinsOff bool) (caused, alone bool) {
 	key := pkg + "\x00" + test
 	e.mu.Lock()
-	noTwin := e.noTwin[pkg] // the runs are already without copies
 	c := e.twinChecks[key]
 	if c == nil {
 		c = &twinCheck{}
@@ -1193,15 +1192,17 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 		passed := r.err == nil && !r.timedOut && r.exit == 0
 		c.caused, c.alone = passed, !passed && r.err == nil
 	})
-	if noTwin {
+	if twinsOff { // the runs were without the copies
 		return false, c.alone
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if c.caused {
-		e.mu.Lock()
 		e.noTwin[pkg] = true
-		e.mu.Unlock()
 	}
-	return c.caused, c.alone
+	// The copies are off now, by this check or another one that ran while
+	// the runs, made with them, did: they are made again without.
+	return e.noTwin[pkg], c.alone
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.

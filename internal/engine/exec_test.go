@@ -442,12 +442,12 @@ func TestBeyond(t *testing.T) {
 // in the order of the source.
 func TestTestsUpTo(t *testing.T) {
 	e := &engine{next: newSnapshot(), pkgs: map[string]*pkgData{"p": {tests: []*TestState{
-		{Name: "TestA"}, {Name: "ExampleX"}, {Name: "FuzzF"}, {Name: "TestB"}, {Name: "TestC"},
+		{Name: "TestA"}, {Name: "ExampleX"}, {Name: "FuzzF"}, {Name: "TestB"}, {Name: "TestC"}, {Name: "FuzzG"}, {Name: "ExampleY"},
 	}}}}
 	for name, d := range map[string]float64{"TestA": 1, "TestC": 2, "FuzzF": 4, "ExampleX": 8} {
 		e.next.Tests[testID("p", name)] = &TestState{Pkg: "p", Name: name, Duration: d}
 	}
-	names := []string{"ExampleX", "TestC", "FuzzF", "TestA", "TestB"}
+	names := []string{"ExampleX", "TestC", "FuzzF", "TestA", "TestB", "FuzzG", "ExampleY"}
 	for _, c := range []struct {
 		test, want string
 		secs       float64
@@ -456,7 +456,9 @@ func TestTestsUpTo(t *testing.T) {
 		{"TestB", "[TestA TestB]", 1},
 		{"TestC", "[TestC TestA TestB]", 3},
 		{"FuzzF", "[TestC FuzzF TestA TestB]", 7},
-		{"ExampleX", "[ExampleX TestC FuzzF TestA TestB]", 15},
+		{"FuzzG", "[TestC FuzzF TestA TestB FuzzG]", 7},
+		{"ExampleX", "[ExampleX TestC FuzzF TestA TestB FuzzG]", 15},
+		{"ExampleY", "[ExampleX TestC FuzzF TestA TestB FuzzG ExampleY]", 15},
 	} {
 		got, secs := e.testsUpTo("p", names, c.test)
 		if fmt.Sprint(got) != c.want || secs != c.secs {

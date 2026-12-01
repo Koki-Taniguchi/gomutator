@@ -256,6 +256,11 @@ func TestTwinsCaused(t *testing.T) {
 	if !strings.Contains(base, "base calc ^(TestPos)$ twins false; base calc ^(TestPos)$ twins true") { // sorted
 		t.Errorf("checks without a mutant: %s", base)
 	}
+	for _, m := range res.Mutants {
+		if slices.Contains(m.KilledBy, "example.com/m/calc#TestPos") {
+			t.Errorf("%s %s killed by the test the copies break", m.Func, m.Replacement)
+		}
+	}
 }
 
 // TestInterruptedRun: verdicts the interruption cut short are not reported
@@ -1573,5 +1578,134 @@ func TestTestdataInTheHash(t *testing.T) {
 	f.mustRun(nil)
 	if len(f.ran("dry")) != 0 {
 		t.Errorf("dry runs %v", f.ran("dry"))
+	}
+}
+
+// TestTimeLimits: a run's time limit is twice its tests' dry-run time plus
+// 5 s, and so is the check without the mutant of a test that failed; the
+// tests that killed other mutants of the function run together first.
+func TestTimeLimits(t *testing.T) {
+	p := calc()
+	p.durations = map[string]float64{"TestAdd": 10, "TestPos": 20}
+	p.calls["TestPos"] = []string{"Pos", "Add"}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	// The first two of Add's mutants are killed, one by each test.
+	var killed []string
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		id := m.Func + " " + m.Replacement
+		if m.Func == "Add" && len(killed) < 2 && !slices.Contains(killed, id) {
+			killed = append(killed, id)
+		}
+		switch i := slices.Index(killed, id); i {
+		case 0:
+			return []string{"TestPos"}
+		case 1:
+			return []string{"TestAdd"}
+		}
+		return nil
+	}
+	f.mustRun(func(c *Config) { c.Jobs = 1 })
+	got := f.flagged("timeout calc -test.run=^(Test")
+	for _, want := range []string{"timeout calc -test.run=^(TestAdd)$ 25s", "timeout calc -test.run=^(TestPos)$ 45s", "timeout calc -test.run=^(TestAdd|TestPos)$ 1m5s"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, strings.Join(got, "\n"))
+		}
+	}
+	for _, r := range got {
+		if !strings.HasSuffix(r, " 25s") && !strings.HasSuffix(r, " 45s") && !strings.HasSuffix(r, " 1m5s") {
+			t.Errorf("time limit %s", r)
+		}
+	}
+}
+
+// TestNarrowedOrNot: a test is not narrowed down to the subtests that reach
+// a mutant when they take over half its time, nor when its own code or the
+// package initialization reaches the mutant; a narrowed run that kills the
+// mutant in a subtest decides it; after one that does not, the whole test
+// decides, without another selection.
+func TestNarrowedOrNot(t *testing.T) {
+	setSlowTest(t, 1)
+	p := calc()
+	p.src["calc.go"] += "\nfunc Neg(x int) int { return -x }\n\nfunc Inc(x int) int { return x + 1 }\n\nfunc Dec(x int) int { return x - 1 }\n"
+	p.src["calc_test.go"] += "\nfunc TestSlow(t *testing.T) {}\n"
+	p.calls["TestSlow"] = []string{"Inc"}
+	p.durations["TestSlow"] = 4
+	p.init = []string{"Neg"}
+	p.subs = map[string][]fakeSub{"TestSlow": {
+		{name: "setup", dur: 0.1},
+		{name: "add", calls: []string{"Add"}, dur: 0.2},
+		{name: "pos", calls: []string{"Pos"}, dur: 0.3},
+		{name: "pos2", calls: []string{"Pos", "Inc", "Neg"}, dur: 0.3},
+		{name: "heavy", calls: []string{"Dec"}, dur: 2.5},
+		{name: "rest", dur: 0.5},
+	}}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		if m.Func == "Pos" && m.Mutator == "EqualityOperator" {
+			return []string{"TestSlow"}
+		}
+		return nil
+	}
+	f.mustRun(func(c *Config) { c.Jobs = 1 })
+	for prefix, want := range map[string]string{
+		// Survived the subtests: the whole test, not another selection.
+		"run calc Add ArithmeticOperator a - b ": "[run calc Add ArithmeticOperator a - b ^(TestAdd)$ run calc Add ArithmeticOperator a - b ^(TestSlow)$ run calc Add ArithmeticOperator a - b ^TestSlow$/^(add)$]",
+		// Killed in a subtest: decided there.
+		"run calc Pos EqualityOperator a >= 0 ": "[run calc Pos EqualityOperator a >= 0 ^TestSlow$/^(pos|pos2)$ run calc Pos EqualityOperator a >= 0 ^TestSlow$/^(pos|pos2)$]",
+		// Over half the time: not narrowed.
+		"run calc Dec ArithmeticOperator x + 1 ": "[run calc Dec ArithmeticOperator x + 1 ^(TestSlow)$]",
+		// The test's own code, or the initialization, reaches it.
+		"run calc Inc ArithmeticOperator x - 1 ": "[run calc Inc ArithmeticOperator x - 1 ^(TestSlow)$]",
+		"run calc Neg UnaryOperator x ":          "[run calc Neg UnaryOperator x ^(TestAdd|TestPos)$ run calc Neg UnaryOperator x ^(TestSlow)$]",
+	} {
+		if got := fmt.Sprint(f.ran(prefix)); got != want {
+			t.Errorf("%s\n%s\nwant\n%s", prefix, got, want)
+		}
+	}
+	// The subtests' time: twice it and 5 s for the run, three times that
+	// for the check without the mutant.
+	got := f.flagged("timeout calc -test.run=^TestSlow$/^(pos|pos2)$ ")
+	for _, want := range []string{"timeout calc -test.run=^TestSlow$/^(pos|pos2)$ 6.4s", "timeout calc -test.run=^TestSlow$/^(pos|pos2)$ 19.2s"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, strings.Join(got, "\n"))
+		}
+	}
+	if n := strings.Count(f.log.String(), "runs narrowed down to subtests"); n != 1 {
+		t.Errorf("log:\n%s", f.log)
+	}
+}
+
+// TestNarrowedAloneOnly: a slow test with subtests that runs with others in
+// one process is not narrowed down.
+func TestNarrowedAloneOnly(t *testing.T) {
+	setSlowTest(t, 0.005)
+	p := calc()
+	p.src["calc_test.go"] += "\nfunc TestA(t *testing.T) {}\n"
+	p.durations["TestA"] = 0.01
+	p.subs = map[string][]fakeSub{"TestA": {{name: "x", calls: []string{"Pos"}, dur: 0.001}, {name: "y", dur: 0.008}}}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.mustRun(func(c *Config) { c.Jobs = 1 })
+	if got := fmt.Sprint(f.ran("run calc Pos EqualityOperator a >= 0 ")); got != "[run calc Pos EqualityOperator a >= 0 ^(TestA|TestPos)$]" {
+		t.Errorf("runs %s", got)
+	}
+}
+
+// TestSelectionOfTwoBroken: two tests selected, the first leaving behind
+// what the second trips on: all the binary's tests decide.
+func TestSelectionOfTwoBroken(t *testing.T) {
+	p := &fakePkg{
+		src: map[string]string{
+			"x.go":      "package x\n\nfunc X(a int) int { return a + 1 }\n",
+			"x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\nfunc TestBetween(t *testing.T) {}\n\nfunc TestUse(t *testing.T) {}\n",
+		},
+		calls: map[string][]string{"TestFirst": {"X"}, "TestUse": {"X"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"x": p})
+	f.breaks = map[string][2]string{"TestUse": {"TestFirst", "TestBetween"}}
+	res := f.mustRun(nil)
+	for _, m := range res.Mutants {
+		if m.Status != Survived {
+			t.Errorf("%s %s: %s", m.Func, m.Replacement, m.Status)
+		}
 	}
 }

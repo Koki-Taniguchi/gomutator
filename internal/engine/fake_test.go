@@ -415,6 +415,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 	}
 	rel = filepath.ToSlash(rel)
 	f.recordFlags("test " + rel + " " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	f.recordFlags(fmt.Sprintf("timeout %s %s %s", rel, strings.Join(slices.DeleteFunc(slices.Clone(args), func(a string) bool { return !strings.HasPrefix(a, "-test.run=") }), " "), timeout.Round(time.Millisecond)))
 	filter, full, short := ".*", "", false
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
@@ -747,6 +748,11 @@ func TestFakeRun(t *testing.T) {
 	}
 	if fmt.Sprint(f.ran("build")) != "[build example.com/m/calc]" || fmt.Sprint(f.ran("dry")) != "[dry calc]" {
 		t.Errorf("runs %v", f.runs)
+	}
+	// Without the mutant, the killer alone, once (with the copies): no
+	// selection of more tests to check.
+	if got := fmt.Sprint(f.ran("base ")); got != "[base calc ^(TestAdd)$ twins true]" {
+		t.Errorf("runs without a mutant %s", got)
 	}
 	// One run per mutant, and one more to confirm a kill.
 	if res.Ran == 0 || res.Ran+1 != len(f.ran("run ")) {
