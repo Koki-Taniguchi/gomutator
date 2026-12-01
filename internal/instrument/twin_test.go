@@ -43,6 +43,28 @@ func Caller(n int) int {
 	_, _, line, _ := runtime.Caller(1)
 	return line + n
 }
+
+func init() { g = g + 1 }
+
+func main() { g = g + 1 }
+
+func (t *T) init() int { return t.n + 1 }
+
+func (t T) Get() int { return t.n + 1 }
+
+type List[E any] struct{ n int }
+
+func (l *List[E]) Len() int { return l.n + 1 }
+
+func (l List[E]) Cap() int { return l.n + 1 }
+
+// Documented has a doc comment.
+func Documented(n int) int { return n + 1 }
+
+//go:noinline
+func Directive(n int) int { return n + 1 }
+
+func NoMutants() {}
 `
 	res := instrumentSrc(t, src, nil)
 	fset := token.NewFileSet()
@@ -56,8 +78,17 @@ func Caller(n int) int {
 			twins[fd.Name.Name] = fd
 		}
 	}
-	if len(twins) != 2 {
-		t.Fatalf("%d copies, want 2 (Add, Inc):\n%s", len(twins), res.Out)
+	var withCopy []string
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && !strings.HasPrefix(fd.Name.Name, "_gm") {
+			body := res.Out[fset.Position(fd.Body.Pos()).Offset:fset.Position(fd.Body.End()).Offset]
+			if strings.Contains(string(body), "_gmT") {
+				withCopy = append(withCopy, fd.Name.Name)
+			}
+		}
+	}
+	if strings.Join(withCopy, " ") != "Add Inc init Get Documented" || len(twins) != 5 {
+		t.Fatalf("copies of %v (%d), want Add, Inc, T.init, Get, Documented:\n%s", withCopy, len(twins), res.Out)
 	}
 	out := string(res.Out)
 	for _, want := range []string{"return _gmT", "(t, by...); return }"} {

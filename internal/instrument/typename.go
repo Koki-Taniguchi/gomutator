@@ -3,6 +3,7 @@ package instrument
 import (
 	"go/token"
 	"go/types"
+	"iter"
 	"strings"
 )
 
@@ -13,7 +14,7 @@ import (
 // appended to c.needs.
 func (c *collector) typeExpr(t types.Type, pos token.Pos) (string, bool) {
 	t = types.Default(t) // an untyped nil stays untyped: not nameable
-	if !c.nameable(t, pos, map[types.Type]bool{}) {
+	if !c.nameable(t, pos) {
 		return "", false
 	}
 	s := types.TypeString(t, func(p *types.Package) string {
@@ -25,55 +26,33 @@ func (c *collector) typeExpr(t types.Type, pos token.Pos) (string, bool) {
 	return s, true
 }
 
-func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bool) bool {
-	if seen[t] {
-		return true
-	}
-	seen[t] = true
+// nameable reports whether t can be written at pos. A type refers to itself
+// only through a name, which ends the walk.
+func (c *collector) nameable(t types.Type, pos token.Pos) bool {
 	switch t := t.(type) {
 	case *types.Basic:
 		return t.Info()&types.IsUntyped == 0
 	case *types.Alias:
-		if !c.objNameable(t.Obj(), pos) {
-			return false
-		}
-		if args := t.TypeArgs(); args != nil {
-			for t := range args.Types() {
-				if !c.nameable(t, pos, seen) {
-					return false
-				}
-			}
-		}
-		return true
+		return c.objNameable(t.Obj(), pos) && c.allNameable(t.TypeArgs().Types(), pos)
 	case *types.Named:
-		if !c.objNameable(t.Obj(), pos) {
-			return false
-		}
-		if args := t.TypeArgs(); args != nil {
-			for t := range args.Types() {
-				if !c.nameable(t, pos, seen) {
-					return false
-				}
-			}
-		}
-		return true
+		return c.objNameable(t.Obj(), pos) && c.allNameable(t.TypeArgs().Types(), pos)
 	case *types.TypeParam:
 		_, obj := c.scopeAt(pos).LookupParent(t.Obj().Name(), pos)
 		return obj == t.Obj()
 	case *types.Pointer:
-		return c.nameable(t.Elem(), pos, seen)
+		return c.nameable(t.Elem(), pos)
 	case *types.Slice:
-		return c.nameable(t.Elem(), pos, seen)
+		return c.nameable(t.Elem(), pos)
 	case *types.Array:
-		return c.nameable(t.Elem(), pos, seen)
+		return c.nameable(t.Elem(), pos)
 	case *types.Chan:
-		return c.nameable(t.Elem(), pos, seen)
+		return c.nameable(t.Elem(), pos)
 	case *types.Map:
-		return c.nameable(t.Key(), pos, seen) && c.nameable(t.Elem(), pos, seen)
+		return c.nameable(t.Key(), pos) && c.nameable(t.Elem(), pos)
 	case *types.Signature:
 		for _, tup := range []*types.Tuple{t.Params(), t.Results()} {
 			for v := range tup.Variables() {
-				if !c.nameable(v.Type(), pos, seen) {
+				if !c.nameable(v.Type(), pos) {
 					return false
 				}
 			}
@@ -84,7 +63,7 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 			if !f.Exported() && f.Pkg() != c.pkg.Types {
 				return false
 			}
-			if !c.nameable(f.Type(), pos, seen) {
+			if !c.nameable(f.Type(), pos) {
 				return false
 			}
 		}
@@ -94,18 +73,27 @@ func (c *collector) nameable(t types.Type, pos token.Pos, seen map[types.Type]bo
 			if !m.Exported() && m.Pkg() != c.pkg.Types {
 				return false
 			}
-			if !c.nameable(m.Type(), pos, seen) {
+			if !c.nameable(m.Type(), pos) {
 				return false
 			}
 		}
 		for etyp := range t.EmbeddedTypes() {
-			if !c.nameable(etyp, pos, seen) {
+			if !c.nameable(etyp, pos) {
 				return false
 			}
 		}
 		return true
 	}
 	return false
+}
+
+func (c *collector) allNameable(ts iter.Seq[types.Type], pos token.Pos) bool {
+	for t := range ts {
+		if !c.nameable(t, pos) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *collector) objNameable(obj *types.TypeName, pos token.Pos) bool {
@@ -134,7 +122,7 @@ func importable(path, from string) bool {
 	case strings.HasSuffix(path, "/internal"):
 		i = len(path) - len("/internal")
 	case strings.HasPrefix(path, "internal/") || path == "internal":
-		return !strings.Contains(from, ".") || strings.HasPrefix(from, "internal")
+		return !strings.Contains(from, ".") // the standard library
 	default:
 		return true
 	}
@@ -152,8 +140,9 @@ func (c *collector) scopeAt(pos token.Pos) *types.Scope {
 // pkgName returns a name for p that resolves to p at pos.
 func (c *collector) pkgName(p *types.Package, pos token.Pos) string {
 	if name, ok := c.imports[p.Path()]; ok {
+		// The file's import, unless a declaration hides it there.
 		if _, o := c.scopeAt(pos).LookupParent(name, pos); o != nil {
-			if pn, ok := o.(*types.PkgName); ok && pn.Imported() == p {
+			if _, ok := o.(*types.PkgName); ok {
 				return name
 			}
 		}

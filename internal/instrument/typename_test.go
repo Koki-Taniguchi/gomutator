@@ -56,13 +56,22 @@ type hidden interface{ M() }
 func NewT() *t                { return nil }
 func Buf() *bytes.Buffer      { return nil }
 
+type b = T
+type GA[X any] = G[X]
+
 var (
 	Anon struct{ n int }
 	Pub  struct{ N int }
 	M    map[t]int
+	ME   map[string]t
 	Fn   func(t)
 	E    interface{ hidden }
 	U    interface{ m() }
+	IE   interface{ M() }
+	IM   interface{ M(t) }
+	IEmb interface{ I }
+	PT   struct{ T t }
+	VB   b
 )
 `,
 		"example.com/m/internal/z":     "package z\n\ntype Z int\n",
@@ -105,9 +114,20 @@ func F[X any](x X) {
 		vFn    = qq.Fn
 		vE     = qq.E
 		vU     = qq.U
+		vME    = qq.ME
+		vIE    = qq.IE
+		vIM    = qq.IM
+		vIEmb  = qq.IEmb
+		vPT    = qq.PT
+		vVB    = qq.VB
+		vGA    qq.GA[local]
+		vGAin  qq.GA[inner]
+		vOwn   struct{ n int }
+		vOwnI  interface{ m() }
 	)
 	_, _, _, _, _, _, _, _, _, _, _ = vT, vt, vS, vAnon, vPub, vGen, vInner, vX, vMap, vY, vChan
 	_, _, _, _, _, _, _, _, _, _ = vFunc, vI, vIface, vAlias, vB, vBuf, vM, vFn, vE, vU
+	_, _, _, _, _, _, _, _, _, _ = vME, vIE, vIM, vIEmb, vPT, vVB, vGA, vGAin, vOwn, vOwnI
 	here := 0
 	_ = here
 	{
@@ -165,17 +185,25 @@ func F[X any](x X) {
 		{"vFn", "here", ""},                  // an unexported parameter type
 		{"vE", "here", ""},                   // an unexported embedded interface
 		{"vU", "here", ""},                   // an unexported method
+		{"vBuf", "here", "*_gmq1.Buffer"},    // the same alias again
+		{"vME", "here", ""},                  // an unexported element type
+		{"vIE", "here", "interface{M()}"},
+		{"vIM", "here", ""}, // a method's unexported parameter type
+		{"vIEmb", "here", "interface{qq.I}"},
+		{"vPT", "here", ""}, // an exported field of an unexported type
+		{"vVB", "here", ""}, // an unexported alias
+		{"vGA", "here", "qq.GA[local]"},
+		{"vGAin", "outside", ""}, // an alias's type argument
+		{"vOwn", "here", "struct{n int}"},
+		{"vOwnI", "here", "interface{m()}"},
 	} {
 		got, ok := c.typeExpr(def(tc.v).Type(), def(tc.at).Pos())
-		if !ok {
-			got = ""
-		}
-		if got != tc.want {
-			t.Errorf("%s at %s: %q, want %q", tc.v, tc.at, got, tc.want)
+		if ok != (tc.want != "") || got != tc.want {
+			t.Errorf("%s at %s: %q, %v, want %q", tc.v, tc.at, got, ok, tc.want)
 		}
 	}
-	if strings.Join(c.needs, ",") != "strings,bytes" {
-		t.Errorf("imports needed: %v, want strings, bytes", c.needs)
+	if strings.Join(c.needs, ",") != "strings,bytes,bytes" {
+		t.Errorf("imports needed: %v, want strings, bytes, bytes", c.needs)
 	}
 
 	local, _ := pkg.Scope().Lookup("local").(*types.TypeName)
@@ -190,13 +218,12 @@ func F[X any](x X) {
 		{types.NewTuple(), "here", ""},
 		{local.Type(), "here", "local"},
 		{local.Type(), "shadowed", ""}, // a local variable hides the type
+		// Exported, but not declared at the package level of its package.
+		{types.NewNamed(types.NewTypeName(token.NoPos, im.pkgs["example.com/m/q"], "Local", nil), types.Typ[types.Int], nil), "here", ""},
 	} {
 		got, ok := c.typeExpr(tc.t, def(tc.at).Pos())
-		if !ok {
-			got = ""
-		}
-		if got != tc.want {
-			t.Errorf("%s at %s: %q, want %q", tc.t, tc.at, got, tc.want)
+		if ok != (tc.want != "") || got != tc.want {
+			t.Errorf("%s at %s: %q, %v, want %q", tc.t, tc.at, got, ok, tc.want)
 		}
 	}
 }
@@ -218,6 +245,8 @@ func TestImportable(t *testing.T) {
 		{"internal/abi", "example.com/m/p", false},
 		{"internal/abi", "runtime", true},
 		{"internal", "runtime", true},
+		{"internal", "example.com/m/p", false},
+		{"example.com/m/internal/z", "example.com/mm/p", false},
 		{"main", "example.com/m/p", false},
 	} {
 		if got := importable(c.path, c.from); got != c.want {
