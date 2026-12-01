@@ -157,6 +157,7 @@ func F[X any](x X) {
 		return nil
 	}
 	c := newCollector(&Package{Fset: fset, Types: pkg, Info: info, Files: nil}, &SourceFile{Rel: "p/p.go", Src: []byte(src), AST: f}, &Options{RTImport: rtImport})
+	var needs []string
 	for _, tc := range []struct {
 		v, at string // the variable whose type is written, and where
 		want  string // "": cannot be written
@@ -197,13 +198,14 @@ func F[X any](x X) {
 		{"vOwn", "here", "struct{n int}"},
 		{"vOwnI", "here", "interface{m()}"},
 	} {
-		got, ok := c.typeExpr(def(tc.v).Type(), def(tc.at).Pos())
+		got, n, ok := c.typeExpr(def(tc.v).Type(), def(tc.at).Pos())
 		if ok != (tc.want != "") || got != tc.want {
 			t.Errorf("%s at %s: %q, %v, want %q", tc.v, tc.at, got, ok, tc.want)
 		}
+		needs = append(needs, n...)
 	}
-	if strings.Join(c.needs, ",") != "strings,bytes,bytes" {
-		t.Errorf("imports needed: %v, want strings, bytes, bytes", c.needs)
+	if strings.Join(needs, ",") != "strings,bytes,bytes" {
+		t.Errorf("imports needed: %v, want strings, bytes, bytes", needs)
 	}
 
 	local, _ := pkg.Scope().Lookup("local").(*types.TypeName)
@@ -221,7 +223,7 @@ func F[X any](x X) {
 		// Exported, but not declared at the package level of its package.
 		{types.NewNamed(types.NewTypeName(token.NoPos, im.pkgs["example.com/m/q"], "Local", nil), types.Typ[types.Int], nil), "here", ""},
 	} {
-		got, ok := c.typeExpr(tc.t, def(tc.at).Pos())
+		got, _, ok := c.typeExpr(tc.t, def(tc.at).Pos())
 		if ok != (tc.want != "") || got != tc.want {
 			t.Errorf("%s at %s: %q, %v, want %q", tc.t, tc.at, got, ok, tc.want)
 		}

@@ -10,20 +10,24 @@ import (
 // typeExpr returns Go source for t that is valid at pos in the current file,
 // or false when t cannot be written there (an unexported type of another
 // package, a shadowed name, an untyped nil, a tuple, ...). Packages that are
-// not imported under a usable name get an alias import; their paths are
-// appended to c.needs.
-func (c *collector) typeExpr(t types.Type, pos token.Pos) (string, bool) {
+// not imported under a usable name get an alias import: needs are their
+// paths.
+func (c *collector) typeExpr(t types.Type, pos token.Pos) (s string, needs []string, ok bool) {
 	t = types.Default(t) // an untyped nil stays untyped: not nameable
 	if !c.nameable(t, pos) {
-		return "", false
+		return "", nil, false
 	}
-	s := types.TypeString(t, func(p *types.Package) string {
+	s = types.TypeString(t, func(p *types.Package) string {
 		if p == c.pkg.Types {
 			return ""
 		}
-		return c.pkgName(p, pos)
+		name, alias := c.pkgName(p, pos)
+		if alias {
+			needs = append(needs, p.Path())
+		}
+		return name
 	})
-	return s, true
+	return s, needs, true
 }
 
 // nameable reports whether t can be written at pos. A type refers to itself
@@ -137,13 +141,14 @@ func (c *collector) scopeAt(pos token.Pos) *types.Scope {
 	return c.pkg.Types.Scope()
 }
 
-// pkgName returns a name for p that resolves to p at pos.
-func (c *collector) pkgName(p *types.Package, pos token.Pos) string {
+// pkgName returns a name for p that resolves to p at pos, and whether it is
+// an alias to import.
+func (c *collector) pkgName(p *types.Package, pos token.Pos) (string, bool) {
 	if name, ok := c.imports[p.Path()]; ok {
 		// The file's import, unless a declaration hides it there.
 		if _, o := c.scopeAt(pos).LookupParent(name, pos); o != nil {
 			if _, ok := o.(*types.PkgName); ok {
-				return name
+				return name, false
 			}
 		}
 	}
@@ -153,6 +158,5 @@ func (c *collector) pkgName(p *types.Package, pos token.Pos) string {
 		c.aliases[p.Path()] = alias
 		c.aliasOrder = append(c.aliasOrder, p.Path())
 	}
-	c.needs = append(c.needs, p.Path())
-	return alias
+	return alias, true
 }

@@ -17,6 +17,11 @@ branches no test can reach. Each one is justified here.
   a type refers to itself only through a name, where the walk ends, so the
   walk is over a tree; a set of the types seen would change nothing
   (`nameableSeen_eq`).
+* `fnValue` adds a variant without checking that it has fewer than three:
+  every call of `add` comes with fewer (`seen_lt_three`,
+  `errLoop_lt_three`). A type has three candidates at most, each a call;
+  with an error last, the loop over them stops once two were added, and one
+  call follows; a lone error result makes two calls.
 -/
 
 namespace GomutatorSpec.Impossible
@@ -229,5 +234,70 @@ end
 gives what `nameable` does. -/
 theorem nameableSeen_eq (t : Ty) : (nameableSeen [] t).1 = nameable t :=
   (nameableSeen_spec t [] (by intro u hu; simp at hu)).1
+
+/-! ## The variants of FnValue
+
+A call of `add` adds a variant or not (a value the function returns
+already, or a literal mutant's); `adds` are those outcomes in order. -/
+
+/-- The number of variants each call of `add` sees, starting from `n`. -/
+def seen : Nat → List Bool → List Nat
+  | _, [] => []
+  | n, b :: bs => n :: seen (n + b.toNat) bs
+
+theorem seen_lt (n : Nat) (bs : List Bool) : ∀ m ∈ seen n bs, m < n + bs.length := by
+  induction bs generalizing n with
+  | nil => simp [seen]
+  | cons b bs ih =>
+    intro m hm
+    have hb : b.toNat ≤ 1 := by cases b <;> decide
+    simp only [seen, List.mem_cons] at hm
+    rcases hm with rfl | hm
+    · simp
+    · have := ih _ m hm
+      simp only [List.length_cons]
+      omega
+
+/-- One call per candidate, three at most (or the two of a lone error
+result): each sees fewer than three variants. -/
+theorem seen_lt_three (bs : List Bool) (h : bs.length ≤ 3) : ∀ m ∈ seen 0 bs, m < 3 := by
+  intro m hm
+  have := seen_lt 0 bs m hm
+  omega
+
+/-- The loop over the candidates with an error last, from `n` variants: the
+numbers its calls see, and the number it ends with. It stops once two were
+added. -/
+def errLoop : Nat → List Bool → List Nat × Nat
+  | n, [] => ([], n)
+  | n, b :: bs =>
+    if 2 ≤ n + b.toNat then ([n], n + b.toNat)
+    else (n :: (errLoop (n + b.toNat) bs).1, (errLoop (n + b.toNat) bs).2)
+
+theorem errLoop_le (n : Nat) (hn : n ≤ 1) (bs : List Bool) :
+    (∀ m ∈ (errLoop n bs).1, m ≤ 1) ∧ (errLoop n bs).2 ≤ 2 := by
+  induction bs generalizing n with
+  | nil => exact ⟨by simp [errLoop], by simp only [errLoop]; omega⟩
+  | cons b bs ih =>
+    have hb : b.toNat ≤ 1 := by cases b <;> decide
+    by_cases h : 2 ≤ n + b.toNat
+    · simp only [errLoop, h, ↓reduceIte]
+      refine ⟨fun m hm => ?_, by omega⟩
+      simp only [List.mem_singleton] at hm
+      omega
+    · simp only [errLoop, h, ↓reduceIte]
+      obtain ⟨h1, h2⟩ := ih (n + b.toNat) (by omega)
+      refine ⟨fun m hm => ?_, h2⟩
+      simp only [List.mem_cons] at hm
+      rcases hm with rfl | hm
+      · exact hn
+      · exact h1 m hm
+
+/-- With an error last: the loop's calls, and the call for the error after
+it, each see fewer than three variants. -/
+theorem errLoop_lt_three (bs : List Bool) :
+    (∀ m ∈ (errLoop 0 bs).1, m < 3) ∧ (errLoop 0 bs).2 < 3 := by
+  obtain ⟨h1, h2⟩ := errLoop_le 0 (by omega) bs
+  exact ⟨fun m hm => by have := h1 m hm; omega, by omega⟩
 
 end GomutatorSpec.Impossible

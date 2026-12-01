@@ -88,7 +88,7 @@ func (c *collector) assignmentRemoval(s *ast.AssignStmt) {
 		return
 	}
 	st := c.newSite(skRemove, s)
-	c.addVariants(st, s, variant{mutator: "AssignmentStatement", display: "(removed)"})
+	c.addVariants(st, s, nil, variant{mutator: "AssignmentStatement", display: "(removed)"})
 }
 
 // blockRemoval removes the statements list of node (an else block, a range
@@ -110,7 +110,7 @@ func (c *collector) blockRemoval(list []ast.Stmt, node ast.Node, owner ast.Stmt,
 	}
 	s := c.newSite(skRemove, node)
 	s.start, s.end = c.fileOff(list[0].Pos()), c.fileOff(list[len(list)-1].End())
-	c.addVariants(s, node, variant{mutator: "BlockStatement", display: display})
+	c.addVariants(s, node, nil, variant{mutator: "BlockStatement", display: display})
 }
 
 // clauseHeader is "case x, y:" or "default:".
@@ -141,7 +141,7 @@ func (c *collector) loopControl(s *ast.BranchStmt) {
 	}
 	st := c.newSite(skBranch, s)
 	st.op, st.orig = to, s.Tok
-	c.addVariants(st, s, variant{mutator: "LoopControl", display: to.String()})
+	c.addVariants(st, s, nil, variant{mutator: "LoopControl", display: to.String()})
 }
 
 // enclosingSig returns the signature of the innermost function c is in.
@@ -178,7 +178,7 @@ func (c *collector) errorReturn(s *ast.ReturnStmt) {
 		st.ops = append(st.ops, c.operand(r))
 		parts = append(parts, c.text(r))
 	}
-	c.addVariants(st, s, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", ")})
+	c.addVariants(st, s, nil, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", ")})
 }
 
 // numberVariants moves an integer literal by one, within its type, except

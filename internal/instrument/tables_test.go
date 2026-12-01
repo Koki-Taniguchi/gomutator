@@ -360,10 +360,10 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 }
 
 // TestFnValueWhere: which functions FnValue applies to: not init, main or
-// TestMain (but methods so named), nor an empty body or one that only logs;
-// a function without results returns at once. A body of one return of
-// several values, or of more than a return, takes every candidate, three at
-// most.
+// TestMain (but methods so named), nor an empty body, one that only logs or
+// only returns; a function without results returns at once. A body of one
+// return of several values, or of more than a return, takes every
+// candidate, three at most, but what the one return returns.
 func TestFnValueWhere(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
@@ -391,6 +391,12 @@ func WithErr(x int) (int, error) {
 	y := x * 2
 	return y, nil
 }
+func Bare()                     { return }
+func ZeroNil() (int, error)     { return 0, nil }
+func Dead() int {
+	return 1
+	panic("unreachable")
+}
 `, nil)
 	var fn []string
 	for _, m := range res.Mutants {
@@ -401,12 +407,14 @@ func WithErr(x int) (int, error) {
 	sort.Strings(fn)
 	want := []string{
 		"Body: return -1", "Body: return 0", "Body: return 1",
+		"Dead: return -1", "Dead: return 0", "Dead: return 1",
 		"NoResults: return",
 		"Pair: return -1, 0", "Pair: return 0, 0", "Pair: return 1, 0",
 		"R.init: return -1", "R.init: return 0", "R.init: return 1",
 		"R.main: return -1", "R.main: return 0", "R.main: return 1",
 		"Two: return -1, false", "Two: return 0, false", "Two: return 1, false",
 		"WithErr: return 0, errors.New(\"gomutator\")", "WithErr: return 0, nil", "WithErr: return 1, nil",
+		"ZeroNil: return -1, nil", "ZeroNil: return 0, errors.New(\"gomutator\")", "ZeroNil: return 1, nil",
 	}
 	if !slices.Equal(fn, want) {
 		t.Errorf("FnValue:\n%s\nwant:\n%s", strings.Join(fn, "\n"), strings.Join(want, "\n"))

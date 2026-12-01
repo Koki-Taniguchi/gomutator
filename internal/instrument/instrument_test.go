@@ -358,6 +358,74 @@ func TestFileEnds(t *testing.T) {
 	}
 }
 
+// TestAliasImports: a type the instrumented code writes, of a package the
+// file does not import by a name (a dot import, or none), gets an alias
+// import, which is all that needs it in each file: a composite literal's, a
+// literal's, the zero value FnValue returns, and a constant operand's,
+// written on its own (instrumentSrc type-checks the code). A type that
+// cannot be written where it is needed (a declaration hides it) leaves
+// FnValue out, and the sites of such a type, or with such a constant
+// operand.
+func TestAliasImports(t *testing.T) {
+	for _, c := range []struct{ src, want string }{
+		{`import . "net/url"
+
+func Comp() any { return Values{"a": nil} }`, "Comp|CompositeLiteral|Values{\"a\": nil}|_gmq0.Values{}"},
+		{`import "net/http"
+
+func Lit(c *http.Client) { c.Timeout = 5 }`, "Lit|NumberLiteral|5|6"},
+		{`import . "net/url"
+
+func Zero(u *URL) (URL, error) { return *u, nil }`, "Zero|FnValue|func Zero|return *new(_gmq0.URL), errors.New(\"gomutator\")"},
+		{`import "net/http"
+
+func Operand(c *http.Client) bool {
+	return c.Timeout > (5 +
+		2)
+}`, "Operand|EqualityOperator|c.Timeout > (5 + 2)|c.Timeout >= (5 + 2)"},
+		// An operand of && evaluated late has the type of the result.
+		{`import "encoding/asn1"
+
+func Flags(a, b asn1.Flag, n int) asn1.Flag { return a && (b || n > 0) }`, "Flags|LogicalOperator|a && (b || n > 0)|a || (b || n > 0)"},
+	} {
+		if got := mutantsOf(instrumentSrc(t, "package p\n\n"+c.src+"\n", nil)); !got[c.want] {
+			t.Errorf("no %s", c.want)
+		}
+	}
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type kind int
+
+const big kind = 10
+
+type point struct{ x int }
+
+func mk(int) point { return point{} }
+
+func Hidden(point int) (point, error) { return mk(point), nil }
+
+func Dropped(k kind, kind int) bool {
+	return k > (big +
+		1)
+}
+
+func Local(a, b kind) kind {
+	kind := 3
+	_ = kind
+	return a + b + 1
+}
+`, nil))
+	for k := range got {
+		if strings.HasPrefix(k, "Hidden|FnValue|") || strings.HasPrefix(k, "Dropped|EqualityOperator|") ||
+			strings.HasPrefix(k, "Local|") && !strings.HasPrefix(k, "Local|FnValue|") {
+			t.Errorf("%s: its type cannot be written", k)
+		}
+	}
+	if !got["Local|FnValue|func Local|return 0"] {
+		t.Errorf("Local: no FnValue (kind is written before the local kind)")
+	}
+}
+
 func TestDisabledSiteIsLeftOut(t *testing.T) {
 	src := `package p
 

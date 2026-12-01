@@ -41,6 +41,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
 | `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |
 | `Impossible` | `nameableSeen_eq`: a set of the types seen changes nothing in walking a type | `nameable` |
+| `Impossible` | `seen_lt_three`, `errLoop_lt_three`: FnValue's `add` is never called with three variants already (three candidates at most; with an error last, the loop stops at two) | `fnValue` |
 
 ## Assumptions
 
@@ -74,9 +75,14 @@ The model makes these assumptions explicit. The Go code has to make them true.
   always has its writer; a type refers to itself only through a name. In
   `callSite`: none of the functions swapped or left out, nor `min` and `max`,
   is variadic, so their calls have no `...`; each takes one argument at
-  least, and each function left out one or two; `min` and `max` are predeclared (Go 1.21), so looking one
-  up finds it or a declaration that hides it; and a qualified function's
-  package is the one its package name imports.
+  least, and each function left out one or two; `min` and `max` are
+  predeclared (Go 1.21), so looking one up finds it or a declaration that
+  hides it; and a qualified function's package is the one its package name
+  imports. In `fnValue`: a function
+  declaration's name defines a function (`_` too), and a function whose one
+  return is a constant has one result; the zero value of an error is `nil`.
+  In `finalize`: an operand of `&&` or `||` has the type of the result (an
+  untyped one takes it).
 - **The engine leaves out checks its own construction rules out**, and some
   rest on Go: a package the engine mutates is of the main module, so it has
   one (`allErrors`); every instrumented file has its overlay file

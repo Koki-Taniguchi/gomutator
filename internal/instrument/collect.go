@@ -103,7 +103,6 @@ type collector struct {
 	imports    map[string]string
 	aliases    map[string]string
 	aliasOrder []string
-	needs      []string
 
 	ignored   map[int][]string // line -> the mutators it ignores (none: all)
 	ignoredFn []ignoredFunc
@@ -496,7 +495,7 @@ func (c *collector) stmt(s ast.Stmt) {
 			return
 		}
 		st := c.newSite(skRemove, s)
-		c.addVariants(st, s, variant{mutator: "CallStatement", display: "(removed)"})
+		c.addVariants(st, s, nil, variant{mutator: "CallStatement", display: "(removed)"})
 	case *ast.AssignStmt:
 		if s.Tok == token.ASSIGN {
 			c.assignmentRemoval(s)
@@ -543,7 +542,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		st := c.newSite(skAssignOp, s)
 		st.orig = s.Tok
 		st.ops = []*operand{c.operand(s.Lhs[0]), c.operand(s.Rhs[0])}
-		c.addVariants(st, s, vs...)
+		c.addVariants(st, s, nil, vs...)
 	case *ast.IncDecStmt:
 		if !c.inList() || c.multiline(s.X) {
 			return
@@ -555,7 +554,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		st := c.newSite(skIncDec, s)
 		st.op, st.orig = to, s.Tok
 		st.ops = []*operand{c.operand(s.X)}
-		c.addVariants(st, s, variant{mutator: "UpdateOperator", display: c.text(s.X) + to.String()})
+		c.addVariants(st, s, nil, variant{mutator: "UpdateOperator", display: c.text(s.X) + to.String()})
 	}
 }
 
@@ -567,9 +566,9 @@ func (c *collector) operand(e ast.Expr) *operand {
 	return &operand{expr: e, a: c.fileOff(e.Pos()), b: c.fileOff(e.End()), pure: c.pure(e)}
 }
 
-// addVariants turns variants into mutants and registers the site.
-func (c *collector) addVariants(s *site, n ast.Node, vs ...variant) {
-	defer func() { c.needs = nil }()
+// addVariants turns variants into mutants and registers the site, with
+// the alias imports its type expressions use (needs).
+func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...variant) {
 	if len(vs) == 0 {
 		return
 	}
@@ -583,8 +582,7 @@ func (c *collector) addVariants(s *site, n ast.Node, vs ...variant) {
 		return
 	}
 	s.vars = kept
-	s.needs = append(s.needs, c.needs...)
-	c.needs = nil
+	s.needs = append(s.needs, needs...)
 	start, end := c.pkg.Fset.Position(n.Pos()), c.pkg.Fset.Position(n.End())
 	path := c.paths[n]
 	orig := c.text(n)
@@ -818,7 +816,6 @@ var (
 
 // expr creates the expression site of e, if any mutator applies.
 func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
-	c.needs = nil
 	if c.noSite[e] || c.containsRecover(e) {
 		return
 	}
@@ -928,13 +925,12 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			vs[i].weak = false
 		}
 	}
-	typ, ok := c.typeExpr(tv.Type, e.Pos())
+	typ, needs, ok := c.typeExpr(tv.Type, e.Pos())
 	if !ok {
-		c.needs = nil
 		return
 	}
 	s.typ = typ
-	c.addVariants(s, e, vs...)
+	c.addVariants(s, e, needs, vs...)
 }
 
 // compositeLit empties a composite literal that has elements and its type
@@ -942,7 +938,6 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 // what it holds. Not the operand of &, which a call's result cannot be, nor
 // one returned beside an error that is not nil.
 func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
-	c.needs = nil
 	if x.Type == nil || len(x.Elts) == 0 || c.besideError(x) || c.zeroElements(x, tv.Type) {
 		return
 	}
@@ -956,15 +951,14 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 		}
 		break
 	}
-	typ, ok := c.typeExpr(tv.Type, x.Pos())
+	typ, needs, ok := c.typeExpr(tv.Type, x.Pos())
 	if !ok {
-		c.needs = nil
 		return
 	}
 	s := c.newSite(skLiteral, x)
 	s.typ = typ
 	// The type as typeExpr writes it: [...]T{a, b} is a [2]T.
-	c.addVariants(s, x, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}"})
+	c.addVariants(s, x, needs, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}"})
 }
 
 // zeroElements reports whether x, of a struct or an array type t, gives its
@@ -1198,7 +1192,6 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 // literal handles constant nodes: literals and named constants used in a
 // non-constant context.
 func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
-	c.needs = nil
 	if c.besideError(e) {
 		return
 	}
@@ -1218,14 +1211,13 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 		}
 		break
 	}
-	typ, ok := c.typeExpr(tv.Type, e.Pos())
+	typ, needs, ok := c.typeExpr(tv.Type, e.Pos())
 	if !ok {
-		c.needs = nil
 		return
 	}
 	s := c.newSite(skLiteral, e)
 	s.typ = typ
-	c.addVariants(s, e, vs...)
+	c.addVariants(s, e, needs, vs...)
 }
 
 // literalVariants are the values NumberLiteral, StringLiteral,
@@ -1364,7 +1356,6 @@ func (c *collector) removable(call *ast.CallExpr) bool {
 // fnValue adds the function-level mutants of d to its entry site: return
 // fixed values (or return at once) before the body runs.
 func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
-	c.needs = nil
 	name := d.Name.Name
 	if d.Recv == nil && (name == "init" || name == "main" || name == "TestMain") {
 		return
@@ -1372,16 +1363,13 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	if len(d.Body.List) == 0 || c.aridBlock(d.Body) {
 		return
 	}
-	obj, ok := c.info.Defs[d.Name].(*types.Func)
-	if !ok {
-		return
-	}
-	res := obj.Signature().Results()
+	res := c.info.Defs[d.Name].(*types.Func).Signature().Results()
 	var vs []variant
-	single := ""
-	// A function that returns one constant: neither what it returns already
-	// (return 1.0: not return 1) nor what a literal mutator makes of it
-	// (return 0: NumberLiteral's 1 and -1).
+	var needs []string
+	var single string // the body's only statement, a return
+	// A function that returns one constant (it has one result): neither what
+	// it returns already (return 1.0: not return 1) nor what a literal
+	// mutator makes of it (return 0: NumberLiteral's 1 and -1).
 	var taken []constant.Value
 	if len(d.Body.List) == 1 {
 		if r, ok := d.Body.List[0].(*ast.ReturnStmt); ok {
@@ -1404,9 +1392,12 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 		}
 	}
 	pos := d.Body.Lbrace
+	// At most three variants: a type has three candidates at most, and
+	// with an error last, two are taken before the error's
+	// (spec/GomutatorSpec/Impossible.lean, fnValue_at_most_three).
 	add := func(vals []string) {
 		display := "return " + strings.Join(vals, ", ")
-		if display == single || len(vs) >= 3 || len(vals) == 1 && slices.ContainsFunc(taken, func(x constant.Value) bool { return sameConst(literalValue(vals[0]), x) }) {
+		if display == single || slices.ContainsFunc(taken, func(x constant.Value) bool { return sameConst(literalValue(vals[0]), x) }) {
 			return
 		}
 		text := strings.ReplaceAll(display, errValue, c.pfx+"rt.Err")
@@ -1417,12 +1408,12 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	} else {
 		zeros := make([]string, res.Len())
 		for i := 0; i < res.Len(); i++ {
-			z, ok := c.zero(res.At(i).Type(), pos)
+			z, zn, ok := c.zero(res.At(i).Type(), pos)
 			if !ok {
-				c.needs = nil
 				return
 			}
 			zeros[i] = z
+			needs = append(needs, zn...)
 		}
 		last := res.At(res.Len() - 1).Type()
 		errLast := types.Identical(last, types.Universe.Lookup("error").Type())
@@ -1431,11 +1422,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 			add([]string{errValue})
 		} else {
 			for _, cand := range c.candidates(res.At(0).Type()) {
-				vals := append([]string{cand}, zeros[1:]...)
-				if errLast {
-					vals[len(vals)-1] = "nil"
-				}
-				add(vals)
+				add(append([]string{cand}, zeros[1:]...)) // an error last is nil, its zero
 				if errLast && len(vs) >= 2 {
 					break
 				}
@@ -1447,11 +1434,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 			}
 		}
 	}
-	if len(vs) == 0 {
-		c.needs = nil
-		return
-	}
-	c.addVariants(entry, d, vs...)
+	c.addVariants(entry, d, needs, vs...)
 }
 
 // candidates are the values a function-value mutant returns for type t.
@@ -1492,27 +1475,27 @@ func (c *collector) candidates(t types.Type) []string {
 }
 
 // zero returns the zero value of t as source valid at pos.
-func (c *collector) zero(t types.Type, pos token.Pos) (string, bool) {
+func (c *collector) zero(t types.Type, pos token.Pos) (string, []string, bool) {
 	if _, ok := t.(*types.TypeParam); !ok {
 		switch u := t.Underlying().(type) {
 		case *types.Basic:
 			switch {
 			case u.Info()&types.IsBoolean != 0:
-				return "false", true
+				return "false", nil, true
 			case u.Info()&types.IsString != 0:
-				return `""`, true
+				return `""`, nil, true
 			case u.Info()&types.IsNumeric != 0:
-				return "0", true
+				return "0", nil, true
 			}
 		case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
-			return "nil", true
+			return "nil", nil, true
 		}
 	}
-	s, ok := c.typeExpr(t, pos)
+	s, needs, ok := c.typeExpr(t, pos)
 	if !ok {
-		return "", false
+		return "", nil, false
 	}
-	return "*new(" + s + ")", true
+	return "*new(" + s + ")", needs, true
 }
 
 // finalize decides, innermost site first, how each operand is evaluated, and
@@ -1536,30 +1519,22 @@ func (c *collector) finalize() {
 				op.inline = true
 				continue
 			}
-			tv := c.info.Types[op.expr]
 			if s.kind == skLogical {
-				t, ok := c.typeExpr(tv.Type, op.expr.Pos())
-				if !ok {
-					s.dropped = true
-					break
-				}
-				op.lazy = t
-				s.needs = append(s.needs, c.needs...)
-				c.needs = nil
+				// An operand of && or || has the type of the result.
+				op.lazy = s.typ
 				continue
 			}
+			tv := c.info.Types[op.expr]
 			if tv.Value != nil || untypedShift(c.info, op.expr) {
-				t, ok := c.typeExpr(tv.Type, op.expr.Pos())
+				t, needs, ok := c.typeExpr(tv.Type, op.expr.Pos())
 				if !ok {
 					s.dropped = true
 					break
 				}
 				op.decl = t
-				s.needs = append(s.needs, c.needs...)
-				c.needs = nil
+				s.needs = append(s.needs, needs...)
 			}
 		}
-		c.needs = nil
 	}
 	var live []*site
 	for _, s := range c.sites {
