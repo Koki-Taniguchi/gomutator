@@ -499,3 +499,33 @@ func TestGCImporter(t *testing.T) {
 		t.Error("bad export data imported")
 	}
 }
+
+// TestFlakyAndBrokenRuns: a failure that does not happen again kills
+// nothing and is reported; a binary that does not start stops the run.
+func TestFlakyAndBrokenRuns(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.flaky = "Pos EqualityOperator a >= 0"
+	res := f.mustRun(nil)
+	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
+		t.Errorf("flaky: %s", s)
+	}
+	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "1 failing runs passed when run again") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	f.noStart = "Add ArithmeticOperator a - b"
+	if _, err := f.run(func(c *Config) { c.NoCache = true }); err == nil || !strings.Contains(err.Error(), "exec format error") {
+		t.Errorf("a binary that does not start: %v", err)
+	}
+}
+
+// TestRunOutsideModule: Run with the real go command, in a directory
+// outside any module, stops before anything else.
+func TestRunOutsideModule(t *testing.T) {
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GO111MODULE", "")
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	if _, err := Run(context.Background(), Config{Dir: dir}); err == nil || !strings.Contains(err.Error(), "is not inside a Go module") {
+		t.Errorf("error %v", err)
+	}
+}

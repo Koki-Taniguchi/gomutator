@@ -109,3 +109,14 @@ func TestRunProcessCanceled(t *testing.T) {
 		}
 	}
 }
+
+// TestTail: the end of a run's output, at most 8000 bytes.
+func TestTail(t *testing.T) {
+	r := &procResult{buf: []byte(strings.Repeat("a", 9000) + "end")}
+	if got := r.tail(); len(got) != 8000 || !strings.HasSuffix(got, "end") {
+		t.Errorf("tail of %d bytes", len(got))
+	}
+	if got := (&procResult{buf: []byte("short")}).tail(); got != "short" {
+		t.Errorf("tail %q", got)
+	}
+}

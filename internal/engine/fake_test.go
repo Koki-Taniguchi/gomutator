@@ -48,6 +48,10 @@ type fakeModule struct {
 	// compileError names a mutant ("Func Mutator Replacement") whose site
 	// the compiler rejects, until it is left out.
 	compileError string
+	// noStart names a mutant ("Func Mutator Replacement") whose runs do not
+	// start (a binary that cannot be executed); flaky, one that fails the
+	// first test run once, then passes.
+	noStart, flaky string
 	// onRun is called before each mutant run, with how many came before.
 	onRun   func(n int)
 	ctx     context.Context   // of the runs; Background if nil
@@ -111,7 +115,9 @@ func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
 	e := newEngine(cfg)
 	e.goRun, e.runBin = f.goRun, f.runBin
 	// The standard library from its source: no export data without go.
-	e.importer = func(fset *token.FileSet, _ map[string]string) types.Importer { return importer.ForCompiler(fset, "source", nil) }
+	e.importer = func(fset *token.FileSet, _ map[string]string) types.Importer {
+		return importer.ForCompiler(fset, "source", nil)
+	}
 	e.diff = func(context.Context, string, string) (*gitdiff.Changes, error) {
 		if f.changes == nil {
 			return nil, errors.New("git diff: not a git repository")
@@ -393,6 +399,20 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		}
 		if f.hangs != nil && f.hangs(m) {
 			return &procResult{exit: -1, timedOut: true}
+		}
+		id := m.Func + " " + m.Mutator + " " + m.Replacement
+		if id == f.noStart {
+			return &procResult{exit: -1, err: errors.New("exec format error")}
+		}
+		if id == f.flaky && len(run) > 0 {
+			f.mu.Lock()
+			first := !slices.Contains(f.runs[:len(f.runs)-1], f.runs[len(f.runs)-1])
+			f.mu.Unlock()
+			if first {
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", run[0])
+				res.exit = 1
+				return res
+			}
 		}
 		var failing []string
 		if f.fails != nil {
