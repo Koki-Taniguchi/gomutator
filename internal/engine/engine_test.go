@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -595,5 +596,53 @@ func TestTwinsOffWhenTestsSeeThem(t *testing.T) {
 	res := run(t, dir, nil)
 	if m := find(t, res, "Double", "ArithmeticOperator", "x / 2"); m.Status != Survived {
 		t.Errorf("x * 2 -> x / 2: %s, want survived (the test does not check Double)", m.Status)
+	}
+}
+
+// TestWorkspaceWritesOnlyTheCache: in a go.work workspace, the packages of
+// another module of the workspace are outside the module root; their
+// instrumentation goes into the cache like any other, and no file outside
+// the cache is created or changed.
+func TestWorkspaceWritesOnlyTheCache(t *testing.T) {
+	endToEnd(t)
+	ws := t.TempDir()
+	files := map[string]string{
+		"go.work":                  "go 1.27\n\nuse (\n\t./apps/service\n\t./libs/math\n)\n",
+		"apps/service/go.mod":      "module example.com/service\n\ngo 1.27\n\nrequire example.com/math v0.0.0\n",
+		"apps/service/svc.go":      "package service\n\nimport \"example.com/math\"\n\nfunc Double(x int) int { return math.Add(x, x) }\n",
+		"apps/service/svc_test.go": "package service\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) {\n\tif Double(2) != 4 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"libs/math/go.mod":         "module example.com/math\n\ngo 1.27\n",
+		"libs/math/math.go":        "package math\n\nfunc Add(a, b int) int { return a + b }\n",
+	}
+	for rel, src := range files {
+		p := filepath.Join(ws, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listing := func() string {
+		var out []string
+		_ = filepath.WalkDir(ws, func(p string, d os.DirEntry, err error) error {
+			if d.IsDir() && d.Name() == ".gomutator" {
+				return filepath.SkipDir
+			}
+			b, _ := os.ReadFile(p)
+			rel, _ := filepath.Rel(ws, p)
+			out = append(out, fmt.Sprintf("%s %x", rel, b))
+			return nil
+		})
+		return strings.Join(out, "\n")
+	}
+	before := listing()
+	dir := filepath.Join(ws, "apps", "service")
+	res := run(t, dir, nil)
+	if after := listing(); after != before {
+		t.Errorf("files outside the cache changed:\n%s\nbefore:\n%s", after, before)
+	}
+	if m := find(t, res, "Double", "FnValue", "return 0"); m.Status != Killed {
+		t.Errorf("Double: %s", m.Status)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -270,8 +271,8 @@ func (e *engine) instrumentPkg(d *pkgData) error {
 	results := instrument.Instrument(d.tpkg, opts)
 	d.files = nil
 	for _, r := range results {
-		out := filepath.ToSlash(filepath.Join("overlay", r.Rel))
-		if err := writeIfChanged(filepath.Join(e.cache, out), r.Out); err != nil {
+		out := overlayFile(r.Rel)
+		if err := e.writeCache(out, r.Out); err != nil {
 			return err
 		}
 		d.files = append(d.files, &FileState{Rel: r.Rel, Tag: r.Tag, DeclHash: r.DeclHash, Mutants: r.Mutants, Scopes: r.Scopes, Out: out, result: r})
@@ -293,6 +294,48 @@ func (e *engine) setPkgState(d *pkgData) {
 	}
 	d.declHash = hashStrings(parts...)
 	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash}
+}
+
+// overlayFile returns where, relative to the cache, the overlay puts the
+// replacement of the file rel (relative to the module root). A file outside
+// the module root (another module of a go.work workspace) has ".." in rel:
+// each becomes ".up", which no package directory can be named (an import
+// path element cannot begin with a dot), so that the file stays in the
+// overlay directory; relOfOverlay undoes it.
+func overlayFile(rel string) string {
+	if filepath.IsAbs(rel) { // not under the root's volume
+		return path.Join("overlay", ".abs", hashStrings(rel), path.Base(filepath.ToSlash(rel)))
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, p := range parts {
+		if p == ".." {
+			parts[i] = ".up"
+		}
+	}
+	return path.Join(append([]string{"overlay"}, parts...)...)
+}
+
+// relOfOverlay returns the file whose replacement is r, relative to the
+// overlay directory: overlayFile undone.
+func relOfOverlay(r string) string {
+	parts := strings.Split(filepath.ToSlash(r), "/")
+	for i, p := range parts {
+		if p == ".up" {
+			parts[i] = ".."
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// writeCache writes rel, relative to the cache, if its content changed. A
+// path that leads out of the cache is an error: gomutator writes nothing
+// else.
+func (e *engine) writeCache(rel string, b []byte) error {
+	p := filepath.Join(e.cache, filepath.FromSlash(rel))
+	if r, err := filepath.Rel(e.cache, p); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s: not in the cache %s", p, e.cache)
+	}
+	return writeIfChanged(p, b)
 }
 
 func writeIfChanged(path string, b []byte) error {
@@ -334,21 +377,20 @@ func (e *engine) instrumentTests() error {
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
 				if r.Out != nil {
-					out := filepath.Join(e.cache, "overlay", r.Rel)
-					if err := writeIfChanged(out, r.Out); err != nil {
+					out := overlayFile(r.Rel)
+					if err := e.writeCache(out, r.Out); err != nil {
 						return err
 					}
-					e.overlay[path] = out
+					e.overlay[path] = filepath.Join(e.cache, out)
 				}
 			}
 		}
 		if !hasMain {
-			rel := e.rel(filepath.Join(d.list.Dir, generatedMain))
-			out := filepath.Join(e.cache, "overlay", rel)
-			if err := writeIfChanged(out, instrument.GeneratedTestMain(testMainPackage(d.list), e.rtImport)); err != nil {
+			out := overlayFile(e.rel(filepath.Join(d.list.Dir, generatedMain)))
+			if err := e.writeCache(out, instrument.GeneratedTestMain(testMainPackage(d.list), e.rtImport)); err != nil {
 				return err
 			}
-			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = out
+			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = filepath.Join(e.cache, out)
 		}
 		d.tests = e.testStates(ip, d, extFiles)
 	}

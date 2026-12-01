@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +36,41 @@ p/p_test.go:x:1: no position
 `)
 	if fmt.Sprint(got) != "[{p/p.go 3 14} {q/q.go 12 2} {r/r.go 7 1} {s.go 1 9} {../elsewhere/x.go 2 3}]" {
 		t.Errorf("errors %v", got)
+	}
+}
+
+// TestOverlayFiles: every replacement stays in the overlay directory, and
+// the files outside the module root are told back from the compiler's
+// errors.
+func TestOverlayFiles(t *testing.T) {
+	for rel, want := range map[string]string{
+		"p/p.go":                  "overlay/p/p.go",
+		"../../libs/math/math.go": "overlay/.up/.up/libs/math/math.go",
+		"../x.go":                 "overlay/.up/x.go",
+	} {
+		got := overlayFile(rel)
+		if got != want {
+			t.Errorf("%s: %s, want %s", rel, got, want)
+		}
+		if back := relOfOverlay(strings.TrimPrefix(got, "overlay/")); back != rel {
+			t.Errorf("%s: back %s", rel, back)
+		}
+	}
+	if abs := filepath.Join(t.TempDir(), "x.go"); !strings.HasPrefix(overlayFile(abs), "overlay/.abs/") {
+		t.Errorf("an absolute path: %s", overlayFile(abs))
+	}
+	e := &engine{root: "/m", cache: "/m/.gomutator"}
+	if got := fmt.Sprint(e.compileErrors("/m/.gomutator/overlay/.up/libs/math/math.go:3:4: undefined: x\n")); got != "[{../libs/math/math.go 3 4}]" {
+		t.Errorf("errors %s", got)
+	}
+	cache := t.TempDir()
+	e = &engine{cache: cache}
+	if err := e.writeCache("overlay/.up/x.go", []byte("x")); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{"../x.go", "overlay/../../x.go", ".."} {
+		if err := e.writeCache(bad, []byte("x")); err == nil {
+			t.Errorf("%s: written outside the cache", bad)
+		}
 	}
 }

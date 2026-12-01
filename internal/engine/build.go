@@ -194,7 +194,7 @@ func (e *engine) compileErrors(output string) []errorAt {
 		}
 		rel := e.rel(file)
 		if r, ok := strings.CutPrefix(file, filepath.Join(e.cache, "overlay")+string(filepath.Separator)); ok {
-			rel = filepath.ToSlash(r)
+			rel = relOfOverlay(r)
 		}
 		ln, _ := strconv.Atoi(m[2])
 		col, _ := strconv.Atoi(m[3])
