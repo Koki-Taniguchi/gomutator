@@ -24,6 +24,7 @@ import (
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 // fakeModule is a module on disk with a fake go command and fake test
@@ -64,6 +65,12 @@ type fakeModule struct {
 	reads     func(m instrument.Mutant) []string
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
+	// exits returns the code mutant m's runs exit with in their first test,
+	// before m.Run() returns and writes the test log out (2: a panic, 1:
+	// os.Exit), or 0 for runs that get there. spawns reports whether mutant
+	// m's runs start an instrumented process (ChildMark).
+	exits  func(m instrument.Mutant) int
+	spawns func(m instrument.Mutant) bool
 	// dryNoStart: the dry run's binary does not start; dryCancel is called
 	// as it starts (an interruption); child returns the records a process
 	// the tests started writes, if any.
@@ -551,9 +558,6 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		if ctx.Err() != nil {
 			return &procResult{exit: -1, err: ctx.Err()}
 		}
-		if f.hangs != nil && f.hangs(m) {
-			return &procResult{exit: -1, timedOut: true}
-		}
 		id := m.Func + " " + m.Mutator + " " + m.Replacement
 		if id == f.noStart {
 			return &procResult{exit: -1, err: errors.New("exec format error")}
@@ -563,13 +567,22 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			first := !slices.Contains(f.runs[:len(f.runs)-1], f.runs[len(f.runs)-1])
 			f.mu.Unlock()
 			if first {
-				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", run[0])
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\nFAIL\n", run[0])
 				res.exit = 1
 				return res
 			}
 		}
 		if out := getenv("GOMUTATOR_ENTERED"); out != "" && !f.noRuntime {
 			f.writeEntered(e, rel, m, run, out)
+		}
+		if f.hangs != nil && f.hangs(m) {
+			return &procResult{exit: -1, timedOut: true} // what it entered is written
+		}
+		if f.exits != nil && f.exits(m) != 0 && len(run) > 0 {
+			if res.exit = f.exits(m); res.exit == 2 {
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\npanic: boom\n", run[0])
+			}
+			return res
 		}
 		if f.reads != nil {
 			var log strings.Builder
@@ -603,6 +616,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
 		}
+		_, _ = fmt.Fprintln(w, map[int]string{0: "PASS", 1: "FAIL"}[res.exit]) // m.Run() returns
 		if f.twinExits && getenv("GOMUTATOR_NOTWIN") == "" {
 			res.exit = 1
 		}
@@ -636,6 +650,9 @@ func (f *fakeModule) writeEntered(e *engine, rel string, m instrument.Mutant, ru
 		fns = append(fns, f.enters(m)...)
 	}
 	var b strings.Builder
+	if f.spawns != nil && f.spawns(m) {
+		b.WriteString(rtsrc.ChildMark + "\n")
+	}
 	for _, fs := range e.fileByRel {
 		for _, sc := range fs.Scopes {
 			if sc.Probe >= 0 && slices.Contains(fns, sc.Name) {

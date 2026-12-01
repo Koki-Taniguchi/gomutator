@@ -13,13 +13,16 @@
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
 //	                        (not in the processes the tests start)
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
-//	                        entered ("<file key> <probe>" lines), as they are
+//	                        entered ("<file key> <probe>" lines), as they are,
+//	                        and ChildMark for a process the tests started
 //
 // In the dry run, a process the tests start (a command built with go build or
 // go run under the overlay, a test binary run again) finds
 // GOMUTATOR_CHILD set: it writes its records as they happen to a file of its
 // own (GOMUTATOR_OUT.child.<pid>), credited to the tests that were running
-// in its parent when it started (GOMUTATOR_CREDIT).
+// in its parent when it started (GOMUTATOR_CREDIT). Outside it, with
+// GOMUTATOR_ENTERED, such a process writes ChildMark there: what it reads is
+// not in its parent's test log (-test.testlogfile).
 package rtsrc
 
 import (
@@ -36,6 +39,10 @@ import (
 
 // HitLimitExit is the exit code of a run stopped by the hit limit.
 const HitLimitExit = 97
+
+// ChildMark is the line a process the tests started writes to
+// GOMUTATOR_ENTERED as it starts (a file's lines hold a space).
+const ChildMark = "child"
 
 var (
 	// Dry is true in the dry run (coverage collection).
@@ -144,6 +151,11 @@ func configure() {
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
 		enteredOut, _ = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if os.Getenv("GOMUTATOR_CHILD") != "" {
+			_, _ = enteredOut.WriteString(ChildMark + "\n")
+		} else {
+			_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
+		}
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 type coverage struct {
@@ -316,7 +317,7 @@ type job struct {
 	scopeHash string
 	cost      float64
 	entered   map[string]bool     // scope keys the mutant runs entered
-	blind     bool                // a run did not record what it entered
+	blind     bool                // a run did not record all it entered or read
 	reads     map[string]bool     // what the mutant runs read (testLogReads)
 	whole     map[string]struct{} // binaries whose tests all ran (runMutant)
 	reason    string              // of a timeout
@@ -968,7 +969,10 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		}
 		_ = os.Remove(entered) // the runtime creates it as it starts
 		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
-		if !e.readEntered(entered, j.entered) {
+		// The testing package writes the test log out as m.Run() returns: a
+		// run that ended before (killed, a panic or an exit in a test) may
+		// have read what the log does not hold.
+		if !e.readEntered(entered, j.entered) || !r.ended {
 			j.blind = true
 		}
 		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
@@ -1056,15 +1060,20 @@ func (e *engine) testsUpTo(pkg string, names []string, test string) ([]string, f
 }
 
 // readEntered adds to entered the scopes a mutant run wrote to path (see
-// GOMUTATOR_ENTERED in rt.go); false if it wrote none: the process did not
-// start the runtime (or could not create the file).
+// GOMUTATOR_ENTERED in rt.go); false if it wrote none (the process did not
+// start the runtime, or could not create the file) or a process the tests
+// started wrote there: what it read is not in the run's test log.
 func (e *engine) readEntered(path string, entered map[string]bool) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
+	known := true
 	byRel := map[string][]string{}
 	for line := range strings.SplitSeq(string(b), "\n") {
+		if line == rtsrc.ChildMark {
+			known = false
+		}
 		i := strings.LastIndexByte(line, ' ') // a file name can hold spaces
 		if i < 0 {
 			continue
@@ -1083,7 +1092,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) bool {
 			entered[scopes[p]] = true
 		}
 	}
-	return true
+	return known
 }
 
 // beyond returns, with their hashes (hash), what of in not every

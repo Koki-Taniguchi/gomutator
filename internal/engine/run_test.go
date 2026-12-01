@@ -1144,6 +1144,44 @@ func TestWhatMutantRunsReadOrMiss(t *testing.T) {
 	}
 }
 
+// TestReadsNotLogged: the testing package writes the test log out as m.Run()
+// returns, and what the processes the tests start read is not in it: a
+// verdict whose runs ended another way or started an instrumented process
+// is not reused, as what they read is not known.
+func TestReadsNotLogged(t *testing.T) {
+	sub := func(m instrument.Mutant) bool { return m.Func == "Add" && m.Mutator == "ArithmeticOperator" }
+	code := func(c int) func(instrument.Mutant) int {
+		return func(m instrument.Mutant) int {
+			if sub(m) {
+				return c
+			}
+			return 0
+		}
+	}
+	for _, c := range []struct {
+		name, want string
+		set        func(f *fakeModule)
+	}{
+		{"a panic", Killed + "/", func(f *fakeModule) { f.exits = code(2) }},
+		{"an exit in a test", Killed + "/", func(f *fakeModule) { f.exits = code(1) }},
+		{"a timeout", Timeout + "/" + ReasonTimeLimit, func(f *fakeModule) { f.hangs = sub }},
+		{"a process the tests start", Survived + "/", func(f *fakeModule) { f.spawns = sub }},
+	} {
+		f := newFake(t, map[string]*fakePkg{"calc": calc()})
+		c.set(f)
+		if s := status(f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); s != c.want {
+			t.Errorf("%s: %s, want %s", c.name, s, c.want)
+		}
+		res := f.mustRun(nil)
+		if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Reused {
+			t.Errorf("%s: reused", c.name)
+		}
+		if m := find(t, res, "Pos", "EqualityOperator", "a >= 0"); !m.Reused {
+			t.Errorf("%s: another mutant not reused", c.name)
+		}
+	}
+}
+
 // TestEnteredUnderMutant: a verdict holds only while the functions its runs
 // entered beyond what its tests' fingerprints hash stay the same: a mutant
 // that turns a branch into code the original never runs.

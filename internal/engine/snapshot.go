@@ -113,11 +113,14 @@ type MutantState struct {
 	Hits      int64             `json:"hits,omitempty"`
 	// Entered are the scopes its runs entered beyond what the fingerprints
 	// of its killer or covering tests hash, with their hashes then; Blind is
-	// set when a run did not record them (the verdict is not reused).
+	// set when a run did not record them, or may not have recorded all it
+	// read (the verdict is not reused).
 	Entered map[string]string `json:"entered,omitempty"`
 	Blind   bool              `json:"blind,omitempty"`
 	// Reads are what its runs read beyond what the dry run saw its tests'
-	// binaries read, with their hashes then.
+	// binaries read, with their hashes then: what their test logs hold,
+	// written as m.Run() returns, without what the processes the tests
+	// start read.
 	Reads map[string]string `json:"reads,omitempty"`
 	// Whole is set when the binary's tests all ran (the tests selected
 	// failed without the mutant): Covering holds them all, and the verdict

@@ -186,9 +186,19 @@ func TestShop(t *testing.T) {
 		t.Errorf("sizes covered by %q", got)
 	}
 
+	// The runs that panic or hit a fatal error end before m.Run() writes the
+	// test log out: what they read is not known, and those mutants run
+	// again; the other verdicts are reused.
 	again := run(t, dir, nil)
-	if again.Ran != 0 || again.Decided != 0 {
-		t.Errorf("unchanged rerun ran %d and decided %d mutants", again.Ran, again.Decided)
+	var ran []string
+	for _, m := range again.Mutants {
+		if !m.Reused && m.Status != NoCoverage && m.Reason != ReasonNotInfected {
+			ran = append(ran, m.Func+" "+m.Replacement)
+		}
+	}
+	sort.Strings(ran)
+	if want := "(*Counter).N (removed);(*Counter).Next (removed);Largest 0;Largest len(sizes) + 1;Total sum / Discount(qty);var:sizes []string{}"; strings.Join(ran, ";") != want {
+		t.Errorf("unchanged rerun ran %q", ran)
 	}
 	sameVerdicts(t, again, cold)
 	// Nothing but the cache is written.
@@ -382,6 +392,12 @@ func TestResultLines(t *testing.T) {
 	}
 	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
 		t.Errorf("durations %v %v", res.durations, res.subDurs)
+	}
+	if res.ended {
+		t.Error("m.Run() returned before it printed FAIL")
+	}
+	if _, err := w.Write([]byte("FAIL\n")); err != nil || !res.ended {
+		t.Errorf("m.Run() printed FAIL: ended %v, %v", res.ended, err)
 	}
 }
 
@@ -910,6 +926,17 @@ func TestWhatOnlyTheMutantRuns(t *testing.T) {
 		{"gone", map[string]string{"calc/calc.go": f, "calc/hidden.go": "package calc\n\nfunc hidden() int { return 1 }\n",
 			"calc/calc_test.go": testF + "\nfunc TestB(t *testing.T) {\n\thidden()\n\tF(1)\n}\n"},
 			"calc/calc_test.go", "\nfunc TestB(t *testing.T) {\n\thidden()\n\tF(1)\n}\n", "", Survived, Killed},
+		// The test log is written out as m.Run() returns, and holds nothing
+		// of what the processes the tests start read.
+		{"read, then panic", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
+			"calc/hidden.go":    "package calc\n\nimport \"os\"\n\nfunc hidden() int {\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" {\n\t\tpanic(\"a\")\n\t}\n\treturn 1\n}\n",
+			"calc/calc_test.go": testF},
+			"calc/mode.txt", "a", "b", Killed, Survived},
+		{"read by a command", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
+			"calc/hidden.go":    "package calc\n\nimport (\n\t\"os/exec\"\n\t\"strconv\"\n)\n\nfunc hidden() int {\n\tout, _ := exec.Command(\"go\", \"run\", \"../cmd/probe\").Output()\n\tn, _ := strconv.Atoi(string(out))\n\treturn n\n}\n",
+			"cmd/probe/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" {\n\t\tfmt.Print(2)\n\t\treturn\n\t}\n\tfmt.Print(1)\n}\n",
+			"calc/calc_test.go": testF},
+			"calc/mode.txt", "a", "b", Killed, Survived},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := module(t, c.files)

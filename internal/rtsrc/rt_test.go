@@ -457,3 +457,27 @@ func TestEntered(t *testing.T) {
 		t.Error("recording without GOMUTATOR_ENTERED")
 	}
 }
+
+// TestEnteredByAChild: with GOMUTATOR_ENTERED, the process the engine
+// started writes nothing as it starts, and the processes it starts find
+// GOMUTATOR_CHILD set and write ChildMark: their reads are not in its test
+// log.
+func TestEnteredByAChild(t *testing.T) {
+	reset(t)
+	path := filepath.Join(t.TempDir(), "entered")
+	t.Setenv("GOMUTATOR_MODE", "")
+	t.Setenv("GOMUTATOR_ENTERED", path)
+	t.Setenv("GOMUTATOR_CHILD", "")
+	Dry = false
+	t.Cleanup(func() { enteredOut = nil })
+	configure()
+	_ = enteredOut.Close()
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 || os.Getenv("GOMUTATOR_CHILD") != "1" {
+		t.Errorf("the test binary: entered %q, %v, GOMUTATOR_CHILD %q", b, err, os.Getenv("GOMUTATOR_CHILD"))
+	}
+	configure()
+	_ = enteredOut.Close()
+	if b, err := os.ReadFile(path); err != nil || string(b) != ChildMark+"\n" {
+		t.Errorf("a process it started: entered %q, %v", b, err)
+	}
+}

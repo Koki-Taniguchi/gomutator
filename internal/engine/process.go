@@ -21,6 +21,7 @@ type procResult struct {
 	subDurs   map[string]float64 // subtest durations, by full name
 	elapsed   time.Duration
 	buf       []byte
+	ended     bool // m.Run() returned: it printed PASS or FAIL
 }
 
 func (r *procResult) tail() string {
@@ -58,6 +59,10 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 
 func (w *lineWriter) line(s string) {
 	s = strings.TrimPrefix(s, "\x16")
+	if s == "PASS" || s == "FAIL" {
+		w.res.ended = true
+		return
+	}
 	m := resultLine.FindStringSubmatch(s)
 	if m == nil {
 		return
