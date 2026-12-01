@@ -255,8 +255,13 @@ func TestTestsReadFrames(t *testing.T) {
 		"dot_test.go":                   true,
 		"broken_test.go plain_test.go":  true,
 	} {
-		if got := testsReadFrames(dir, strings.Fields(names)); got != want {
+		if got, _ := testsReadFrames(dir, strings.Fields(names)); got != want {
 			t.Errorf("%s: %v, want %v", names, got, want)
 		}
+	}
+	// Without a reader, the names the files use (a function of the package
+	// a test names may lead to one).
+	if _, used := testsReadFrames(dir, []string{"plain_test.go", "shadows_test.go"}); !used["TestP"] || !used["Caller"] || !used["testing"] {
+		t.Errorf("names %v", used)
 	}
 }

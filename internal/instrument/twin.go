@@ -132,11 +132,14 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 // or a function on the way to one, may also be called through a value: one
 // referred to as a value (var via = where, L{}.Where), a function literal
 // (wherever it is: a variable, what a function returns, what init sets), a
-// method (through an interface), or a test of the package that reads the
-// stack (TestsReadFrames), and then every function that calls a function
-// value (a variable, a field, a parameter, a call's result), an interface
-// method or reflect's Call may reach one. Frames a function of another
-// package reads (a logger's source) are not followed.
+// method (through an interface), a test of the package that reads the stack
+// (TestsReadFrames) or names one of the functions a reader is reached from
+// (TestNames: via = where in a test, or a test's function the package calls
+// through a value calling it), and then every function that calls a
+// function value (a variable, a field, a parameter, a call's result), an
+// interface method or reflect's Call may reach one. Frames a function of
+// another package reads (a logger's source) are not followed. It sets
+// pkg.Reaching.
 func framesSeen(pkg *Package) map[types.Object]bool {
 	callers := map[types.Object][]types.Object{} // a function -> the package's functions that refer to it
 	seen := map[types.Object]bool{}
@@ -204,10 +207,14 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 		}
 	}
 	walk()
+	var reaching []string
 	for fn := range seen {
 		recv := fn.Type().(*types.Signature).Recv() != nil
-		byValue = byValue || valued[fn] || recv
+		byValue = byValue || valued[fn] || recv || pkg.TestNames[fn.Name()]
+		reaching = append(reaching, fn.Name())
 	}
+	slices.Sort(reaching)
+	pkg.Reaching = slices.Compact(reaching)
 	for _, lit := range lits {
 		ast.Inspect(lit.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -300,6 +307,18 @@ func ReadsFrames(f *ast.File) bool {
 		return !found
 	})
 	return found
+}
+
+// Names returns the identifiers file f uses, for Package.TestNames.
+func Names(f *ast.File) []string {
+	var names []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			names = append(names, id.Name)
+		}
+		return true
+	})
+	return names
 }
 
 // readsFrames reports whether f reads the stack, with the functions' names.

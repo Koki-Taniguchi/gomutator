@@ -205,4 +205,7 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - The uninstrumented copies (twins) that run in place of a function without
   the active mutant: the copy adds a stack frame and has another name, which
   a test can see (`runtime.Caller`, a logger's source position); a kill is
-  confirmed by running the killer again without the copies.
+  confirmed by running the killer again without the copies. Whether a
+  function has none because a reader of the stack sees it (`framesSeen`,
+  which the package's test files also decide) is in its scope's hash, so no
+  verdict of a run that entered it is reused across a change of it.

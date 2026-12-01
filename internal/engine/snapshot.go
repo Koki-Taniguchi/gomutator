@@ -38,6 +38,7 @@ type PkgState struct {
 	InputHash string       `json:"inputHash"`
 	Files     []*FileState `json:"files"`
 	DeclHash  string       `json:"declHash"`
+	Reaching  []string     `json:"reaching,omitempty"` // instrument.Package's Reaching
 }
 
 // FileState is the instrumentation of one source file.

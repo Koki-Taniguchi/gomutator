@@ -676,6 +676,66 @@ func TestFramesReadInTests(t *testing.T) {
 	}
 }
 
+// TestFramesThroughTestNames: a test that puts the package's own reader of
+// the stack into its function value (via = where, without importing runtime
+// itself) keeps the copies away too; an edit of the test alone that starts
+// or stops doing so instruments the package again, and decides again what
+// ran the functions whose copies come or go.
+func TestFramesThroughTestNames(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nimport \"runtime\"\n\nfunc where() string {\n\tpc, _, _, _ := runtime.Caller(1)\n\treturn runtime.FuncForPC(pc).Name()\n}\n\n" +
+			"var via func() string\n\nfunc Name(n int) string {\n\tif n > 0 {\n\t\treturn via()\n\t}\n\treturn \"\"\n}\n\nfunc Double(x int) int { return x * 2 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc init() { via = func() string { return \"\" } }\n\n" +
+			"func TestDouble(t *testing.T) {\n\tif Double(2) != 4 && Name(1) == \"example.com/m/calc.Name\" {\n\t\tt.Fatal(Double(2))\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "Double", "ArithmeticOperator", "x / 2"); m.Status != Survived {
+		t.Errorf("x * 2 -> x / 2: %s, want Survived", m.Status)
+	}
+	test := filepath.Join(dir, "calc", "calc_test.go")
+	for i, c := range []struct{ from, to, want string }{
+		{"via = func() string { return \"\" }", "via = where", Killed},
+		{"via = where", "via = func() string { return \"\" }", Survived},
+	} {
+		edit(t, test, c.from, c.to)
+		cached := run(t, dir, nil)
+		fresh := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
+		if m := find(t, fresh, "Double", "ArithmeticOperator", "x / 2"); m.Status != c.want {
+			t.Fatalf("edit %d: x * 2 -> x / 2 without the cache %s, want %s", i, m.Status, c.want)
+		}
+		sameVerdicts(t, cached, fresh)
+	}
+}
+
+// TestFramesChangeWithTests: an edit of a test file that gives or takes a
+// function's copy (a benchmark that does not run starts reading the stack)
+// decides again what ran the function: a reader in another package (which
+// framesSeen does not follow) sees the copy's name or the function's.
+func TestFramesChangeWithTests(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"q/q.go":       "package q\n\nimport \"runtime\"\n\nfunc Where() string {\n\tpc, _, _, _ := runtime.Caller(1)\n\treturn runtime.FuncForPC(pc).Name()\n}\n",
+		"calc/calc.go": "package calc\n\nvar via func() string\n\nfunc Name(n int) string {\n\tif n > 0 {\n\t\treturn via()\n\t}\n\treturn \"\"\n}\n\nfunc Double(x int) int { return x * 2 }\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n\n\t\"example.com/m/q\"\n)\n\nfunc init() { via = q.Where }\n\n" +
+			"func TestDouble(t *testing.T) {\n\tif Double(2) != 4 && Name(1) == \"example.com/m/calc.Name\" {\n\t\tt.Fatal(Double(2))\n\t}\n}\n\n" +
+			"func BenchmarkUnused(b *testing.B) { _ = runtime.GOOS }\n",
+	})
+	run(t, dir, nil)
+	test := filepath.Join(dir, "calc", "calc_test.go")
+	for i, c := range []struct{ from, to, want string }{
+		{"_ = runtime.GOOS", "_, _, _, _ = runtime.Caller(0)", Killed}, // no copy of Name
+		{"_, _, _, _ = runtime.Caller(0)", "_ = runtime.GOOS", Survived},
+	} {
+		edit(t, test, c.from, c.to)
+		cached := run(t, dir, nil)
+		fresh := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
+		if m := find(t, fresh, "Double", "ArithmeticOperator", "x / 2"); m.Status != c.want {
+			t.Fatalf("edit %d: x * 2 -> x / 2 without the cache %s, want %s", i, m.Status, c.want)
+		}
+		sameVerdicts(t, cached, fresh)
+	}
+}
+
 // TestFileHash: a file's hash of this run or the last is taken while its
 // size, modification time and change time are the same; past an edit with
 // the modification time set back, the file is hashed again.

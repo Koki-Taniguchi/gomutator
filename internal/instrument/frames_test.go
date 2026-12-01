@@ -13,7 +13,14 @@ import (
 
 // framed returns the names of the functions of src whose frames a reader
 // of the stack may see (framesSeen): they get no uninstrumented copy.
-func framed(t *testing.T, src string, testsReadFrames bool) []string {
+// testNames are the identifiers the package's tests use.
+func framed(t *testing.T, src string, testsReadFrames bool, testNames ...string) []string {
+	names, _ := framedReaching(t, src, testsReadFrames, testNames...)
+	return names
+}
+
+// framedReaching is framed, with the Package's Reaching.
+func framedReaching(t *testing.T, src string, testsReadFrames bool, testNames ...string) (names, reaching []string) {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "p/p.go", src, 0)
@@ -25,12 +32,16 @@ func framed(t *testing.T, src string, testsReadFrames bool) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for fn := range framesSeen(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", AST: f}}, TestsReadFrames: testsReadFrames}) {
+	used := map[string]bool{}
+	for _, n := range testNames {
+		used[n] = true
+	}
+	p := &Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", AST: f}}, TestsReadFrames: testsReadFrames, TestNames: used}
+	for fn := range framesSeen(p) {
 		names = append(names, fn.Name())
 	}
 	slices.Sort(names)
-	return names
+	return names, p.Reaching
 }
 
 // TestFramesThroughValues: a reader of the stack can be reached through any
@@ -142,6 +153,58 @@ func (L) Where() string { return "x" }
 		src := "package p\n\nimport (\n\t\"reflect\"\n\t\"runtime\"\n)\n\nvar (\n\t_ = reflect.ValueOf\n\t_ = runtime.NumGoroutine\n)\n" + c.src + calls
 		if got := fmt.Sprint(framed(t, src, c.tests)); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// TestFramesThroughTests: a test file that names a function of the package
+// from which a reader of the stack is reached may put it into a value (via =
+// where) or call it from a function the package calls through one: every
+// function that calls one then sees frames, as when a test reads the stack
+// itself. Names of other functions do not count.
+func TestFramesThroughTests(t *testing.T) {
+	const src = `package p
+
+import "runtime"
+
+func where() string {
+	pc, _, _, _ := runtime.Caller(1)
+	return runtime.FuncForPC(pc).Name()
+}
+
+func helper() string { return where() }
+
+func plain() string { return "x" }
+
+var via func() string
+
+func Name(n int) string {
+	if n > 0 {
+		return via()
+	}
+	return ""
+}
+
+func Arg(g func() string) string { return g() }
+
+func Double(x int) int { return x * 2 }
+`
+	for _, c := range []struct {
+		names []string
+		want  string
+	}{
+		{nil, "[helper where]"},
+		{[]string{"where"}, "[Arg Name helper where]"},
+		{[]string{"p", "helper"}, "[Arg Name helper where]"},
+		{[]string{"plain", "Double", "via", "Name", "Arg", "runtime"}, "[helper where]"},
+	} {
+		got, reaching := framedReaching(t, src, false, c.names...)
+		if fmt.Sprint(got) != c.want {
+			t.Errorf("tests naming %v: %s, want %s", c.names, got, c.want)
+		}
+		// What the names count against, whatever they are.
+		if fmt.Sprint(reaching) != "[helper where]" {
+			t.Errorf("tests naming %v: reaching %v", c.names, reaching)
 		}
 	}
 }

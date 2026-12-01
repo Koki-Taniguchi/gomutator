@@ -165,8 +165,12 @@ type pkgData struct {
 	// package is left as it is.
 	lineBreak bool
 	// framesInTests: a test file of it reads the stack (instrument.Package's
-	// TestsReadFrames).
+	// TestsReadFrames); testNames, the identifiers its test files use
+	// (TestNames); reaching, instrument.Package's Reaching (hashInputs).
 	framesInTests bool
+	testNames     map[string]bool
+	reaching      []string
+	inputParts    []string // what inputHash hashes besides (hashInputs)
 }
 
 type engine struct {

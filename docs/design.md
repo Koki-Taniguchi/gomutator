@@ -66,11 +66,17 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   one (wherever it is: a variable, what a function returns, what `init`
   sets), when a method reaches one (an interface may call it), or when a test
   file of the package refers to one (`instrument.ReadsFrames`: a test can set
-  the package's function values or implement its interfaces), every function
-  that calls a function value (a variable, a field, a parameter, a call's
-  result), an interface method or reflect's `Call` is taken to reach it too.
-  Calls into another package (a logger's source position) are not followed:
-  the check below catches what they make a test fail.
+  the package's function values or implement its interfaces) or names a
+  function of the package a reader is reached from (`TestNames`, the test
+  files' identifiers: `via = where` in a test, or a test's function the
+  package calls through a value calling it), every function that calls a
+  function value (a variable, a field, a parameter, a call's result), an
+  interface method or reflect's `Call` is taken to reach it too. Calls into
+  another package (a logger's source position) are not followed: the check
+  below catches what they make a test fail. Whether a function has no copy
+  for this reason is in its scope's hash: an edit elsewhere (a test file
+  that starts reading the stack) that gives or takes its copy decides again
+  what ran it.
 - A copy is still a frame of its own with a name of its own, which a test can
   see deeper down (the function of a `slog` record's source, a caller a fixed
   number of frames up). The dry run has no copies, so such a test passes
