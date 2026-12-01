@@ -72,13 +72,8 @@ func (e *engine) instrument(ctx context.Context) error {
 	}
 	if len(need) > 0 {
 		e.logf("instrumenting %d of %d packages", len(need), e.targetCount())
-		if err := e.typecheck(ctx, need); err != nil {
+		if err := e.instrumentPkgs(ctx, need); err != nil {
 			return err
-		}
-		for _, d := range need {
-			if err := e.instrumentPkg(d); err != nil {
-				return err
-			}
 		}
 	}
 	for _, ip := range e.order {
@@ -193,9 +188,11 @@ func gcImporter(fset *token.FileSet, exports map[string]string) types.Importer {
 	})
 }
 
-// typecheck type-checks the packages from source, importing their
-// dependencies from the export data the go command builds.
-func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
+// instrumentPkgs type-checks the packages from source, importing their
+// dependencies from the export data the go command builds, and instruments
+// each in turn: its syntax and type information are let go before the next
+// is checked. A package that does not type-check is not mutated.
+func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 	exports := map[string]string{}
 	if imports := importsOf(need); len(imports) > 0 {
 		args := []string{"-export", "-json=ImportPath,Export,Error"}
@@ -252,23 +249,21 @@ func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
 		pkg, _ := conf.Check(d.list.ImportPath, fset, files, info)
 		if len(errs) > 0 {
 			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated, type checking failed: %s", d.list.ImportPath, errs[0]))
-			d.target = false
+			d.target, d.files = false, nil
 			continue
 		}
-		d.tpkg = &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}
+		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // instrumentPkg instruments a type-checked package and writes its overlay files.
-func (e *engine) instrumentPkg(d *pkgData) error {
-	if d.tpkg == nil {
-		d.files = nil
-		return nil
-	}
+func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
-	results := instrument.Instrument(d.tpkg, opts)
+	results := instrument.Instrument(tpkg, opts)
 	d.files = nil
 	for _, r := range results {
 		out := overlayFile(r.Rel)

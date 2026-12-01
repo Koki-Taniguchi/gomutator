@@ -140,10 +140,7 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 		d := e.pkgOfFile(at.rel)
 		if fs.result == nil {
 			// Instrumented in an earlier run: instrument again to map the error.
-			if err := e.typecheck(ctx, []*pkgData{d}); err != nil {
-				return err
-			}
-			if err := e.instrumentPkg(d); err != nil {
+			if err := e.instrumentPkgs(ctx, []*pkgData{d}); err != nil {
 				return err
 			}
 			e.indexScopes()
@@ -167,7 +164,7 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 		return fmt.Errorf("cannot build test binaries:\n%s", output)
 	}
 	for _, d := range touched {
-		if err := e.instrumentPkg(d); err != nil {
+		if err := e.instrumentPkgs(ctx, []*pkgData{d}); err != nil {
 			return err
 		}
 		e.setPkgState(d)

@@ -10,7 +10,7 @@ import (
 // twin) and returns their declarations, to be appended to the file. The
 // function's entry calls the twin unless the active mutant is one of its own,
 // so that a mutant run executes instrumented code only in the function that
-// holds the mutant.
+// holds the mutant. live are sorted by their start.
 func (c *collector) fastPaths(live []*site) string {
 	var out strings.Builder
 	for _, s := range live {
@@ -19,8 +19,8 @@ func (c *collector) fastPaths(live []*site) string {
 		}
 		from, to := c.fileOff(s.fn.Body.Lbrace), c.fileOff(s.fn.Body.Rbrace)
 		lo, hi := -1, -1
-		for _, t := range live {
-			if t.start <= from || t.start > to || len(t.mutants) == 0 {
+		for _, t := range startingIn(live, from+1, to) {
+			if len(t.mutants) == 0 {
 				continue
 			}
 			if lo < 0 || t.first < lo {

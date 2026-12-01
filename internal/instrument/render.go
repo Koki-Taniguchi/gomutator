@@ -38,7 +38,11 @@ func (r *renderer) emit(a, b, from int) {
 		r.buf.Write(r.src[pos:s.start])
 		begin := r.buf.Len()
 		r.render(s, i)
-		r.ranges = append(r.ranges, outRange{start: begin, end: r.buf.Len(), site: s})
+		keys := make([]string, len(s.mutants))
+		for k, m := range s.mutants {
+			keys[k] = m.Key
+		}
+		r.ranges = append(r.ranges, outRange{start: begin, end: r.buf.Len(), keys: keys})
 		for _, p := range s.needs {
 			r.usedAliases[p] = true
 		}

@@ -144,7 +144,6 @@ type pkgData struct {
 	tests      []*TestState
 	inputHash  string
 	declHash   string
-	tpkg       *instrument.Package
 }
 
 type engine struct {

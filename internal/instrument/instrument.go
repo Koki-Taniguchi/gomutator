@@ -97,12 +97,13 @@ type FileResult struct {
 
 	shift  int
 	ranges []outRange
-	sites  []*site
 }
 
+// outRange is where a site's instrumented text is in Out (before the shift),
+// with the keys of its mutants.
 type outRange struct {
 	start, end int
-	site       *site
+	keys       []string
 }
 
 // SitesAt returns the keys of the mutants of the innermost site whose
@@ -124,11 +125,7 @@ func (r *FileResult) SitesAt(line, col int) []string {
 	if best == nil {
 		return nil
 	}
-	var keys []string
-	for _, m := range best.site.mutants {
-		keys = append(keys, m.Key)
-	}
-	return keys
+	return best.keys
 }
 
 func offsetOf(b []byte, line, col int) int {
@@ -261,6 +258,5 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	res.Out = out
 	res.shift = hdr.Len()
 	res.ranges = r.ranges
-	res.sites = live
 	return res
 }

@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -453,6 +454,29 @@ func (R) Read(p []byte) (int, error) {
 	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true, 53: true} {
 		if (byLine[line] > 0) != want {
 			t.Errorf("line %d: %d literal mutants, want some: %v", line, byLine[line], want)
+		}
+	}
+}
+
+// TestStartingIn: the sites that start within a range, both ends included,
+// from sites sorted by their start.
+func TestStartingIn(t *testing.T) {
+	var byStart []*site
+	for _, start := range []int{1, 3, 3, 5, 8} {
+		byStart = append(byStart, &site{start: start})
+	}
+	for _, c := range []struct {
+		a, b int
+		want string
+	}{
+		{0, 0, "[]"}, {1, 1, "[1]"}, {2, 5, "[3 3 5]"}, {3, 3, "[3 3]"}, {6, 7, "[]"}, {5, 100, "[5 8]"}, {9, 9, "[]"},
+	} {
+		var got []int
+		for _, s := range startingIn(byStart, c.a, c.b) {
+			got = append(got, s.start)
+		}
+		if fmt.Sprint(got) != c.want {
+			t.Errorf("%d..%d: %v, want %s", c.a, c.b, got, c.want)
 		}
 	}
 }

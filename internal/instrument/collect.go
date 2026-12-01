@@ -1259,6 +1259,8 @@ func (c *collector) finalize() {
 	order := make([]*site, len(c.sites))
 	copy(order, c.sites)
 	sort.SliceStable(order, func(i, j int) bool { return order[i].depth > order[j].depth })
+	byStart := slices.Clone(c.sites)
+	slices.SortStableFunc(byStart, func(a, b *site) int { return a.start - b.start })
 	for _, s := range order {
 		for k, op := range s.ops {
 			// Left sides of assignments and returned values are written
@@ -1268,7 +1270,7 @@ func (c *collector) finalize() {
 			}
 			// An inlined operand is written several times: it must have no
 			// sites and no line breaks (lines are kept).
-			if op.pure && !c.hasSites(op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
+			if op.pure && !hasSites(byStart, op.a, op.b, s) && !bytes.ContainsRune(c.file.Src[op.a:op.b], '\n') {
 				op.inline = true
 				continue
 			}
@@ -1306,13 +1308,23 @@ func (c *collector) finalize() {
 	c.sites = live
 }
 
-func (c *collector) hasSites(a, b int, self *site) bool {
-	for _, t := range c.sites {
-		if t != self && !t.dropped && !t.insert && t.start >= a && t.end <= b {
+// hasSites reports whether a site other than self, not dropped nor an
+// insertion, lies within a..b; byStart are the sites by their start.
+func hasSites(byStart []*site, a, b int, self *site) bool {
+	for _, t := range startingIn(byStart, a, b) {
+		if t != self && !t.dropped && !t.insert && t.end <= b {
 			return true
 		}
 	}
 	return false
+}
+
+// startingIn returns the sites of byStart (sorted by their start) that start
+// in a..b.
+func startingIn(byStart []*site, a, b int) []*site {
+	i := sort.Search(len(byStart), func(i int) bool { return byStart[i].start >= a })
+	j := i + sort.Search(len(byStart)-i, func(k int) bool { return byStart[i+k].start > b })
+	return byStart[i:j]
 }
 
 func untypedShift(info *types.Info, e ast.Expr) bool {
