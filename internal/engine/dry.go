@@ -249,11 +249,11 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		return nil, ctx.Err()
 	}
 	if r.exit != 0 || r.err != nil {
-		msg := fmt.Sprintf("%s: %v (exit %d)", ip, ErrBaseline, r.exit)
+		failing := ""
 		if len(r.failed) > 0 {
-			msg += "; failing tests: " + strings.Join(r.failed, ", ")
+			failing = "; failing tests: " + strings.Join(r.failed, ", ")
 		}
-		return nil, fmt.Errorf("%s\n%s", msg, r.tail())
+		return nil, fmt.Errorf("%s: %w (exit %d)%s\n%s", ip, ErrBaseline, r.exit, failing, r.tail())
 	}
 	dr, err := e.parseDry(out)
 	if err != nil {
@@ -312,7 +312,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 				continue
 			}
 			key := func(i int) string {
-				if i < len(keys[fi]) {
+				if 0 <= i && i < len(keys[fi]) {
 					return keys[fi][i]
 				}
 				return ""
@@ -329,7 +329,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 					cur.infected[k] = true
 				}
 			case 'S':
-				if l < len(scopes[fi]) && scopes[fi][l] != "" {
+				if 0 <= l && l < len(scopes[fi]) && scopes[fi][l] != "" {
 					cur.scopes[scopes[fi][l]] = true
 				}
 			case 'C':
@@ -438,7 +438,7 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 						dt.infected[keys[fi][l]] = true
 					}
 				case "S":
-					if l < len(scopes[fi]) && scopes[fi][l] != "" {
+					if 0 <= l && l < len(scopes[fi]) && scopes[fi][l] != "" {
 						dt.scopes[scopes[fi][l]] = true
 					}
 				}

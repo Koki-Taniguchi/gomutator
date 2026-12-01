@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
@@ -34,10 +36,26 @@ type fakeModule struct {
 	// fails returns the tests, among those run, that fail with mutant m
 	// active; nil means none fail.
 	fails func(m instrument.Mutant, run []string) []string
+	// hangs reports whether mutant m's runs time out.
+	hangs func(m instrument.Mutant) bool
+	// twinBreaks is a test that fails while the uninstrumented copies of
+	// the functions (twins) run, with a mutant or without.
+	twinBreaks string
+	dryFails   []string // tests that fail in the dry run
+	// compileError names a mutant ("Func Mutator Replacement") whose site
+	// the compiler rejects, until it is left out.
+	compileError string
+	// onRun is called before each mutant run, with how many came before.
+	onRun   func(n int)
+	ctx     context.Context   // of the runs; Background if nil
+	env     map[string]string // what go env reports, besides GOMOD and the others
+	listErr string            // a package error go list reports for the packages given
+	changes *gitdiff.Changes  // what git diff reports; an error if nil
 
-	mu   sync.Mutex
-	e    *engine
-	runs []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
+	mu         sync.Mutex
+	e          *engine
+	runs       []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
+	mutantRuns int
 }
 
 type fakePkg struct {
@@ -81,10 +99,20 @@ func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
 	}
 	e := newEngine(cfg)
 	e.goRun, e.runBin = f.goRun, f.runBin
+	e.diff = func(context.Context, string, string) (*gitdiff.Changes, error) {
+		if f.changes == nil {
+			return nil, errors.New("git diff: not a git repository")
+		}
+		return f.changes, nil
+	}
 	f.mu.Lock()
-	f.e, f.runs = e, nil
+	f.e, f.runs, f.mutantRuns = e, nil, 0
 	f.mu.Unlock()
-	return e.run(context.Background())
+	ctx := f.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.run(ctx)
 }
 
 // mustRun is run, failing the test on an error.
@@ -120,12 +148,17 @@ func (f *fakeModule) ran(prefix string) []string {
 func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []byte, err error) {
 	switch args[0] {
 	case "env":
-		b, _ := json.Marshal(map[string]string{"GOMOD": filepath.Join(f.root, "go.mod"), "GOVERSION": "go1.27", "GOROOT": "/goroot", "GOMODCACHE": "/modcache"})
+		env := map[string]string{"GOMOD": filepath.Join(f.root, "go.mod"), "GOVERSION": "go1.27", "GOROOT": "/goroot", "GOMODCACHE": "/modcache"}
+		maps.Copy(env, f.env)
+		b, _ := json.Marshal(env)
 		return b, nil, nil
 	case "list":
 		return f.list(args[1:]), nil, nil
 	case "test":
-		return nil, nil, f.build(args[1:])
+		if out := f.build(args[1:]); out != "" {
+			return nil, []byte(out), errors.New("exit status 1")
+		}
+		return nil, nil, nil
 	}
 	return nil, []byte("unexpected"), fmt.Errorf("fake go %v", args)
 }
@@ -165,6 +198,9 @@ func (f *fakeModule) list(args []string) []byte {
 			continue
 		}
 		lp := &listPkg{ImportPath: fakeModPath + "/" + dir, Name: path.Base(dir), Dir: filepath.Join(f.root, dir), Module: main, DepOnly: !given[dir]}
+		if f.listErr != "" && given[dir] {
+			lp.Error = &struct{ Err string }{f.listErr}
+		}
 		for _, name := range slices.Sorted(maps.Keys(p.src)) {
 			switch {
 			case !strings.HasSuffix(name, "_test.go"):
@@ -187,8 +223,9 @@ func (f *fakeModule) list(args []string) []byte {
 	return out
 }
 
-// build answers go test -c -o dir/ packages: an empty file per binary.
-func (f *fakeModule) build(args []string) error {
+// build answers go test -c -o dir/ packages: an empty file per binary, but
+// for the package compileError is in, which gets the compiler's errors.
+func (f *fakeModule) build(args []string) (stderr string) {
 	var dir string
 	var pkgs []string
 	for i := 0; i < len(args); i++ {
@@ -203,12 +240,47 @@ func (f *fakeModule) build(args []string) error {
 		}
 	}
 	f.record("build " + strings.Join(pkgs, " "))
+	out, rel := f.rejected()
 	for _, ip := range pkgs {
+		if out != "" && path.Dir(rel) == strings.TrimPrefix(ip, fakeModPath+"/") {
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(dir, binaryName(ip)), nil, 0o755); err != nil {
-			return err
+			f.t.Fatal(err)
 		}
 	}
-	return nil
+	return out
+}
+
+// rejected returns the compiler's error for the site of compileError while
+// its overlay renders it ("<overlay file>:line:col: ..."), and the file.
+func (f *fakeModule) rejected() (out, rel string) {
+	if f.compileError == "" {
+		return "", ""
+	}
+	f.mu.Lock()
+	e := f.e
+	f.mu.Unlock()
+	for _, fs := range e.fileByRel {
+		for _, m := range fs.Mutants {
+			if m.Func+" "+m.Mutator+" "+m.Replacement != f.compileError || e.disabled[m.Key] {
+				continue
+			}
+			out := e.overlay[filepath.Join(f.root, filepath.FromSlash(fs.Rel))]
+			b, err := os.ReadFile(out)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			i := strings.Index(string(b), fmt.Sprintf(".V(%d, ", m.Local))
+			if i < 0 {
+				return "", ""
+			}
+			line := strings.Count(string(b[:i]), "\n") + 1
+			col := i - strings.LastIndexByte(string(b[:i]), '\n')
+			return fmt.Sprintf("# %s\n%s:%d:%d: cannot use x (untyped string constant) as int value\n", fakeModPath, out, line, col), fs.Rel
+		}
+	}
+	return "", ""
 }
 
 var fakeTestFunc = regexp.MustCompile(`(?m)^func ((?:Test|Example|Fuzz)\w*)\(`)
@@ -229,7 +301,7 @@ func (f *fakeModule) tests(dir string) []string {
 
 // runBin runs a fake test binary of the package in dir: a dry run writes the
 // records the runtime would, a mutant run fails the tests fails says.
-func (f *fakeModule) runBin(_ context.Context, _ string, args []string, dir string, env []string, _ time.Duration) *procResult {
+func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir string, env []string, _ time.Duration) *procResult {
 	f.mu.Lock()
 	e := f.e
 	f.mu.Unlock()
@@ -271,21 +343,42 @@ func (f *fakeModule) runBin(_ context.Context, _ string, args []string, dir stri
 			f.t.Error(err)
 		}
 		for _, t := range run {
+			if slices.Contains(f.dryFails, t) {
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
+				res.exit = 1
+				continue
+			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (%.2fs)\n", t, f.pkgs[rel].durations[t])
 		}
 	case getenv("GOMUTATOR_ACTIVE") != "":
 		file, local, _ := strings.Cut(getenv("GOMUTATOR_ACTIVE"), "#")
-		n, _ := strconv.Atoi(local)
+		l, _ := strconv.Atoi(local)
 		var m instrument.Mutant
 		for _, x := range e.fileByRel[file].Mutants {
-			if x.Local == n {
+			if x.Local == l {
 				m = x
 			}
 		}
 		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, filter))
+		f.mu.Lock()
+		n := f.mutantRuns
+		f.mutantRuns++
+		f.mu.Unlock()
+		if f.onRun != nil {
+			f.onRun(n)
+		}
+		if ctx.Err() != nil {
+			return &procResult{exit: -1, err: ctx.Err()}
+		}
+		if f.hangs != nil && f.hangs(m) {
+			return &procResult{exit: -1, timedOut: true}
+		}
 		var failing []string
 		if f.fails != nil {
 			failing = f.fails(m, run)
+		}
+		if getenv("GOMUTATOR_NOTWIN") == "" {
+			failing = append(failing, f.twinBreaks)
 		}
 		for _, t := range run {
 			if slices.Contains(failing, t) {
@@ -296,8 +389,14 @@ func (f *fakeModule) runBin(_ context.Context, _ string, args []string, dir stri
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
 		}
 	default:
-		f.record(fmt.Sprintf("base %s %s", rel, filter))
+		twins := getenv("GOMUTATOR_NOTWIN") == ""
+		f.record(fmt.Sprintf("base %s %s twins %v", rel, filter, twins))
 		for _, t := range run {
+			if t == f.twinBreaks && twins {
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
+				res.exit = 1
+				break
+			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
 		}
 	}
@@ -320,7 +419,7 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	calls := func(fns []string) {
 		for i, fs := range files {
 			for _, m := range fs.Mutants {
-				if slices.Contains(fns, m.Func) {
+				if m.Local >= 0 && slices.Contains(fns, m.Func) {
 					fmt.Fprintf(&b, "H %d %d 1\n", i, m.Local)
 					if m.Weak {
 						fmt.Fprintf(&b, "I %d %d 1\n", i, m.Local)
@@ -341,7 +440,9 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	}
 	for i, fs := range files {
 		for _, m := range fs.Mutants {
-			fmt.Fprintf(&b, "C %d %d 1\n", i, m.Local)
+			if m.Local >= 0 {
+				fmt.Fprintf(&b, "C %d %d 1\n", i, m.Local)
+			}
 		}
 	}
 	b.WriteString("E\n")

@@ -183,10 +183,11 @@ type engine struct {
 	procErr                       error                   // a test binary that did not start; stops the run
 
 	// What the engine runs outside its process: the go command in the
-	// module root (execGo), and test binaries (runProcess). The tests pass
-	// fakes.
+	// module root (execGo), test binaries (runProcess), git (gitdiff.Diff).
+	// The tests pass fakes.
 	goRun  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 	runBin func(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult
+	diff   func(ctx context.Context, dir, ref string) (*gitdiff.Changes, error) // gitdiff.Diff
 }
 
 // Run runs mutation testing.
@@ -216,7 +217,7 @@ func newEngine(cfg Config) *engine {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") })
 	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
 		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{},
-		runBin: runProcess}
+		runBin: runProcess, diff: gitdiff.Diff}
 	e.goRun = e.execGo
 	return e
 }
@@ -239,7 +240,7 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 
 	var changes *gitdiff.Changes
 	if e.cfg.Since != "" {
-		changes, err = gitdiff.Diff(ctx, e.root, e.cfg.Since)
+		changes, err = e.diff(ctx, e.root, e.cfg.Since)
 		if err != nil {
 			return nil, err
 		}

@@ -50,6 +50,10 @@ func TestParseDry(t *testing.T) {
 		"H 1 0 1", // a file not instrumented
 		"H 7 0 1",
 		"H 0 1",
+		"H 0 -1 1", // indices are never negative
+		"I 0 -1 1",
+		"S 0 -1 1",
+		"C 0 -1 1",
 		"",
 		"T TestB",
 		"T TestA",
