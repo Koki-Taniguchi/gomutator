@@ -251,3 +251,62 @@ func TestKeepCoverage(t *testing.T) {
 		t.Error("the snapshot's test changed")
 	}
 }
+
+// TestMergeDry: what a binary's dry run records for its tests and for the
+// binary.
+func TestMergeDry(t *testing.T) {
+	setSlowTest(t, 1)
+	dt := func(keys ...string) *dryTest {
+		d := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+		for _, k := range keys {
+			d.reached[k], d.infected[k], d.scopes["s/"+k] = true, true, true
+		}
+		return d
+	}
+	merge := func(names []string, wall float64) *engine {
+		snap := newSnapshot()
+		snap.Binaries["m/p"] = &BinaryState{Reads: map[string]string{"env:OLD": "old"}}
+		e := &engine{snap: snap, next: newSnapshot(), hits: map[string]int64{"k1": 10, "k2": 1}, env: []string{"NEW=1"},
+			modOf: map[string]string{"x.org/y": "x.org/y@v1"}, testDeps: map[string][]string{"m/p": {"x.org/y"}},
+			pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{
+				{Name: "TestA", File: "p/a_test.go", Line: 3, Hash: "ha"}, {Name: "TestB", Hash: "hb"}, {Name: "TestC"}}}}}
+		e.mergeDry("m/p", names, &dryResult{
+			files:     []string{"p/p.go"},
+			tests:     map[string]*dryTest{"TestA": dt("k1"), "TestB": dt("k2"), "TestB/x": dt("k2"), "TestB/y": dt(), "": dt("init")},
+			order:     []string{"TestA", "TestB/x", "TestB/y", "TestB"},
+			subDurs:   map[string]float64{"TestB/x": 1.2, "TestB/y": 0.7},
+			durations: map[string]float64{"TestA": 0.5, "TestB": 2},
+			wall:      wall,
+			counts:    map[string]int64{"k1": 5, "k2": 7},
+			reads:     map[string]bool{"env:NEW": true},
+		})
+		return e
+	}
+	e := merge([]string{"TestA", "TestB"}, 3)
+	a, b := e.next.Tests["m/p#TestA"], e.next.Tests["m/p#TestB"]
+	if got := fmt.Sprintf("%s %s %s:%d %s %v %v %v %v %v", a.Pkg, a.Name, a.File, a.Line, a.Hash, a.Duration, a.Reached, a.Infected, a.Scopes, a.Subs); got != "m/p TestA p/a_test.go:3 ha 0.5 [k1] [k1] [s/k1] []" {
+		t.Errorf("TestA: %s", got)
+	}
+	if len(b.Subs) != 2 || b.Subs[0].Name != "x" || b.Subs[1].Duration != 0.7 || b.Duration != 2 {
+		t.Errorf("TestB: %+v", b)
+	}
+	if e.next.Tests["m/p#TestC"] != nil {
+		t.Error("TestC did not run")
+	}
+	bin := e.next.Binaries["m/p"]
+	if got := fmt.Sprintf("%v %v %v %v %v", bin.Files, bin.Reached, bin.Infected, bin.Scopes, bin.Startup); got != "[p/p.go] [init] [init] [s/init] 0.5" {
+		t.Errorf("binary: %s", got)
+	}
+	if fmt.Sprint(bin.Reads) != fmt.Sprintf("map[env:NEW:%s env:OLD:old]", hashStrings("1")) || bin.Modules != e.binModules("m/p") || bin.Modules == hashStrings() {
+		t.Errorf("binary reads %v, modules %s", bin.Reads, bin.Modules)
+	}
+	if fmt.Sprint(e.hits) != "map[k1:10 k2:7]" {
+		t.Errorf("hits %v", e.hits)
+	}
+	// All the tests ran: what they read before is not kept; the binary's
+	// startup is never negative.
+	bin = merge([]string{"TestA", "TestB", "TestC"}, 2).next.Binaries["m/p"]
+	if _, ok := bin.Reads["env:OLD"]; ok || bin.Startup != 0 {
+		t.Errorf("all tests: reads %v, startup %v", bin.Reads, bin.Startup)
+	}
+}

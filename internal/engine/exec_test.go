@@ -2,9 +2,12 @@ package engine
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
@@ -134,5 +137,118 @@ func TestCollectResults(t *testing.T) {
 	r = run(nil, nil)
 	if r.Ran != 0 || r.Decided != 1 || r.Reused != 5 {
 		t.Errorf("from the cache: ran %d, decided %d, reused %d", r.Ran, r.Decided, r.Reused)
+	}
+}
+
+// TestCarryOver: what the snapshot knows of packages this run was not given
+// is kept, and nothing this run decided is replaced.
+func TestCarryOver(t *testing.T) {
+	snap := newSnapshot()
+	other := &PkgState{Files: []*FileState{{Rel: "o/o.go", Mutants: []instrument.Mutant{{Key: "o1"}, {Key: "o2"}, {Key: "o3"}}}}}
+	snap.Packages = map[string]*PkgState{"m/p": {}, "m/o": other, "m/done": {}}
+	snap.Mutants = map[string]*MutantState{"o1": {Status: Killed}, "o2": {Status: Survived}, "p1": {Status: Killed}}
+	snap.Tests = map[string]*TestState{"m/p#TestP": {Pkg: "m/p"}, "m/o#TestO": {Pkg: "m/o"}, "m/o#TestNow": {Pkg: "m/o"}}
+	snap.Binaries = map[string]*BinaryState{"m/p": {}, "m/o": {}, "m/now": {}}
+	next := newSnapshot()
+	donePkg, nowTest, nowBin, nowMutant := &PkgState{}, &TestState{Pkg: "m/o"}, &BinaryState{}, &MutantState{Status: Timeout}
+	next.Packages["m/done"], next.Tests["m/o#TestNow"], next.Binaries["m/now"], next.Mutants["o2"] = donePkg, nowTest, nowBin, nowMutant
+	e := &engine{snap: snap, next: next, pkgs: map[string]*pkgData{"m/p": {}}}
+	e.carryOver()
+	if fmt.Sprint(slices.Sorted(maps.Keys(next.Packages))) != "[m/done m/o]" || next.Packages["m/o"] != other || next.Packages["m/done"] != donePkg {
+		t.Errorf("packages %v", next.Packages)
+	}
+	if len(next.Mutants) != 2 || next.Mutants["o1"] != snap.Mutants["o1"] || next.Mutants["o2"] != nowMutant {
+		t.Errorf("mutants %v", next.Mutants)
+	}
+	if fmt.Sprint(slices.Sorted(maps.Keys(next.Tests))) != "[m/o#TestNow m/o#TestO]" || next.Tests["m/o#TestNow"] != nowTest {
+		t.Errorf("tests %v", next.Tests)
+	}
+	if fmt.Sprint(slices.Sorted(maps.Keys(next.Binaries))) != "[m/now m/o]" || next.Binaries["m/now"] != nowBin {
+		t.Errorf("binaries %v", next.Binaries)
+	}
+}
+
+// TestCachedVerdicts: a run where nothing changed reports the cached
+// verdicts only if every mutant in scope has one that still holds.
+func TestCachedVerdicts(t *testing.T) {
+	ms := []instrument.Mutant{
+		{Key: "killed", Scope: "a.go#F", File: "a.go", Line: 1, EndLine: 1},
+		{Key: "weak", Scope: "a.go#F", File: "a.go", Line: 2, EndLine: 2, Weak: true},
+		{Key: "noCov", Scope: "a.go#F", File: "a.go", Line: 3, EndLine: 3},
+		{Key: "notInf", Scope: "a.go#F", File: "a.go", Line: 4, EndLine: 4, Weak: true},
+		{Key: "accepted", Scope: "a.go#F", File: "a.go", Line: 5, EndLine: 5},
+		{Key: "ce", Scope: "a.go#F", File: "a.go", Line: 6, EndLine: 6, CompileError: true},
+		{Key: "far", Scope: "a.go#G", File: "a.go", Line: 90, EndLine: 90},
+	}
+	build := func() *engine {
+		next := newSnapshot()
+		next.Tests["m/p#TestA"] = &TestState{Pkg: "m/p", Hash: "a", Reached: []string{"killed", "weak", "notInf"}, Infected: []string{"weak"}}
+		next.Tests["m/p#TestB"] = &TestState{Pkg: "m/p", Hash: "b", Reached: []string{"killed", "weak", "far"}}
+		e := &engine{next: next, order: []string{"m/p"}, scopeHash: map[string]string{"a.go#F": "f", "a.go#G": "g"},
+			pkgs:     map[string]*pkgData{"m/p": {list: &listPkg{TestGoFiles: []string{"a_test.go"}}, files: []*FileState{{Rel: "a.go", Mutants: ms}}}},
+			accepted: map[string]string{"accepted": "same"}}
+		e.fingerprint()
+		fp := func(id string) string { return next.Tests[id].Fingerprint }
+		next.Mutants = map[string]*MutantState{
+			"killed": {Status: Killed, Killer: "m/p#TestB", ScopeHash: "f", Covering: map[string]string{"m/p#TestB": fp("m/p#TestB")}},
+			"weak":   {Status: Survived, ScopeHash: "f", Covering: map[string]string{"m/p#TestA": fp("m/p#TestA")}},
+			"noCov":  {Status: NoCoverage},
+			"notInf": {Status: Survived, Reason: ReasonNotInfected},
+			"far":    {Status: Survived, ScopeHash: "g", Covering: map[string]string{"m/p#TestB": fp("m/p#TestB")}},
+		}
+		return e
+	}
+	if !build().cachedVerdicts(nil) {
+		t.Error("every verdict holds: not reused")
+	}
+	for _, c := range []struct {
+		name   string
+		change func(e *engine)
+	}{
+		{"no verdict", func(e *engine) { delete(e.next.Mutants, "killed") }},
+		{"its function changed", func(e *engine) { e.scopeHash["a.go#F"] = "f2" }},
+		{"its killer changed", func(e *engine) { e.next.Tests["m/p#TestB"].Hash = "b2" }},
+		{"a test that infects a weak survivor changed", func(e *engine) { e.next.Tests["m/p#TestA"].Hash = "a2" }},
+		{"a survivor that a new test reaches", func(e *engine) { e.next.Tests["m/p#TestA"].Reached = append(e.next.Tests["m/p#TestA"].Reached, "far") }},
+		{"a mutant no longer accepted", func(e *engine) { delete(e.accepted, "accepted") }},
+	} {
+		e := build()
+		c.change(e)
+		if e.cachedVerdicts(nil) {
+			t.Errorf("%s: reused", c.name)
+		}
+	}
+	// What is outside the diff given needs no verdict.
+	e := build()
+	delete(e.next.Mutants, "far")
+	changes := &gitdiff.Changes{Ranges: map[string][][2]int{"a.go": {{1, 10}}}}
+	if !e.cachedVerdicts(changes) {
+		t.Error("a mutant outside the diff without a verdict: not reused")
+	}
+}
+
+// TestCoverageIndex: the tests that reach and infect each mutant, and the
+// tests of each binary; what a binary's initialization reached counts for
+// all its tests.
+func TestCoverageIndex(t *testing.T) {
+	next := newSnapshot()
+	next.Tests["m/p#TestB"] = &TestState{Pkg: "m/p", Reached: []string{"k1", "k2"}, Infected: []string{"k1"}}
+	next.Tests["m/p#TestA"] = &TestState{Pkg: "m/p", Reached: []string{"k1"}}
+	next.Tests["m/q#TestQ"] = &TestState{Pkg: "m/q", Reached: []string{"k1", "init"}, Infected: []string{"init"}}
+	next.Tests["m/old#TestOld"] = &TestState{Pkg: "m/old", Reached: []string{"k1"}}
+	next.Binaries["m/p"] = &BinaryState{Reached: []string{"init", "k2"}, Infected: []string{"init"}}
+	next.Binaries["m/old"] = &BinaryState{Reached: []string{"init"}}
+	tested := &listPkg{TestGoFiles: []string{"x_test.go"}}
+	e := &engine{next: next, order: []string{"m/p"},
+		pkgs: map[string]*pkgData{"m/p": {list: tested, files: []*FileState{{Mutants: []instrument.Mutant{{Key: "k1"}, {Key: "init"}}}}}, "m/q": {list: tested}, "m/old": {list: &listPkg{}}}}
+	c := e.coverageIndex()
+	if got := fmt.Sprint(c.reached); got != "map[init:[m/p#TestA m/p#TestB m/q#TestQ] k1:[m/p#TestA m/p#TestB m/q#TestQ] k2:[m/p#TestA m/p#TestB]]" {
+		t.Errorf("reached %s", got)
+	}
+	if got := fmt.Sprint(c.infected); got != "map[init:[m/p#TestA m/p#TestB m/q#TestQ] k1:[m/p#TestB]]" {
+		t.Errorf("infected %s", got)
+	}
+	if got := fmt.Sprint(c.testsOf); got != "map[m/p:[m/p#TestA m/p#TestB] m/q:[m/q#TestQ]]" {
+		t.Errorf("tests of binaries %s", got)
 	}
 }
