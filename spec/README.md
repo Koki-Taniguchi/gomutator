@@ -87,15 +87,20 @@ The model makes these assumptions explicit. The Go code has to make them true.
   outside the model. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
   run saw its binary read is kept the same way (`MutantState.Reads`). The
   test log is written out as `m.Run()` returns, and holds nothing of what
-  the processes the tests start read: a run that ended before (a panic
-  outside a test's goroutine, a kill, an `os.Exit` in a test; a panic in a
-  test, or in a literal given to `t.Run`, fails the test and the run goes
-  on, as `-test.failfast` would after a failure; the runtime notes `m.Run()`'s return and its
-  code in the record, whatever the tests print), that started an
+  the processes the tests start read: a run that ended before (a panic, a
+  kill, an `os.Exit` in a test; the runtime notes `m.Run()`'s return and
+  its code in the record, whatever the tests print), that started an
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`
   too, as does one that called `m.Run()` twice (the log holds the first
   call's reads; such a binary's dry run runs every time, as with `Children`;
+  a run that ended at the panic of a test, or of a literal given to `t.Run`,
+  which no cleanup of it skipped (the runtime notes both), is the exception
+  when the mutant is killed: one more run recovers the panic for the
+  records only, and its records and test log stand for the runs', which
+  decide the verdict as go test has it; up to the panic, it is the same run
+  (it recovered none before; its cleanups run before the test fails, as go
+  test runs them), after it a superset, which reaches `m.Run()`'s return;
   the calls are what `testing.M` counted, however the test files make them:
   through an interface too),
   and one that left no log to read, or one cut short (`TestMain` removed or

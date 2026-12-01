@@ -971,32 +971,50 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	// mutantRun runs the tests with the mutant active (and extra in the
+	// environment), adds what the run entered and read to the job's, and
+	// returns it with its records; cleared reports that it found no file of
+	// an earlier run, logged that its test log is whole.
+	mutantRun := func(timeout time.Duration, extra ...string) (r *procResult, rec record, cleared, logged bool) {
+		// The runtime creates the one as it starts, testing the other as
+		// m.Run() does: what is there from an earlier run, or process, must
+		// not pass for this one's.
+		r = e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), append(slices.Clip(env), extra...), timeout, func() {
+			cleared = removeStale(entered) && removeStale(testLog)
+		})
+		r.selectedOnly(names)
+		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
+		maps.Copy(j.reads, reads)
+		return r, e.readEntered(entered, j.entered), cleared, logged
+	}
+	var died []string // the tests whose panic ended a run
 	run := func(mutant bool, timeout time.Duration) *procResult {
 		if !mutant {
 			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout, nil)
 			r.selectedOnly(names)
 			return r
 		}
-		// The runtime creates the one as it starts, testing the other as
-		// m.Run() does: what is there from an earlier run, or process, must
-		// not pass for this one's.
-		var cleared bool
-		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout, func() {
-			cleared = removeStale(entered) && removeStale(testLog)
-		})
-		r.selectedOnly(names)
+		r, rec, cleared, logged := mutantRun(timeout)
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code
 		// after it, if it decided the exit code (a leak check, a file).
-		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
-		ran, fails, ok := e.readEntered(entered, j.entered)
-		if !cleared || !ok || r.exit != ran || !logged {
+		switch p := rec.diedAt(); {
+		case cleared && logged && rec.complete() && r.exit == rec.ran:
+			r.fromRecords(rec.fails)
+		case cleared && p != "" && !r.timedOut && r.exit != 0:
+			// go test ended at p's panic: p failed, and its parents. If the
+			// mutant is killed, a run that recovers the panic holds what
+			// this one read (below).
+			failed := append(rec.fails, p)
+			if top, _, sub := strings.Cut(p, "/"); sub {
+				failed = append(failed, top)
+			}
+			r.fromRecords(failed)
+			died = append(died, p)
+		default:
 			j.blind = true
-		} else {
-			r.fromRecords(fails)
 		}
-		maps.Copy(j.reads, reads)
 		return r
 	}
 	e.mu.Lock()
@@ -1004,6 +1022,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	e.mu.Unlock()
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
 	j.reason = v.reason
+	if len(died) > 0 && (v.status != Killed || !e.recordPanic(mutantRun, died, v.timeout)) {
+		j.blind = true
+	}
 	switch {
 	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, args, worker, v.timeout):
 		// The copies failed the binary outside any test (its TestMain sees
@@ -1061,6 +1082,24 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	return v.status, v.killer, v.own
 }
 
+// recordPanic runs a killed mutant's tests once more, recovering the tests'
+// panics (GOMUTATOR_RECOVER), for what the runs that ended at a panic (died)
+// read: testing writes the test log out as m.Run() returns. Up to the
+// panic, the run is theirs (it recovered none before it: the first it
+// recovered is theirs, which all of them ended at); after it, a superset,
+// which goes on to m.Run()'s return (Recover). It reports whether the
+// records of that run hold what they read: whole, and m.Run()'s code the
+// exit code.
+func (e *engine) recordPanic(mutantRun func(time.Duration, ...string) (*procResult, record, bool, bool), died []string, timeout time.Duration) bool {
+	p := died[0]
+	if slices.ContainsFunc(died, func(d string) bool { return d != p }) {
+		return false
+	}
+	r, rec, cleared, logged := mutantRun(timeout, "GOMUTATOR_RECOVER=1")
+	return cleared && logged && rec.complete() && !r.timedOut && r.exit == rec.ran &&
+		len(rec.recovered) > 0 && rec.recovered[0] == p
+}
+
 // testsUpTo returns, with their dry-run seconds, the tests among names that
 // go test runs before test, and test: the tests, then the fuzz targets'
 // seeds, then the examples, each in the order of the source.
@@ -1095,62 +1134,90 @@ func removeStale(path string) bool {
 	return err == nil || errors.Is(err, fs.ErrNotExist)
 }
 
+// record is what a mutant run wrote to GOMUTATOR_ENTERED besides the
+// scopes it entered (see rt.go).
+type record struct {
+	ran       int      // the code m.Run() returned, the last RanMark
+	returns   int      // how many times m.Run() returned
+	child     bool     // a process the tests started wrote there (ChildMark)
+	whole     bool     // EndMark is the last line, ending with its line break, and counts the lines before it
+	fails     []string // the tests that failed (FailMark)
+	panics    []string // the tests a panic left (PanicMark)
+	aborts    []string // the tests a cleanup skipped after that (AbortMark)
+	recovered []string // the tests whose panic the run recovered (RecoveredMark)
+}
+
+// complete reports whether what the run read is all in its test log: m.Run()
+// returned once (not a panic, a kill, an os.Exit in a test; nor a second
+// call, whose reads the log holds with the first's), no process the tests
+// started wrote there, and the records are whole (a write that failed, or
+// was cut short, leaves them not).
+func (r record) complete() bool { return r.returns == 1 && !r.child && r.whole }
+
+// diedAt returns the test whose panic ended the run (go test ends at it,
+// before m.Run() returns): one panic left a test, no cleanup skipped it, and
+// m.Run() did not return; or "".
+func (r record) diedAt() string {
+	if len(r.panics) != 1 || len(r.aborts) != 0 || r.returns != 0 || r.child {
+		return ""
+	}
+	return r.panics[0]
+}
+
 // readEntered adds to entered the scopes a mutant run wrote to path (see
-// GOMUTATOR_ENTERED in rt.go), and returns the code m.Run() returned (the
-// last RanMark). ok is false where what the run read may be missing from
-// its test log: it wrote no file (the process did not start the runtime, or
-// could not write it), a process the tests started wrote there (ChildMark),
-// or m.Run() did not return (a panic, a kill, an os.Exit in a test), or
-// returned more than once, or the records are not whole (EndMark is not
-// their last line, ending with its line break, or counts other lines than
-// are there: a write failed, or was cut short).
-func (e *engine) readEntered(path string, entered map[string]bool) (ran int, fails []string, ok bool) {
+// GOMUTATOR_ENTERED in rt.go), and returns the rest of what it wrote: none
+// where it wrote no file (the process did not start the runtime, or could
+// not write it). A scope's line is a file key, which ends in .go and can
+// hold spaces ("fail x.go"), and a number; a mark's, a word and what
+// follows, a test's name (which has no spaces) or a number.
+func (e *engine) readEntered(path string, entered map[string]bool) record {
+	var rec record
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0, nil, false
+		return rec
 	}
-	child, returns, whole := false, 0, false
 	byRel := map[string][]string{}
 	n := -1
 	for line := range strings.Lines(string(b)) {
 		n++
-		whole = false // the end, if any, is the last line, with its line break
+		rec.whole = false // the end, if any, is the last line, with its line break
 		line, broken := strings.CutSuffix(line, "\n")
-		if line == rtsrc.ChildMark {
-			child = true
+		if i := strings.LastIndexByte(line, ' '); i >= 0 && strings.HasSuffix(line[:i], ".go") {
+			if p, err := strconv.Atoi(line[i+1:]); err == nil {
+				rel := line[:i]
+				scopes, ok := byRel[rel]
+				if !ok {
+					_, scopes = e.localKeys(rel)
+					byRel[rel] = scopes
+				}
+				if 0 <= p && p < len(scopes) { // every probe is a scope's (enterScope)
+					entered[scopes[p]] = true
+				}
+				continue
+			}
 		}
-		if name, ok := strings.CutPrefix(line, rtsrc.FailMark+" "); ok {
-			fails = append(fails, name)
-			continue
-		}
-		i := strings.LastIndexByte(line, ' ') // a file name can hold spaces
-		if i < 0 {
-			continue
-		}
-		rel := line[:i]
-		p, err := strconv.Atoi(line[i+1:])
-		if err != nil {
-			continue
-		}
-		switch rel {
+		mark, arg, _ := strings.Cut(line, " ")
+		switch mark {
+		case rtsrc.ChildMark:
+			rec.child = true
+		case rtsrc.FailMark:
+			rec.fails = append(rec.fails, arg)
+		case rtsrc.PanicMark:
+			rec.panics = append(rec.panics, arg)
+		case rtsrc.AbortMark:
+			rec.aborts = append(rec.aborts, arg)
+		case rtsrc.RecoveredMark:
+			rec.recovered = append(rec.recovered, arg)
 		case rtsrc.RanMark:
-			ran, returns = p, returns+1
-			continue
+			if code, err := strconv.Atoi(arg); err == nil {
+				rec.ran, rec.returns = code, rec.returns+1
+			}
 		case rtsrc.EndMark: // as many lines before it as the process wrote
-			whole = broken && p == n
-			continue
-		}
-		scopes, ok := byRel[rel]
-		if !ok {
-			_, scopes = e.localKeys(rel)
-			byRel[rel] = scopes
-		}
-		if 0 <= p && p < len(scopes) { // every probe is a scope's (enterScope)
-			entered[scopes[p]] = true
+			c, err := strconv.Atoi(arg)
+			rec.whole = err == nil && broken && c == n
 		}
 	}
-	// m.Run() called again: the test log holds what the first call read.
-	return ran, fails, returns == 1 && !child && whole
+	return rec
 }
 
 // beyond returns, with their hashes (hash), what of in not every

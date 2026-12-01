@@ -1165,7 +1165,7 @@ func TestReadsNotLogged(t *testing.T) {
 		name, want string
 		set        func(f *fakeModule)
 	}{
-		{"a panic after PASS", Killed + "/", func(f *fakeModule) { f.exits = code(2) }},
+		{"a panic in a goroutine", Killed + "/", func(f *fakeModule) { f.strays = sub }},
 		{"TestMain's code after m.Run()", Killed + "/", func(f *fakeModule) { f.after = code(1) }},
 		{"an exit in a test", Killed + "/", func(f *fakeModule) { f.exits = code(1) }},
 		{"a timeout", Timeout + "/" + ReasonTimeLimit, func(f *fakeModule) { f.hangs = sub }},
@@ -1182,6 +1182,83 @@ func TestReadsNotLogged(t *testing.T) {
 		}
 		if m := find(t, res, "Pos", "EqualityOperator", "a >= 0"); !m.Reused {
 			t.Errorf("%s: another mutant not reused", c.name)
+		}
+	}
+}
+
+// TestPanicRecorded: a mutant that makes a test panic is decided by runs
+// that end at the panic, as go test does (PanicMark); one run that recovers
+// it (GOMUTATOR_RECOVER) follows, for what they read, and the verdict is
+// reused when nothing changed. A survivor needs none.
+func TestPanicRecorded(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.exits = func(m instrument.Mutant) int {
+		if m.Func == "Add" && m.Mutator == "ArithmeticOperator" {
+			return 2
+		}
+		return 0
+	}
+	res := f.mustRun(nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestAdd" {
+		t.Errorf("a - b: %s, killed by %v", m.Status, m.KilledBy)
+	}
+	var recovers, runs int
+	for _, r := range f.runs {
+		switch {
+		case strings.HasPrefix(r, "recover "):
+			recovers++
+			if r != "recover Add ArithmeticOperator a - b" {
+				t.Errorf("a run that recovers the panics: %s", r)
+			}
+		case strings.HasPrefix(r, "run calc Add ArithmeticOperator a - b "):
+			runs++
+		}
+	}
+	if recovers != 1 || runs != 3 {
+		t.Errorf("%d runs that recover, %d runs of a - b; want 1 of 3 (the run, its confirmation, the records)", recovers, runs)
+	}
+	f.runs = nil
+	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed || !m.Reused {
+		t.Errorf("a - b with nothing changed: %s, reused %v", m.Status, m.Reused)
+	}
+}
+
+// TestRecordPanic: the run that recovers the panics holds what the runs
+// that ended at one read only if they all ended at the same test's, and it
+// recovered that one first, ran to m.Run()'s return with whole records and
+// test log, and exited with m.Run()'s code.
+func TestRecordPanic(t *testing.T) {
+	e := &engine{}
+	whole := record{ran: 1, returns: 1, whole: true, recovered: []string{"TestA/sub"}}
+	for _, c := range []struct {
+		name             string
+		died             []string
+		r                procResult
+		rec              record
+		cleared, logged  bool
+		want, wantRecord bool
+	}{
+		{"holds", []string{"TestA/sub", "TestA/sub"}, procResult{exit: 1}, whole, true, true, true, true},
+		{"two tests' panics", []string{"TestA/sub", "TestB"}, procResult{exit: 1}, whole, true, true, false, false},
+		{"another test's first", []string{"TestB"}, procResult{exit: 1}, whole, true, true, false, true},
+		{"none recovered", []string{"TestA/sub"}, procResult{exit: 1}, record{ran: 1, returns: 1, whole: true}, true, true, false, true},
+		{"not whole", []string{"TestA/sub"}, procResult{exit: 1}, record{ran: 1, returns: 1, recovered: whole.recovered}, true, true, false, true},
+		{"TestMain's own code", []string{"TestA/sub"}, procResult{exit: 0}, whole, true, true, false, true},
+		{"timed out", []string{"TestA/sub"}, procResult{exit: -1, timedOut: true}, whole, true, true, false, true},
+		{"an earlier run's files", []string{"TestA/sub"}, procResult{exit: 1}, whole, false, true, false, true},
+		{"no test log", []string{"TestA/sub"}, procResult{exit: 1}, whole, true, false, false, true},
+	} {
+		ran := false
+		got := e.recordPanic(func(_ time.Duration, extra ...string) (*procResult, record, bool, bool) {
+			ran = true
+			if !slices.Equal(extra, []string{"GOMUTATOR_RECOVER=1"}) {
+				t.Errorf("%s: environment %q", c.name, extra)
+			}
+			r := c.r
+			return &r, c.rec, c.cleared, c.logged
+		}, c.died, time.Second)
+		if got != c.want || ran != c.wantRecord {
+			t.Errorf("%s: %v (ran %v), want %v (ran %v)", c.name, got, ran, c.want, c.wantRecord)
 		}
 	}
 }

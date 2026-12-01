@@ -648,41 +648,150 @@ func TestEnteredByAChild(t *testing.T) {
 	}
 }
 
-// errorsT is a test that keeps what it was told to report.
-type errorsT struct{ errs []string }
+// watchedT is a test that keeps what it was told to report, and its cleanups,
+// which runCleanups runs, as testing does, the last registered first.
+type watchedT struct {
+	name     string
+	errs     []string
+	skipped  bool
+	cleanups []func()
+}
 
-func (t *errorsT) Errorf(format string, args ...any) {
+func (t *watchedT) Name() string  { return t.name }
+func (t *watchedT) Failed() bool  { return len(t.errs) > 0 }
+func (t *watchedT) Skipped() bool { return t.skipped }
+func (t *watchedT) Errorf(format string, args ...any) {
 	t.errs = append(t.errs, fmt.Sprintf(format, args...))
 }
+func (t *watchedT) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
+func (t *watchedT) runCleanups() {
+	for i := len(t.cleanups) - 1; i >= 0; i-- {
+		t.cleanups[i]()
+	}
+	t.cleanups = nil
+}
 
-// TestRecover: a panic in a function testing called fails its test, and
-// goes no further; in one a test's code called (a helper), the panic goes
-// on to the test's code, which can recover it.
+// TestRecover: in a mutant's run, a panic leaving a function testing called
+// is noted (PanicMark) and goes on, as go test has it; AbortMark follows if
+// a cleanup skipped the test. In a run that recovers the panics
+// (GOMUTATOR_RECOVER), it is recovered and noted (RecoveredMark), and the
+// test fails only as its cleanups end, unless they skipped it, told the
+// value's type only (formatting it would run its methods). Nothing for a
+// function that returns or a runtime.Goexit, for a helper's panic (its
+// caller can recover it), in the dry run, in a process the tests started,
+// nor for a test whose cleanup watchFailure did not register.
 func TestRecover(t *testing.T) {
-	et := &errorsT{}
-	func() {
-		defer Recover(et, true)
-		panic("boom")
-	}()
-	if len(et.errs) != 1 || !strings.HasPrefix(et.errs[0], "panic: boom [recovered by gomutator]\n") {
-		t.Errorf("reported %q", et.errs)
+	reset(t)
+	recoverWas := recoverPanics
+	t.Cleanup(func() { recoverPanics, isChild = recoverWas, false })
+	path := filepath.Join(t.TempDir(), "entered")
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644) // as configure opens it
+	if err != nil {
+		t.Fatal(err)
 	}
-	et.errs = nil
-	got := func() (r any) {
+	t.Cleanup(func() { _ = out.Close(); enteredOut = nil })
+	records := func() string {
+		b, _ := os.ReadFile(path)
+		_ = out.Truncate(0)
+		return string(b)
+	}
+	watched := func(name string) *watchedT {
+		ft := &watchedT{name: name}
+		watchFailure(ft)
+		return ft
+	}
+	// panics runs a test's function that panics with v, deferring Recover,
+	// and returns what reached the caller (testing's runner).
+	panics := func(ft *watchedT, fromRunner bool, v any) (r any) {
 		defer func() { r = recover() }()
-		defer Recover(et, false)
-		panic("helper")
-	}()
-	if got != "helper" || len(et.errs) != 0 {
-		t.Errorf("a helper's panic: recovered %v, reported %q", got, et.errs)
+		defer Recover(ft, fromRunner)
+		panic(v)
 	}
-	func() {
-		defer Recover(et, true)
-	}()
-	if len(et.errs) != 0 {
-		t.Errorf("no panic: reported %q", et.errs)
+	Dry, enteredOut, isChild = false, out, false
+
+	recoverPanics = false
+	for _, skip := range []bool{false, true} {
+		ft := watched("TestA/sub")
+		if got := panics(ft, true, "boom"); got != "boom" {
+			t.Errorf("go test's run: the panic did not go on: %v", got)
+		}
+		ft.skipped = skip
+		ft.runCleanups()
+		want := PanicMark + " TestA/sub\n"
+		if skip {
+			want += AbortMark + " TestA/sub\n"
+		}
+		if got := records(); got != want || len(ft.errs) != 0 {
+			t.Errorf("go test's run, skipped %v: records %q, want %q; reported %q", skip, got, want, ft.errs)
+		}
+	}
+
+	recoverPanics = true
+	ft := watched("TestB")
+	if got := panics(ft, true, formatter{}); got != nil {
+		t.Errorf("the panic went on: %v", got)
+	}
+	if got := records(); got != RecoveredMark+" TestB\n" || len(ft.errs) != 0 {
+		t.Errorf("as it recovers: records %q, reported %q (not before the cleanups)", got, ft.errs)
+	}
+	ft.runCleanups()
+	if len(ft.errs) != 1 || !strings.HasPrefix(ft.errs[0], "panic of type rtsrc.formatter, recovered by gomutator\n") {
+		t.Errorf("reported %q", ft.errs)
+	}
+	if got := records(); got != FailMark+" TestB\n" {
+		t.Errorf("as the cleanups end: records %q", got)
+	}
+	ft = watched("TestC")
+	panics(ft, true, nil) // *runtime.PanicNilError
+	ft.skipped = true
+	ft.runCleanups()
+	if got := records(); got != RecoveredMark+" TestC\n" || len(ft.errs) != 0 {
+		t.Errorf("skipped by a cleanup: records %q, reported %q", got, ft.errs)
+	}
+
+	for _, mode := range []bool{false, true} {
+		recoverPanics = mode
+		ft := watched("TestD")
+		func() { defer Recover(ft, true) }()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer Recover(ft, true)
+			runtime.Goexit()
+		}()
+		<-done
+		if got := panics(ft, false, "helper"); got != "helper" {
+			t.Errorf("recover %v: a helper's panic was recovered", mode)
+		}
+		if got := panics(&watchedT{name: "TestE"}, true, "unwatched"); got != "unwatched" {
+			t.Errorf("recover %v: the panic of a test not watched was recovered", mode)
+		}
+		ft.runCleanups()
+		if got := records(); got != "" || len(ft.errs) != 0 {
+			t.Errorf("recover %v: no panic, Goexit, a helper's: records %q, reported %q", mode, got, ft.errs)
+		}
+	}
+	ft = watched("TestF")
+	for name, set := range map[string]func(){
+		"dry run": func() { Dry, enteredOut = true, nil },
+		"a child": func() { isChild = true },
+	} {
+		Dry, enteredOut, isChild = false, out, false
+		set()
+		if got := panics(ft, true, "boom"); got != "boom" {
+			t.Errorf("%s: recovered", name)
+		}
+	}
+	Dry, enteredOut, isChild = false, out, false
+	if got := records(); got != "" {
+		t.Errorf("records %q", got)
 	}
 }
+
+// formatter panics if formatted: Recover does not format a panic's value.
+type formatter struct{}
+
+func (formatter) Format(fmt.State, rune) { panic("formatted") }
 
 func runnerOfHelper() bool { return Runner() }
 

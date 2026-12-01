@@ -500,6 +500,10 @@ func TestRemoveStale(t *testing.T) {
 	}
 }
 
+// TestReadEntered: the scopes a run entered, and its marks. A scope's line
+// is a file key, which ends in .go and can hold spaces, even begin as a
+// mark does (a file "fail x.go" at the module's root, which go builds), and
+// a number.
 func TestReadEntered(t *testing.T) {
 	scopes := func(keys ...string) []instrument.Scope {
 		var out []instrument.Scope
@@ -511,6 +515,8 @@ func TestReadEntered(t *testing.T) {
 	e := &engine{fileByRel: map[string]*FileState{
 		"a b/c d.go": {Scopes: append(scopes("a b/c d.go#F", "a b/c d.go#G"), instrument.Scope{Key: "a b/c d.go#var:x", Probe: -1})},
 		"e.go":       {Scopes: scopes("e.go#H")},
+		"fail x.go":  {Scopes: scopes("fail x.go#I")},
+		"panic y.go": {Scopes: scopes("panic y.go#J")},
 	}}
 	path := filepath.Join(t.TempDir(), "entered")
 	write := func(s string) {
@@ -519,12 +525,12 @@ func TestReadEntered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nfail TestA/sub x\nother.go 0\nfail TestA\ne.go 0\nran 1\nend 10\n")
+	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nfail TestA/sub x\nother.go 0\nfail x.go 0\npanic y.go 0\nfail TestA\ne.go 0\nran 1\nend 12\n")
 	got := map[string]bool{}
-	if ran, fails, ok := e.readEntered(path, got); !ok || ran != 1 || strings.Join(fails, ",") != "TestA/sub x,TestA" {
-		t.Fatalf("blind %v, ran %d, failed %q", !ok, ran, fails)
+	if rec := e.readEntered(path, got); !rec.complete() || rec.ran != 1 || strings.Join(rec.fails, ",") != "TestA/sub x,TestA" || rec.panics != nil || rec.diedAt() != "" {
+		t.Fatalf("complete %v, ran %d, failed %q, panics %q", rec.complete(), rec.ran, rec.fails, rec.panics)
 	}
-	if fmt.Sprint(got) != "map[a b/c d.go#G:true e.go#H:true]" {
+	if fmt.Sprint(got) != "map[a b/c d.go#G:true e.go#H:true fail x.go#I:true panic y.go#J:true]" {
 		t.Errorf("entered %v", got)
 	}
 	// No m.Run() return, a child, m.Run() twice (the test log holds the
@@ -534,11 +540,33 @@ func TestReadEntered(t *testing.T) {
 	for _, s := range []string{"e.go 0\nend 1\n", "e.go 0\nchild\nran 0\nend 3\n", "ran x\nend 1\n", "ran 0\ne.go 1\nran 1\nend 3\n",
 		"e.go 0\nran 0\n", "e.go 0\nran 0\nend 3\n", "ran 0\nend 1\ne.go 0\n", "e.go 0\nran 0\nend 2"} {
 		write(s)
-		if _, _, ok := e.readEntered(path, got); ok {
-			t.Errorf("%q: not blind", s)
+		if e.readEntered(path, got).complete() {
+			t.Errorf("%q: complete", s)
 		}
 	}
-	if _, _, ok := e.readEntered(filepath.Join(t.TempDir(), "none"), got); ok {
-		t.Error("no file: not blind")
+	if rec := e.readEntered(filepath.Join(t.TempDir(), "none"), got); rec.complete() || rec.diedAt() != "" {
+		t.Error("no file: complete, or died")
+	}
+	// A run go test ended at a panic: one panic, no abort, no return of
+	// m.Run(), no child. And a run that recovered panics.
+	for s, want := range map[string]string{
+		"e.go 0\npanic TestA/sub\nfail TestA\n":             "TestA/sub",
+		"panic TestA\n":                                     "TestA",
+		"panic TestA\nabort TestA\n":                        "",
+		"panic TestA\nabort TestA\nran 0\nend 3\n":          "",
+		"panic TestA\npanic TestB\n":                        "",
+		"panic TestA\nran 1\n":                              "",
+		"child\npanic TestA\n":                              "",
+		"recovered TestA\nfail TestA\nran 1\nend 3\n":       "",
+		"e.go 0\nrecovered TestA\nrecovered TestB\nend 3\n": "",
+	} {
+		write(s)
+		if rec := e.readEntered(path, got); rec.diedAt() != want {
+			t.Errorf("%q: died at %q, want %q", s, rec.diedAt(), want)
+		}
+	}
+	write("e.go 0\nrecovered TestA/x\nfail TestA/x\nfail TestA\nrecovered TestB\nran 1\nend 6\n")
+	if rec := e.readEntered(path, got); !rec.complete() || strings.Join(rec.recovered, ",") != "TestA/x,TestB" {
+		t.Errorf("recovered %q, complete %v", rec.recovered, rec.complete())
 	}
 }

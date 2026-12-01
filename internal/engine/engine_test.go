@@ -1180,6 +1180,91 @@ func TestPanicInATestReused(t *testing.T) {
 	}
 }
 
+// TestPanicAsGoTestHasIt: a mutant that makes a test panic is decided as
+// go test has it, which ends at the panic, against the mutant applied by
+// hand: a cleanup that skips the test ends the panic (it passes); TestMain's
+// code after m.Run() does not run; a panic(nil) under GODEBUG=panicnil=1
+// fails; the panic's value is not formatted (its Format skips the test); a
+// test binary the tests start ends with code 2.
+func TestPanicAsGoTestHasIt(t *testing.T) {
+	endToEnd(t)
+	const calc = "package calc\n\nfunc F(x int) bool { return x == 0 }\n"
+	for _, c := range []struct {
+		name, test, want string
+	}{
+		{"a cleanup skips", "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tt.Cleanup(func() { t.SkipNow() })\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Survived},
+		{"a cleanup skips unless failed", "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tt.Cleanup(func() {\n\t\tif !t.Failed() {\n\t\t\tt.SkipNow()\n\t\t}\n\t})\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Survived},
+		{"TestMain exits 0", "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(\"boom\")\n\t}\n}\n", Killed},
+		{"panic(nil)", "//go:debug panicnil=1\n\npackage calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(nil)\n\t}\n}\n", Killed},
+		{"a value that skips as formatted", "package calc\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\ntype skipper struct{ t *testing.T }\n\nfunc (s skipper) Format(fmt.State, rune) { s.t.SkipNow() }\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tpanic(skipper{t})\n\t}\n}\n", Killed},
+		{"a test binary the test starts", "package calc\n\nimport (\n\t\"errors\"\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestWorker(t *testing.T) {\n\tif os.Getenv(\"WORKER\") == \"\" {\n\t\tt.Skip()\n\t}\n\tif F(1) {\n\t\tpanic(\"worker\")\n\t}\n}\n\nfunc TestParent(t *testing.T) {\n\tcmd := exec.Command(os.Args[0], \"-test.run=^TestWorker$\")\n\tcmd.Env = append(os.Environ(), \"WORKER=1\")\n\terr := cmd.Run()\n\tvar ee *exec.ExitError\n\tif err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 2) {\n\t\tt.Fatalf(\"worker: %v\", err)\n\t}\n}\n", Survived},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := module(t, map[string]string{"calc/calc.go": calc, "calc/calc_test.go": c.test})
+			if s := find(t, run(t, dir, func(c *Config) { c.NoCache = true }), "F", "EqualityOperator", "x != 0").Status; s != c.want {
+				t.Errorf("x != 0: %s, want %s", s, c.want)
+			}
+		})
+	}
+}
+
+// TestPanicCleanupReads: the cleanups of a test a panic left run, in the
+// run that recovers it for the records, as go test runs them: before the
+// test fails. One that reads a file only then (not failed yet) has the read
+// in the records, and the verdict is not reused once the file is there.
+func TestPanicCleanupReads(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc F(x int) bool { return x == 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+var panicked bool
+
+func TestF(t *testing.T) {
+	t.Cleanup(func() {
+		if panicked && !t.Failed() {
+			if _, err := os.Stat("skip"); err == nil {
+				t.SkipNow()
+			}
+		}
+	})
+	if F(1) {
+		panicked = true
+		panic("boom")
+	}
+}
+`,
+	})
+	if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
+		t.Fatalf("x != 0: %s, want Killed", s)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "calc", "skip"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x != 0 once the cleanup skips: %s (reused %v), want Survived", m.Status, m.Reused)
+	}
+}
+
+// TestPanicInTheDryRun: a test that panics without a mutant fails the dry
+// run, whatever TestMain's code after m.Run() does: go test ends at the
+// panic.
+func TestPanicInTheDryRun(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc F(x int) bool { return x == 0 }\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n\nfunc TestF(t *testing.T) {\n\tif !F(1) {\n\t\tpanic(\"always\")\n\t}\n}\n",
+	})
+	if _, err := Run(context.Background(), Config{Dir: dir, CacheDir: t.TempDir(), Jobs: 1}); err == nil {
+		t.Error("a test that panics passed the dry run")
+	}
+}
+
 // TestGeneratedMainBesideItsName: a test file named as gomutator's
 // generated TestMain stays, with the test in it that kills the mutant.
 func TestGeneratedMainBesideItsName(t *testing.T) {

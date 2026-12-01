@@ -13,6 +13,8 @@
 //	GOMUTATOR_MODE=dry      record per-test reach, infection and scope hits
 //	GOMUTATOR_OUT=<file>    where the dry run writes its records
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
+//	GOMUTATOR_RECOVER=1     recover the tests' panics, for the records only
+//	                        (Recover)
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
 //	                        (not in the processes the tests start)
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
@@ -62,6 +64,21 @@ const RanMark = "ran"
 // failed after it, leave fewer.
 const EndMark = "end"
 
+// PanicMark starts the line a mutant's run writes to GOMUTATOR_ENTERED as a
+// panic leaves the function testing called for a test or subtest ("panic
+// TestA/sub", Recover): go test ends at it, unless a cleanup of the test
+// skips it (AbortMark), before m.Run() returns and the test log is written.
+const PanicMark = "panic"
+
+// AbortMark starts the line written as a test that a panic left ends
+// skipped ("abort TestA"): a cleanup of it called SkipNow, which ends the
+// panic, and the binary may have gone on.
+const AbortMark = "abort"
+
+// RecoveredMark starts the line a run that recovers the tests' panics
+// (GOMUTATOR_RECOVER) writes as it recovers one ("recovered TestA/sub").
+const RecoveredMark = "recovered"
+
 // FailMark starts the line a process writes to GOMUTATOR_ENTERED as a test
 // or subtest that failed ends ("fail TestA/sub"): which tests failed, as
 // testing knows it, not as the output reads (a test can print another test
@@ -110,8 +127,11 @@ var (
 
 	child *os.File // a process the tests started: where its records go
 
-	isChild  bool     // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
-	watching sync.Map // the tests whose failure is noted (watchFailure)
+	isChild bool // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
+	// recoverPanics has Recover recover the tests' panics (GOMUTATOR_RECOVER).
+	recoverPanics = os.Getenv("GOMUTATOR_RECOVER") != ""
+	watching      sync.Map // the tests whose failure is noted (watchFailure)
+	panicked      sync.Map // the tests a panic left (Recover), to what it failed them with
 
 	exit = os.Exit // a variable for the tests
 )
@@ -420,7 +440,9 @@ func Enter(t any) {
 // watchFailure has a mutant run note, with FailMark, that test t failed, as
 // it ends (its cleanup, which runs after its subtests', and after the other
 // cleanups, registered later). Once for each test, not in a process the
-// tests started.
+// tests started. For a test a panic left (Recover), the cleanup notes
+// AbortMark if one of the others skipped it; in a run that recovers the
+// panics, it fails the test unless skipped, as testing does after them.
 func watchFailure(t any) {
 	if enteredOut == nil || isChild {
 		return
@@ -428,6 +450,8 @@ func watchFailure(t any) {
 	ft, ok := t.(interface {
 		Name() string
 		Failed() bool
+		Skipped() bool
+		Errorf(format string, args ...any)
 		Cleanup(func())
 	})
 	if !ok {
@@ -441,6 +465,16 @@ func watchFailure(t any) {
 		return
 	}
 	ft.Cleanup(func() {
+		if failure, ok := panicked.Load(t); ok {
+			switch {
+			case !ft.Skipped():
+				if recoverPanics {
+					ft.Errorf("%s", failure)
+				}
+			case !recoverPanics:
+				noteEntered(AbortMark + " " + name + "\n")
+			}
+		}
 		if ft.Failed() {
 			noteEntered(FailMark + " " + name + "\n")
 		}
@@ -612,26 +646,56 @@ func testName(n interface{ Name() string }) (name string, ok bool) {
 
 // Recover is deferred at the start of a test and of a function literal
 // given to t.Run, with Runner's report of whether testing's runner called
-// the function. A panic that nothing in the test recovered fails the test,
-// as testing reports it, and the binary goes on (with -test.failfast, no
-// other test starts) to m.Run()'s return and TestMain's end: its records
-// and its test log are whole, and the run can be reused. Only where testing
-// called the function: a helper's panic can be recovered by its caller.
+// the function (a helper's caller can recover its panic). In a mutant's run
+// (GOMUTATOR_ENTERED, not a process the tests started), a panic leaving the
+// function is noted (PanicMark) and goes on: go test ends at it, before
+// m.Run() returns and testing writes the test log out, so what the run read
+// is not known. In a run the engine makes for the records only
+// (GOMUTATOR_RECOVER), the panic is recovered instead (RecoveredMark), and
+// the test fails as its cleanups end (watchFailure), which see it as go
+// test runs them, not failed yet; the binary goes on to m.Run()'s return
+// (with -test.failfast, no other test starts): its records and test log are
+// whole, and up to the panic, the same as the run that did not recover.
+// Only for a test whose cleanup watchFailure registered.
 func Recover(t any, fromRunner bool) {
-	if !fromRunner {
+	if !fromRunner || enteredOut == nil || isChild || !panicking() {
 		return
 	}
-	r := recover()
-	if r == nil {
-		return
-	}
-	e, ok := t.(interface {
-		Errorf(format string, args ...any)
-	})
+	n, ok := t.(interface{ Name() string })
 	if !ok {
-		panic(r)
+		return
 	}
-	e.Errorf("panic: %v [recovered by gomutator]\n%s", r, debug.Stack())
+	name, ok := testName(n)
+	if _, watched := watching.Load(t); !ok || !watched {
+		return
+	}
+	if !recoverPanics {
+		panicked.Store(t, "")
+		noteEntered(PanicMark + " " + name + "\n")
+		return
+	}
+	r := recover() // nil for a panic(nil) under GODEBUG=panicnil=1
+	typ := "<nil>"
+	if r != nil {
+		// The value's type only: formatting it would run its methods.
+		typ = reflect.TypeOf(r).String()
+	}
+	panicked.Store(t, "panic of type "+typ+", recovered by gomutator\n"+string(debug.Stack()))
+	noteEntered(RecoveredMark + " " + name + "\n")
+}
+
+// panicking reports whether the deferred function that calls it runs as a
+// panic leaves its frame (the runtime's panic calls it), not as the function
+// returns or as runtime.Goexit ends the goroutine.
+//
+//go:noinline
+func panicking() bool {
+	var pc [1]uintptr
+	if runtime.Callers(3, pc[:]) == 0 { // past Callers, panicking and its caller
+		return false
+	}
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	return f.Function == "runtime.gopanic"
 }
 
 // Runner reports whether the function that calls it was called by testing's
