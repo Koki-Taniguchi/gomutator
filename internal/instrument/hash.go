@@ -105,20 +105,35 @@ func (c *collector) declHash() string {
 // //go:linkname, //go:noinline, ..., //line, /*line), which no token shows:
 // what one applies to rests on the comments and blank lines around it (a
 // //go:embed binds the next var past them) and on where code is (a //line
-// counts the lines after it). "" for a file with none, or with //go:build
-// and //go:generate only, which do neither. A file with one counts by its
-// bytes: any edit of it, a comment's too, makes the tests whose hashes take
-// it run again.
+// counts the lines after it). A file with one counts by its bytes: any edit
+// of it, a comment's too, makes the tests whose hashes take it run again.
+// Otherwise it hashes the file's //go:build lines, which neither bind nor
+// move anything (they come before the package clause) but set the language
+// version the file is compiled with (//go:build go1.21: a loop variable
+// shared by the iterations); "" for a file with none. //go:generate is for
+// go generate alone: the compiler ignores it.
 func directivesHash(f *ast.File, src []byte) string {
+	var build []string
 	for _, g := range f.Comments {
 		for _, cm := range g.List {
-			if directive(cm.Text) {
+			switch {
+			case directive(cm.Text):
 				sum := sha256.Sum256(src)
 				return hex.EncodeToString(sum[:8])
+			case cm.Text == "//go:build" || strings.HasPrefix(cm.Text, "//go:build "):
+				build = append(build, cm.Text)
 			}
 		}
 	}
-	return ""
+	if build == nil {
+		return ""
+	}
+	h := sha256.New()
+	for _, b := range build {
+		h.Write([]byte(b))
+		h.Write([]byte{0})
+	}
+	return "build " + hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // directive reports whether comment text is a compiler directive that

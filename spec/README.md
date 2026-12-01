@@ -64,7 +64,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   read as `go/doc` reads it), its support code and testdata, the
   functions it ran, and the declarations of its binary's packages with
   the whole of a file with a compiler directive (`//go:embed`, `//line`,
-  ...: what one applies to rests on the comments and blank lines around it).
+  ...: what one applies to rests on the comments and blank lines around it)
+  and the `//go:build` lines of the others (the language version a file is
+  compiled with: `go1.21` shares a loop variable among the iterations).
   Where code is, which a test can see (`runtime.Caller`), is
   in no hash: a verdict that depends on it is outside the model. A file's
   hash is its content's, taken again when its size, modification time or

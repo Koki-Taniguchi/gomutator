@@ -583,11 +583,16 @@ func F() int {
 			t.Errorf("same hash %v, want %v, after:\n%s", got == dbase, same, change)
 		}
 	}
+	// //go:build sets the language version the file is compiled with
+	// (go1.21: a loop variable shared by the iterations); //go:generate is
+	// for go generate alone.
 	const bsrc = "//go:build !windows\n\n//go:generate stringer -type T\n\npackage p\n\ntype T int\n"
 	bbase := instrumentSrc(t, bsrc, nil).DeclHash
 	for change, same := range map[string]bool{
-		strings.Replace(bsrc, "type T int", "// T.\ntype T int", 1): true,
-		strings.Replace(bsrc, "type T int", "type T uint", 1):       false,
+		strings.Replace(bsrc, "type T int", "// T.\ntype T int", 1):                      true,
+		strings.Replace(bsrc, "type T int", "type T uint", 1):                            false,
+		strings.Replace(bsrc, "//go:build !windows", "//go:build !windows && go1.21", 1): false,
+		strings.Replace(bsrc, "-type T", "-type T,U", 1):                                 true,
 	} {
 		if got := instrumentSrc(t, change, nil).DeclHash; (got == bbase) != same {
 			t.Errorf("build and generate: same hash %v, want %v, after:\n%s", got == bbase, same, change)

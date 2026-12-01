@@ -236,14 +236,16 @@ always run.
   checks it prints, read as `go/doc` reads it: the output, in order or not,
   or none) plus the package's test support code (helpers, `TestMain`,
   `testdata`, embedded test files, and the whole file if it has a compiler
-  directive that binds to code or moves positions).
+  directive that binds to code or moves positions, else its `//go:build`
+  lines).
 - Test fingerprint: the test hash plus the hashes of every function the test
   ran or the binary's initialization ran, the declaration hashes (types,
   constants, variables, embedded files, and the whole file if it has a
   compiler directive no token shows: `//go:embed`, `//line`, ...; what one
   applies to rests on the comments and blank lines around it, so any edit of
   such a file, a comment's too, runs again the tests of every binary that
-  links its package) of the packages in its binary, what
+  links its package; of another file, its `//go:build` lines, which set the
+  language version it is compiled with) of the packages in its binary, what
   the binary's tests read while they ran (files outside the temporary
   directories, GOROOT and the module cache, and environment variables, from
   `-test.testlogfile`; per binary, since the log is per process: a file

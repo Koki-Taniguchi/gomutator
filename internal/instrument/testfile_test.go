@@ -382,6 +382,10 @@ func BenchmarkA(b *testing.B) {}
 			t.Errorf("same hash %v, want %v, after:\n%s", got == h, same, change)
 		}
 	}
+	// The language version a //go:build sets counts.
+	if v21, v22 := instrumentTest(t, "//go:build go1.21\n\n"+base).SupportHash, instrumentTest(t, "//go:build go1.22\n\n"+base).SupportHash; v21 == v22 || v21 == h {
+		t.Errorf("//go:build go1.21 %s, go1.22 %s, none %s", v21, v22, h)
+	}
 	// A file with a directive, which no token shows, counts by its bytes:
 	// //go:embed binds the next var past comments and blank lines.
 	embed := strings.Replace(base, "var x = 1", "//go:embed x.txt\nvar x string\n\nvar y string", 1)
