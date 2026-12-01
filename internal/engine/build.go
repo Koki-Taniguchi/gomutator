@@ -58,10 +58,9 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 			if e.cfg.Tags != "" {
 				args = append(args, "-tags", e.cfg.Tags)
 			}
-			cmd := e.goCmd(ctx, append(args, batch...)...)
-			cmd.Stdout = &output
-			cmd.Stderr = &output
-			_ = cmd.Run()
+			stdout, stderr, _ := e.goRun(ctx, append(args, batch...)...) // what did not build is told by the binaries missing
+			output.Write(stdout)
+			output.Write(stderr)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}

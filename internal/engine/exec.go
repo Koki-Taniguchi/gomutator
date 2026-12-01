@@ -785,7 +785,7 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 	}
 	e.mu.Unlock()
 	args = e.withShort(args)
-	run := func() *procResult { return runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
+	run := func() *procResult { return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
 	r := run()
 	if e.killed[w] && !r.timedOut && r.exit != 0 && ctx.Err() == nil {
 		r = run()

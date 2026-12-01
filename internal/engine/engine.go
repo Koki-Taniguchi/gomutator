@@ -181,11 +181,27 @@ type engine struct {
 	slowdowns                     []float64               // sorted slowdowns of passing runs against the dry run
 	killed                        []bool                  // by worker: its last process was killed on timeout
 	procErr                       error                   // a test binary that did not start; stops the run
+
+	// What the engine runs outside its process: the go command in the
+	// module root (execGo), and test binaries (runProcess). The tests pass
+	// fakes.
+	goRun  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
+	runBin func(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult
 }
 
 // Run runs mutation testing.
 func Run(ctx context.Context, cfg Config) (*Result, error) {
 	start := time.Now()
+	res, err := newEngine(cfg).run(ctx)
+	if res != nil {
+		res.Timing.Total = time.Since(start)
+	}
+	return res, err
+}
+
+// newEngine returns an engine for cfg that runs the real go command and
+// test binaries.
+func newEngine(cfg Config) *engine {
 	if cfg.Jobs <= 0 {
 		cfg.Jobs = runtime.GOMAXPROCS(0)
 	}
@@ -199,12 +215,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	// run by a test under gomutator) would reach every test binary.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") })
 	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
-		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{}}
-	res, err := e.run(ctx)
-	if res != nil {
-		res.Timing.Total = time.Since(start)
-	}
-	return res, err
+		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{},
+		runBin: runProcess}
+	e.goRun = e.execGo
+	return e
 }
 
 func (e *engine) logf(format string, args ...any) {

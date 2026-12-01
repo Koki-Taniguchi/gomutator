@@ -473,7 +473,7 @@ exit 0
 // verdict and stops the run with the error.
 func TestBinaryThatDoesNotStart(t *testing.T) {
 	dir := t.TempDir()
-	e := &engine{bins: map[string]string{"p": filepath.Join(dir, "missing.test")}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}},
+	e := &engine{bins: map[string]string{"p": filepath.Join(dir, "missing.test")}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, runBin: runProcess,
 		killed: make([]bool, 1), next: &Snapshot{Binaries: map[string]*BinaryState{}}, hits: map[string]int64{}}
 	status, _, _ := e.runMutant(context.Background(), &job{m: instrument.Mutant{Key: "k", File: "f.go"}}, "p", []string{"TestX"}, "^TestX$", 0.1, 0, nil)
 	if status != Pending || e.procErr == nil {
@@ -515,7 +515,7 @@ func TestFailureAfterKillRunsAgain(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(fakeTest), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e := &engine{bins: map[string]string{"p": bin}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, killed: make([]bool, 1)}
+	e := &engine{bins: map[string]string{"p": bin}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, killed: make([]bool, 1), runBin: runProcess}
 	ctx := context.Background()
 	if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, 300*time.Millisecond); !r.timedOut {
 		t.Fatalf("hanging run not killed: exit %d", r.exit)

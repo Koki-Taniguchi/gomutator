@@ -47,11 +47,15 @@ func (p *listPkg) main() bool {
 	return p.Module != nil && p.Module.Main && p.ForTest == "" && !strings.Contains(p.ImportPath, " [") && !strings.HasSuffix(p.ImportPath, ".test")
 }
 
-func (e *engine) goCmd(ctx context.Context, args ...string) *exec.Cmd {
+// execGo runs the go command in the module root: the engine's goRun.
+func (e *engine) execGo(ctx context.Context, args ...string) (stdout, stderr []byte, err error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = e.root
 	cmd.Env = withPWD(e.env, e.root)
-	return cmd
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.Bytes(), errOut.Bytes(), err
 }
 
 // withPWD sets PWD to dir, as os/exec does only when a command's Env is nil.
@@ -64,12 +68,9 @@ func withPWD(env []string, dir string) []string {
 }
 
 func (e *engine) goList(ctx context.Context, args ...string) ([]*listPkg, error) {
-	cmd := e.goCmd(ctx, append([]string{"list", "-e"}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, stderr, err := e.goRun(ctx, append([]string{"list", "-e"}, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("go list: %v\n%s", err, stderr.String())
+		return nil, fmt.Errorf("go list: %v\n%s", err, stderr)
 	}
 	var pkgs []*listPkg
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -86,12 +87,9 @@ func (e *engine) goList(ctx context.Context, args ...string) ([]*listPkg, error)
 }
 
 func (e *engine) goOutput(ctx context.Context, args ...string) (string, error) {
-	cmd := e.goCmd(ctx, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, stderr, err := e.goRun(ctx, args...)
 	if err != nil {
-		return "", fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		return "", fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, stderr)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
