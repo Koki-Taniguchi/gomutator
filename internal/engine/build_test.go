@@ -3,9 +3,23 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// TestBinaryName: as go test -c names it, on Windows with .exe.
+func TestBinaryName(t *testing.T) {
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	for ip, want := range map[string]string{"m/a": "a.test", "m/a/v2": "a.test", "v2": "v2.test"} {
+		if got := binaryName(ip); got != want+exe {
+			t.Errorf("%s: %s, want %s", ip, got, want+exe)
+		}
+	}
+}
 
 func TestBatches(t *testing.T) {
 	for _, c := range []struct {

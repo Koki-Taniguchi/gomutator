@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,11 +18,15 @@ import (
 	"time"
 )
 
-// binaryName is the file name go test -c gives a package's test binary.
+// binaryName is the file name go test -c -o dir/ gives a package's test
+// binary.
 func binaryName(ip string) string {
 	elem := path.Base(ip)
 	if m := regexp.MustCompile(`^v[0-9]+$`).MatchString(elem); m && strings.Contains(ip, "/") {
 		elem = path.Base(path.Dir(ip))
+	}
+	if runtime.GOOS == "windows" {
+		return elem + ".test.exe"
 	}
 	return elem + ".test"
 }
