@@ -102,7 +102,15 @@ func Nil(p *T) int {_gmF_c012fed3.S(12); if _gmF_c012fed3.Off(122, 131) { return
 	}
 	return func() int { _gmk := _gmF_c012fed3.V(128, 1); if _gmrt.Dry { defer func() { if _gmk == 0 { _gmF_c012fed3.I(128); } }() }; var _gm1 int = func() int { switch _gmF_c012fed3.V(129, 2) { case 1: return 4; case 2: return 2; }; return 3 }(); if _gmrt.Dry { var _gmo int = (p.n) % _gm1; if ((p.n) * _gm1) != _gmo { _gmF_c012fed3.I(128) }; _gmk = -1; return _gmo }; switch _gmk { case 1: return (p.n) * _gm1; }; return (p.n) % _gm1 }()
 }
-var _gmF_c012fed3 = _gmrt.Register("p/p.go", 131, 13)
+
+var table = []int{func() int { switch _gmF_c012fed3.V(131, 2) { case 1: return 2; case 2: return 0; }; return 1 }(), func() int { switch _gmF_c012fed3.V(133, 2) { case 1: return 3; case 2: return 1; }; return 2 }(), func() int { switch _gmF_c012fed3.V(135, 2) { case 1: return 4; case 2: return 2; }; return 3 }()}
+
+var size = func() int { _gmk := _gmF_c012fed3.V(137, 1); _gm0 := len(table); var _gm1 int = func() int { switch _gmF_c012fed3.V(138, 2) { case 1: return 3; case 2: return 1; }; return 2 }(); if _gmrt.Dry { var _gmo int = _gm0 * _gm1; if _gm1 == 0 || (_gm0 / _gm1) != _gmo { _gmF_c012fed3.I(137) }; return _gmo }; switch _gmk { case 1: return _gm0 / _gm1; }; return _gm0 * _gm1 }()
+
+var Exported = "e" + "x"
+
+func Lookup(i int) int {_gmF_c012fed3.S(13); if _gmF_c012fed3.Off(140, 144) { return _gmTc012fed3_13(i) }; switch _gmF_c012fed3.V(140, 3) { case 1: return 0; case 2: return 1; case 3: return -1; };  return func() int { _gmk := _gmF_c012fed3.V(143, 1); _gm0 := table[i]; if _gmrt.Dry { var _gmo int = _gm0 + (size); if (_gm0 - (size)) != _gmo { _gmF_c012fed3.I(143) }; return _gmo }; switch _gmk { case 1: return _gm0 - (size); }; return _gm0 + (size) }() }
+var _gmF_c012fed3 = _gmrt.Register("p/p.go", 144, 14)
 
 func _gmTc012fed3_0(t *T) /*line :14:19*/{ t.n++ }
 
@@ -180,3 +188,5 @@ func _gmTc012fed3_12(p *T) int /*line :99:20*/{
 	}
 	return p.n % 3
 }
+
+func _gmTc012fed3_13(i int) int /*line :112:24*/{ return table[i] + size }

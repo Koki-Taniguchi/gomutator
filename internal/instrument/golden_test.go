@@ -32,6 +32,10 @@ func TestGolden(t *testing.T) {
 		}
 		fmt.Fprintf(&ms, "%d %d:%d-%d:%d %s %s %q -> %q%s\n", m.Local, m.Line, m.Col, m.EndLine, m.EndCol, m.Func, m.Mutator, m.Original, m.Replacement, weak)
 	}
+	fmt.Fprintf(&ms, "\ndeclarations %s\n", res.DeclHash)
+	for _, sc := range res.Scopes {
+		fmt.Fprintf(&ms, "scope %s %s %s probe %d lines %d-%d local %v readers %v vars %v\n", sc.Key, sc.Name, sc.Hash, sc.Probe, sc.Line, sc.EndLine, sc.Local, sc.Readers, sc.Vars)
+	}
 	tsrc, err := os.ReadFile(filepath.Join("testdata", "all_test.go"))
 	if err != nil {
 		t.Fatal(err)

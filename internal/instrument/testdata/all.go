@@ -102,3 +102,11 @@ func Nil(p *T) int {
 	}
 	return p.n % 3
 }
+
+var table = []int{1, 2, 3}
+
+var size = len(table) * 2
+
+var Exported = "e" + "x"
+
+func Lookup(i int) int { return table[i] + size }

@@ -129,3 +129,36 @@
 128 103:9-103:16 Nil ArithmeticOperator "p.n % 3" -> "p.n * 3" weak
 129 103:15-103:16 Nil NumberLiteral "3" -> "4"
 130 103:15-103:16 Nil NumberLiteral "3" -> "2"
+131 106:19-106:20 var:table NumberLiteral "1" -> "2"
+132 106:19-106:20 var:table NumberLiteral "1" -> "0"
+133 106:22-106:23 var:table NumberLiteral "2" -> "3"
+134 106:22-106:23 var:table NumberLiteral "2" -> "1"
+135 106:25-106:26 var:table NumberLiteral "3" -> "4"
+136 106:25-106:26 var:table NumberLiteral "3" -> "2"
+137 108:12-108:26 var:size ArithmeticOperator "len(table) * 2" -> "len(table) / 2" weak
+138 108:25-108:26 var:size NumberLiteral "2" -> "3"
+139 108:25-108:26 var:size NumberLiteral "2" -> "1"
+142 112:1-112:50 Lookup FnValue "func Lookup" -> "return -1"
+140 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
+141 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
+143 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
+
+declarations 04a9ad03ba145b89
+scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local true readers [p/p.go#Text] vars [errBad]
+scope p/p.go#(*T).Inc (*T).Inc c7917e30e4abcabc probe 0 lines 14-14 local false readers [] vars []
+scope p/p.go#(*T).Reset (*T).Reset e9c5824e1d6d1935 probe 1 lines 16-18 local false readers [] vars []
+scope p/p.go#record record b80a497bdd905ead probe 2 lines 20-20 local false readers [] vars []
+scope p/p.go#Div Div 86599697040fb9df probe 3 lines 22-22 local false readers [] vars []
+scope p/p.go#Logic Logic 33f3b509b116dc1e probe 4 lines 24-24 local false readers [] vars []
+scope p/p.go#Compare Compare 703856fa6cdbdba0 probe 5 lines 26-26 local false readers [] vars []
+scope p/p.go#Neg Neg 8407c0d4033f39b2 probe 6 lines 28-28 local false readers [] vars []
+scope p/p.go#Text Text fb6c831c461426ce probe 7 lines 30-38 local false readers [] vars []
+scope p/p.go#Loop Loop 514aaab59c09b4b8 probe 8 lines 40-53 local false readers [] vars []
+scope p/p.go#Kinds Kinds 3774533fa6b83019 probe 9 lines 55-84 local false readers [] vars []
+scope p/p.go#Ignored Ignored 604054e2d594628c probe 10 lines 89-89 local false readers [] vars []
+scope p/p.go#Generic Generic 7bb2dd09c3ffbd30 probe 11 lines 91-97 local false readers [] vars []
+scope p/p.go#Nil Nil e0a6503293dbcfb9 probe 12 lines 99-104 local false readers [] vars []
+scope p/p.go#var:table var:table 5785f50d2ef9ef53 probe -1 lines 106-106 local true readers [p/p.go#Lookup] vars [size table]
+scope p/p.go#var:size var:size 8471bce89e65cd59 probe -1 lines 108-108 local true readers [p/p.go#Lookup] vars [size]
+scope p/p.go#var:Exported var:Exported 69718d20f259162c probe -1 lines 110-110 local false readers [] vars []
+scope p/p.go#Lookup Lookup b2f511258a15364d probe 13 lines 112-112 local false readers [] vars []
