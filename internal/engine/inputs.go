@@ -134,7 +134,8 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 
 func under(p string, dirs []string) bool {
 	for _, d := range dirs {
-		if d != "" && (p == d || strings.HasPrefix(p, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator))) {
+		// Clean: TMPDIR ends with a separator on macOS, and p is clean.
+		if d = filepath.Clean(d); d != "." && (p == d || strings.HasPrefix(p, strings.TrimSuffix(d, string(filepath.Separator))+string(filepath.Separator))) {
 			return true
 		}
 	}

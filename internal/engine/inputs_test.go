@@ -111,6 +111,9 @@ func TestTestLogReads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.log")
 	missing := filepath.Join(t.TempDir(), "none")
 	t.Setenv("GOTMPDIR", "/gotmp") // after TempDir, which uses it
+	// As on macOS: TMPDIR ends with a separator, and the log names the
+	// directory itself without one.
+	t.Setenv("TMPDIR", filepath.Dir(path)+string(filepath.Separator))
 	e := &engine{root: root, cache: root + "/.gomutator/", goroot: "/goroot", modCache: "/gomod",
 		cfg: Config{WorkerEnv: []string{"DB=test_{worker}"}}}
 	log := "noise\ngetenv\n# test log\n" +
@@ -119,7 +122,8 @@ func TestTestLogReads(t *testing.T) {
 		"open testdata/a.json\nstat ../migrations/1.sql\n" +
 		"chdir sub\nopen c.txt\nchdir /work/m\nstat go.mod\n" +
 		"open /goroot/src/fmt/print.go\nopen /gomod/x@v1/x.go\nopen /work/m/.gomutator/bin/x\n" +
-		"open " + filepath.Join(os.TempDir(), "scratch") + "\nopen /dev/null\nopen /etc/hosts\n" +
+		"open " + filepath.Join(os.TempDir(), "scratch") + "\nopen " + filepath.Clean(os.TempDir()) + "\nopen /work/m/.gomutator\n" +
+		"open /dev/null\nopen /etc/hosts\n" +
 		"noise\n"
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
