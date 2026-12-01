@@ -40,7 +40,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`), under the premises the Go code checks: the same tokens (semicolons too, but one before `)` or `}`: `switch f(); {}` is not `switch f() {}`) and no call or receive (two calls written alike are apart, which a callee sees: `runtime.Caller`), and for the whole site no panic either (for the right operand alone, none on another line: where a panic is, a recover can read); a right side without side effects, nor later initializers of the declaration that have any; an element the zero value of its field's type, not an interface's (a type parameter, or an alias of one, that takes the constant or `nil` written there has no interface in its type set: `T any` and `T comparable`, which can be an interface, take neither) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
 | `Equivalent` | `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`: why not for floats (`+0 + -0`), slices (a length), a field of an interface type (a boxed 0 is not `nil`), a right side that writes the variable (`zero_then_assign_needs_no_effect`), and not the condition `a && a` set to a constant | |
 | `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
-| `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |
+| `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one; the premise `Ordered` starts at the end of the package clause, and every insertion is in a declaration after it (`os.Exit` is wrapped at its calls only: a package named `Exit` is no value) | `InstrumentTestFile` |
 | `Impossible` | `nameableSeen_eq`: a set of the types seen changes nothing in walking a type | `nameable` |
 | `Impossible` | `seen_lt_three`, `errLoop_lt_three`: FnValue's `add` is never called with three variants already (three candidates at most; with an error last, the loop stops at two) | `fnValue` |
 
@@ -97,25 +97,31 @@ The model makes these assumptions explicit. The Go code has to make them true.
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`
   too, as does one that called `m.Run()` twice (the log holds the first
-  call's reads; such a binary's dry run runs every time, as with `Children`;
-  a run that ended at the panic of a test, or of a literal given to `t.Run`,
-  which no cleanup of it skipped (the runtime notes both), is the exception
-  when the mutant is killed: one more run recovers the panic for the
-  records only, and its records and test log stand for the runs', which
-  decide the verdict as go test has it; up to the panic, it is the same run
-  (it recovered none before; its cleanups run before the test fails, as go
-  test runs them), after it a superset, which reaches `m.Run()`'s return;
-  the calls are what `testing.M` counted, however the test files make them:
-  through an interface too),
+  call's reads; such a binary's dry run runs every time, as with `Children`),
+  or whose test files may call it where they do not show the call (`Run`
+  taken as a value, a `*testing.M` in an interface or a struct, copied, or
+  given to a helper of another file or package: the instrumentation adds a
+  call of `Unseen`, and the record gets a `RanMark` of code -1; the count is
+  the test files', not `testing.M`'s, which a call in another goroutine
+  writes as the binary ends, and which counts one `*testing.M` only),
   and one that left no log to read, or one cut short (`TestMain` removed or
   cut it: the log must start with testing's header and end with a line
   break, as go test's own cache takes it; the same for its dry run; a log
-  cut back to whole lines is outside the model). Which tests and subtests
+  cut back to whole lines is outside the model). A run that ended at the
+  panic of a test, or of a literal given to `t.Run`, which no cleanup of it
+  skipped (the runtime notes both), is the exception when the mutant is
+  killed: one more run recovers the panic for the records only, and its
+  records and test log stand for the runs', which decide the verdict as go
+  test has it; up to the panic, it is the same run (it recovered none
+  before; its cleanups run before the test fails, as go test runs them),
+  after it a superset, which reaches `m.Run()`'s return (`Entered`'s
+  `adequate_of_superset`). Which tests and subtests
   of a mutant's run failed, the runtime notes as each ends (its cleanup,
   `t.Failed()`), not read from the output: a test, or `TestMain`, can print
   the results of a test binary it runs; where the record is not whole, the
   output's failures of the tests the run selected stand in (the verdict is
-  not reused anyway), and the dry run reads testing's own lines only (the
+  not reused anyway), but in a run that ended at a test's panic, which is
+  that test (`PanicMark`), and the dry run reads testing's own lines only (the
   marked ones of `-test.v=test2json`). What a worker's tests read under
   the temporary directories that worker's processes get counts for no other
   worker; and a path through a link and `..` is kept as the test named it.
@@ -201,15 +207,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   it: the records of a binary whose `TestMain` ends without reaching the
   runtime's final write (an `os.Exit` in a test file, or its return: a
   helper elsewhere calls `os.Exit`, or a test or example recovered an
-  `os.Exit(0)` and m.Run() was called outside the test files; or an
+  `os.Exit(0)` and m.Run() was called outside the test files, or an
+  `os.Exit` taken as a value; or an
   `os.Exit` in a test file after an `m.Run()` the test files do not show: a
   struct field, an interface, a helper of another package, which leaves the
-  last example running) stop where
+  last example running; but not a return from `TestMain` that the tests'
+  code called as a function, which writes nothing) stop where
   they were last written (`Partial`), so the mutants its tests link are run.
   Nor does it carry over the coverage of a binary whose tests started
-  instrumented processes, or whose `TestMain` called `m.Run()` twice
-  (`Children`): what those read, or the second call, which can change what
-  they reach, is not in the test log; its dry run runs every time.
+  instrumented processes, or whose `TestMain` called `m.Run()` twice or may
+  call it unseen (`Children`): what those read, or the second call, which
+  can change what they reach, is not in the test log; its dry run runs every
+  time.
 - Carrying a test's coverage over to the next run when its functions'
   hashes are unchanged. This needs the set of mutants in those functions to be
   unchanged too, which the token hash does not see (a removed

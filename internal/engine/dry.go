@@ -124,7 +124,7 @@ type dryResult struct {
 	reads     map[string]bool // what the tests read (testLogReads)
 	partial   bool            // the records were written at m.Run(): TestMain ended another way
 	children  bool            // the tests started instrumented processes
-	again     bool            // TestMain called m.Run() again: the test log holds the first call's reads
+	again     bool            // m.Run() called again, or maybe unseen (Unseen): the test log may miss a call's reads
 	unlogged  bool            // no test log to read (TestMain removed it)
 }
 

@@ -220,41 +220,33 @@ func noteEntered(s string) {
 	}
 }
 
-// noteEnd writes EndMark as the process ends, after a RanMark (with code -1)
-// for each call of m.Run() that Ran did not see: what those read is not in
-// the test log, and the records do not pass for whole.
+// noteEnd writes EndMark as the process ends, after a RanMark with code -1
+// if the test files may call m.Run() where Ran does not see it (Unseen):
+// what such a call read is not known to be in the test log, and the records
+// do not pass for whole.
 func noteEnd() {
 	if enteredOut != nil {
-		mu.Lock()
-		unseen := mRuns() - runs
-		mu.Unlock()
-		for range unseen {
+		if unseen.Load() {
 			noteEntered(RanMark + " -1\n")
 		}
 		noteEntered(EndMark + " " + strconv.FormatInt(notes.Load(), 10) + "\n")
 	}
 }
 
-// mainM is the *testing.M of TestMain (Main).
-var mainM any
+// unseen is set when the test files may call m.Run() where Ran does not see
+// it (Unseen).
+var unseen atomic.Bool
 
-// Main is called at the start of TestMain (the package's, or the one
-// gomutator adds) with its *testing.M, which counts the calls of m.Run().
-func Main(m any) { mainM = m }
-
-// mRuns returns how many times m.Run() was called: the calls Ran saw, or
-// more where testing.M counted more (its numRun), called where the test
-// files do not show it (through an interface, a struct that embeds it).
-// Called with mu held.
-func mRuns() int {
-	n := runs
-	if v := reflect.ValueOf(mainM); v.Kind() == reflect.Pointer && !v.IsNil() {
-		if f := v.Elem().FieldByName("numRun"); f.IsValid() && f.CanInt() {
-			n = max(n, int(f.Int()))
-		}
-	}
-	return n
-}
+// Unseen is called as the binary starts (an init the instrumentation adds
+// to a test file) when its test files may call m.Run() where Ran does not
+// see the call: through a value, an interface, a struct, a copy of the
+// *testing.M, another file's or package's function given it. The reads of
+// such a call may be missing from the test log (another *testing.M starts it
+// anew, and testing writes its header once), and testing's own count of the
+// calls cannot be read while one may run: the records never pass for whole,
+// the dry run's say m.Run() ran again (R), a mutant run's have a RanMark of
+// code -1 (noteEnd).
+func Unseen() { unseen.Store(true) }
 
 // startChild opens the records file of a process the tests started. If it
 // cannot, or a write to it fails, the records are lost: what only the process
@@ -598,13 +590,18 @@ func recompute() {
 	_ = os.Setenv("GOMUTATOR_CREDIT", strings.Join(c, creditSep))
 }
 
-// Flush is deferred at the start of TestMain: when TestMain returns, it
+// Flush is deferred at the start of TestMain, with Driver's report of
+// whether the binary's main called it: when TestMain returns there, it
 // writes the dry run's records, with what its code after m.Run() reached.
 // A run whose records cannot be written fails. With a test or an example
 // still running, m.Run() was called where Ran does not see it (through a
 // struct field, an interface): nothing ended the last example, and the
-// records stay provisional, as Exiting's.
-func Flush() {
+// records stay provisional, as Exiting's. TestMain called by the tests'
+// code (TestMain(nil)) returns with the binary going on: nothing is final.
+func Flush(fromDriver bool) {
+	if !fromDriver {
+		return
+	}
 	noteEnd()
 	mu.Lock()
 	inTest := len(running) > 0
@@ -612,6 +609,20 @@ func Flush() {
 	if records(!inTest) != nil {
 		exit(1)
 	}
+}
+
+// Driver reports whether the function that calls it was called by the test
+// binary's main (main.main, which go test generates), not by the tests'
+// code.
+//
+//go:noinline
+func Driver() bool {
+	var pc [1]uintptr
+	if runtime.Callers(3, pc[:]) == 0 { // past Callers, Driver and its caller
+		return false
+	}
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	return f.Function == "main.main"
 }
 
 // Exiting wraps the code of os.Exit in the test files: it writes the dry
@@ -728,10 +739,11 @@ func Ran(code int) int {
 	return code
 }
 
-// The test files take os.Exit and m.Run as values through these (e :=
-// os.Exit, r := m.Run, f := (*testing.M).Run, the call of a defer or go
-// statement): the wrapper runs as the function does. They name no type in
-// the test file, which can declare its own int.
+// The call of a defer or go statement in the test files takes os.Exit and
+// m.Run through these (defer os.Exit(c), go m.Run(), defer
+// (*testing.M).Run(m)): the wrapper runs as the function does, later than
+// the statement, and no code sees it as a value. They name no type in the
+// test file, which can declare its own int.
 
 // ExitFunc wraps os.Exit: the code goes through Exiting.
 func ExitFunc(exit func(int)) func(int) {
@@ -797,8 +809,8 @@ func flush(path string, provisional bool) error {
 	for i, k := range keys {
 		_, _ = w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
 	}
-	if mRuns() > 1 {
-		// m.Run() again: its test log holds what the first call read.
+	if runs > 1 || unseen.Load() {
+		// m.Run() again, or maybe unseen: the test log may miss a call's reads.
 		_, _ = w.WriteString("R\n")
 	}
 	for _, name := range order {

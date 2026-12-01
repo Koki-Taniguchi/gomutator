@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -385,19 +384,19 @@ func TestExitingAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	Ran(0)
-	Flush()
+	Flush(true)
 	codes = append(codes, Exiting(0))
 	if _, err := os.Stat(out); err == nil {
 		t.Error("records written twice")
 	}
 
 	start("")
-	Flush()
+	Flush(true)
 	codes = append(codes, Exiting(0))
 	start("")
 	codes = append(codes, Exiting(2))
 	start(filepath.Join(t.TempDir(), "flushed.txt"))
-	Flush()
+	Flush(true)
 	Dry = false
 	codes = append(codes, Exiting(0))
 	if fmt.Sprint(codes) != "[3 0 1 1 2 0]" {
@@ -469,7 +468,7 @@ func TestExitingAfterAnExample(t *testing.T) {
 	dry(t)
 	flushed, flushErr = false, nil
 	EnterName("ExampleC")
-	Flush()
+	Flush(true)
 	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records of a TestMain that returns in an example %q, %v", b, err)
 	}
@@ -548,7 +547,7 @@ func TestEntered(t *testing.T) {
 	flushed, flushErr = false, nil
 	Exiting(0)
 	delete(running, "TestX")
-	Flush() // TestMain returns
+	Flush(true) // TestMain returns to main
 	if b, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(b), "\nend 3\nend 4\n") {
 		t.Errorf("entered at TestMain's return %q, %v", b, err)
 	}
@@ -808,30 +807,56 @@ func TestRunner(t *testing.T) {
 	})
 }
 
-// TestMRuns: the calls of m.Run() are the ones Ran saw, or what the
-// *testing.M counted (numRun), if more. testing.M has the counter.
-func TestMRuns(t *testing.T) {
+// TestUnseen: a binary whose test files may call m.Run() where Ran does not
+// see it (Unseen) has records that never pass for whole, however many
+// calls Ran saw: the dry run's say m.Run() ran again (R), a mutant run's
+// end with a RanMark of code -1 before EndMark.
+func TestUnseen(t *testing.T) {
 	reset(t)
-	mainWas := mainM
-	t.Cleanup(func() { mainM = mainWas })
-	if f, ok := reflect.TypeFor[testing.M]().FieldByName("numRun"); !ok || f.Type.Kind() != reflect.Int {
-		t.Fatalf("testing.M has no numRun int: %v", ok)
+	t.Cleanup(func() { unseen.Store(false) })
+	exit = func(int) {}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	dry(t)
+	flushed, flushErr = false, nil
+	t.Setenv("GOMUTATOR_OUT", out)
+	Unseen()
+	Ran(0)
+	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "\nR\n") {
+		t.Errorf("dry run: %q", b)
 	}
-	type fakeM struct{ numRun int }
-	runs = 1
-	for _, c := range []struct {
-		m    any
-		want int
-	}{
-		{nil, 1},
-		{&fakeM{numRun: 3}, 3},
-		{&fakeM{numRun: 0}, 1},
-		{(*fakeM)(nil), 1},
-		{&struct{ other int }{2}, 1},
-	} {
-		mainM = c.m
-		if got := mRuns(); got != c.want {
-			t.Errorf("%#v: %d calls, want %d", c.m, got, c.want)
-		}
+
+	notes.Store(0)
+	path := filepath.Join(t.TempDir(), "entered")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Dry, enteredOut = false, f
+	t.Cleanup(func() { _ = f.Close(); enteredOut = nil })
+	Ran(0)
+	flushed, flushErr = false, nil
+	Exiting(0)
+	if b, _ := os.ReadFile(path); string(b) != "ran 0\nran -1\nend 2\n" {
+		t.Errorf("mutant run: %q", b)
 	}
 }
+
+// TestDriver: Driver tells TestMain called by the binary's main from one the
+// tests' code called (here a test's); Flush then writes nothing.
+func TestDriver(t *testing.T) {
+	reset(t)
+	if driverOfHelper() {
+		t.Error("called by a test: driver")
+	}
+	exit = func(int) {}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	dry(t)
+	flushed, flushErr = false, nil
+	t.Setenv("GOMUTATOR_OUT", out)
+	Flush(false)
+	if _, err := os.Stat(out); err == nil || flushed {
+		t.Errorf("records written, flushed %v, %v", flushed, err)
+	}
+}
+
+func driverOfHelper() bool { return Driver() }

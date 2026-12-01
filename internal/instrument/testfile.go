@@ -61,15 +61,18 @@ type insertion struct {
 // EnterName at the start of examples.
 // The dry run's records are written when TestMain ends, so that they hold
 // what its code after m.Run() reached: a deferred Flush for a TestMain that
-// returns, and the code of every os.Exit wrapped in the runtime's Exiting,
-// which writes them. m.Run() is wrapped in Ran, which writes the records so
-// far, for a TestMain that ends another way (exits). It needs no type
+// returns to the binary's main, and the code of every os.Exit the file
+// calls wrapped in the runtime's Exiting, which writes them. Every m.Run()
+// it calls is wrapped in Ran, which writes the records so far, for a
+// TestMain that ends another way (exits); a file that may call it unseen
+// calls Unseen as the binary starts (hidesRun). It needs no type
 // information.
 func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
 	res := &TestFileResult{Rel: rel}
-	testing, osName := "", ""
+	testing := ""
+	osNames := map[string]bool{} // os can be imported twice: by a name, with a dot
 	for _, spec := range f.Imports {
 		p, _ := strconv.Unquote(spec.Path.Value)
 		name := path.Base(p)
@@ -80,7 +83,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		case "testing":
 			testing = name
 		case "os":
-			osName = name
+			osNames[name] = true
 		}
 	}
 	decls := declsOf(f, src, off)
@@ -159,11 +162,9 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" && kind != "test" { // TestMain(t *testing.T) is a test
 			res.HasTestMain = true
-			text := "defer " + rt + ".Flush(); "
-			if m := tParam(fd.Type, true); m != "" { // its *testing.M, which counts the calls of m.Run()
-				text = rt + ".Main(" + m + "); " + text
-			}
-			add(off(fd.Body.Lbrace)+1, text)
+			// Only as the binary's main returns from it: the tests' code can
+			// call TestMain as a function (TestMain(nil)).
+			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush("+rt+".Driver()); ")
 		}
 		// The functions testing calls with a *testing.T, a test's and a
 		// literal given to t.Run, also recover a panic in them (Recover).
@@ -211,90 +212,64 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	}
 	// os.Exit and the Run method of a *testing.M (mRun), after the Enter and
 	// Flush at the start of a body, which go first where they meet. Called
-	// at once, the code is wrapped (os.Exit(Exiting(c)), Ran(m.Run()));
-	// anywhere else the function is, so that the wrapper runs as the call
-	// does: a function value (r := m.Run; r()), the call of a defer or go
-	// statement, which runs later than the statement. The runtime's
-	// wrappers (ExitFunc, RunFunc, RunMethod) name no type in the file,
-	// which can declare its own int. os.Exit is Exit too under a dot import
-	// of os, where no declaration of the file is named so (another's would
-	// clash with the import).
+	// at once, the code is wrapped (os.Exit(Exiting(c)), Ran(m.Run())); the
+	// call of a defer or go statement, which runs later than the statement,
+	// gets the function wrapped (ExitFunc(os.Exit)(c), RunFunc(m.Run)()), a
+	// value no code sees. The runtime's wrappers name no type in the file,
+	// which can declare its own int. Anywhere else the function is left as
+	// it is, which code can see (runtime.FuncForPC, a comparison): an
+	// os.Exit through such a value skips Exiting, and the records are then
+	// not final, as when a helper outside the test files exits; an m.Run()
+	// that Ran cannot see makes the file call Unseen (hidesRun). os.Exit is
+	// Exit too under a dot import of os, where no declaration of the file is
+	// named so (another's would clash with the import).
 	osExit := func(sel *ast.SelectorExpr) bool {
 		x, ok := sel.X.(*ast.Ident)
-		return ok && x.Name == osName && sel.Sel.Name == "Exit" && decls[off(x.Pos())] == nil
+		return ok && osNames[x.Name] && sel.Sel.Name == "Exit" && decls[off(x.Pos())] == nil
 	}
 	dotExit := func(id *ast.Ident) bool {
-		return osName == "." && id.Name == "Exit" && decls[off(id.Pos())] == nil
+		return osNames["."] && id.Name == "Exit" && decls[off(id.Pos())] == nil
 	}
 	later := map[*ast.CallExpr]bool{}
-	called := map[ast.Expr]bool{}
-	notExit := map[*ast.Ident]bool{} // names that are no value: a selector's, a field's, a key's, a method's
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.DeferStmt:
 			later[n.Call] = true
 		case *ast.GoStmt:
 			later[n.Call] = true
-		case *ast.FuncDecl:
-			notExit[n.Name] = true
-		case *ast.Field:
-			for _, id := range n.Names {
-				notExit[id] = true
-			}
-		case *ast.KeyValueExpr:
-			if id, ok := n.Key.(*ast.Ident); ok {
-				notExit[id] = true
-			}
 		case *ast.CallExpr:
-			if later[n] {
-				break
-			}
-			switch fun := n.Fun.(type) {
+			fun := ast.Unparen(n.Fun)
+			exit, run := false, ""
+			switch fun := fun.(type) {
 			case *ast.Ident:
-				if dotExit(fun) && len(n.Args) == 1 {
-					called[fun] = true
-					add(off(n.Args[0].Pos()), rt+".Exiting(")
-					add(off(n.Args[0].End()), ")")
-				}
+				exit = dotExit(fun) && len(n.Args) == 1
 			case *ast.SelectorExpr:
-				switch {
-				case osExit(fun) && len(n.Args) == 1:
-					called[fun] = true
-					add(off(n.Args[0].Pos()), rt+".Exiting(")
-					add(off(n.Args[0].End()), ")")
-				case mRun(fun, tt) != "":
-					called[fun] = true
-					add(off(n.Pos()), rt+".Ran(")
-					add(off(n.End()), ")")
-				}
+				exit = osExit(fun) && len(n.Args) == 1
+				run = mRun(fun, tt)
 			}
-		case *ast.Ident:
-			if !called[n] && !notExit[n] && dotExit(n) {
-				add(off(n.Pos()), rt+".ExitFunc(")
-				add(off(n.End()), ")")
-			}
-		case *ast.SelectorExpr:
-			notExit[n.Sel] = true
-			if called[n] {
-				break
-			}
-			if osExit(n) {
-				add(off(n.Pos()), rt+".ExitFunc(")
-				add(off(n.End()), ")")
-				break
-			}
-			switch mRun(n, tt) {
-			case "":
-			case "value":
-				add(off(n.Pos()), rt+".RunFunc(")
-				add(off(n.End()), ")")
-			default: // (*testing.M).Run
-				add(off(n.Pos()), rt+".RunMethod(")
+			switch {
+			case later[n] && exit:
+				add(off(fun.Pos()), rt+".ExitFunc(")
+				add(off(fun.End()), ")")
+			case later[n] && run == "value":
+				add(off(fun.Pos()), rt+".RunFunc(")
+				add(off(fun.End()), ")")
+			case later[n] && run == "method": // (*testing.M).Run
+				add(off(fun.Pos()), rt+".RunMethod(")
+				add(off(fun.End()), ")")
+			case exit:
+				add(off(n.Args[0].Pos()), rt+".Exiting(")
+				add(off(n.Args[0].End()), ")")
+			case run != "":
+				add(off(n.Pos()), rt+".Ran(")
 				add(off(n.End()), ")")
 			}
 		}
 		return true
 	})
+	if hidesRun(f, tt) {
+		add(len(src), "\n\nfunc init() { "+rt+".Unseen() }\n")
+	}
 	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
 	// The names of tests, benchmarks, fuzz targets and examples the file
 	// uses (of this file or another): not where they are declared, nor a
@@ -461,6 +436,132 @@ func isM(x ast.Expr, tt testingTypes, seen map[*ast.Ident]bool) bool {
 		}
 	}
 	return false
+}
+
+// hidesRun reports whether the file may call m.Run() where Ran does not see
+// the call: it takes Run as a value (r := m.Run, (*testing.M).Run), makes a
+// *testing.M of its own (testing.MainStart), or uses one (isM) other than
+// to call its Run method, to compare it, to name it again in a function
+// (m2 := m, var m3 *testing.M = m), or to give it to a function of the file
+// at a *testing.M parameter (whose uses the file shows): an interface or a
+// struct holding it, a copy (*m), another file's or package's function
+// (goleak.VerifyTestMain(m)) can all call Run unseen.
+func hidesRun(f *ast.File, tt testingTypes) bool {
+	var stack []ast.Node
+	// up returns the index in stack of the node above stack[i] that is no
+	// parenthesis (-1 for none), and the expression under it that holds
+	// stack[i].
+	up := func(i int) (int, ast.Node) {
+		child := stack[i]
+		for i--; i >= 0; i-- {
+			if _, ok := stack[i].(*ast.ParenExpr); !ok {
+				return i, child
+			}
+			child = stack[i]
+		}
+		return -1, child
+	}
+	// calledAt reports whether stack[i] is called at once: the function of
+	// the call above it.
+	calledAt := func(i int) bool {
+		j, child := up(i)
+		if j < 0 {
+			return false
+		}
+		call, ok := stack[j].(*ast.CallExpr)
+		return ok && call.Fun == child
+	}
+	// seen reports whether the *testing.M named by the last of stack is
+	// used as hidesRun allows. A name that declares one, or is assigned
+	// one, is no use of it.
+	seen := func() bool {
+		id := stack[len(stack)-1].(*ast.Ident)
+		j, child := up(len(stack) - 1)
+		if j < 0 {
+			return false
+		}
+		x, _ := child.(ast.Expr)
+		switch p := stack[j].(type) {
+		case *ast.Field:
+			return slices.Contains(p.Names, id)
+		case *ast.SelectorExpr: // m.Run()
+			return p.Sel.Name == "Run" && calledAt(j)
+		case *ast.BinaryExpr:
+			return p.Op == token.EQL || p.Op == token.NEQ
+		case *ast.ValueSpec:
+			if slices.Contains(p.Names, id) {
+				return true
+			}
+			i := slices.Index(p.Values, x)
+			return i >= 0 && len(p.Names) == len(p.Values) && (p.Names[i].Name == "_" || p.Type == nil || tt.ptr(p.Type) == "M")
+		case *ast.AssignStmt:
+			if slices.Contains(p.Lhs, x) {
+				return true
+			}
+			i := slices.Index(p.Rhs, x)
+			if i < 0 || len(p.Lhs) != len(p.Rhs) {
+				return false
+			}
+			lhs, ok := p.Lhs[i].(*ast.Ident)
+			// A name := declares here, not one it assigns again.
+			return ok && (lhs.Name == "_" || p.Tok == token.DEFINE && tt.decls[tt.off(lhs.Pos())] == p)
+		case *ast.CallExpr:
+			i := slices.Index(p.Args, x)
+			if i < 0 {
+				return false
+			}
+			var params *ast.FieldList
+			switch fun := ast.Unparen(p.Fun).(type) {
+			case *ast.SelectorExpr: // (*testing.M).Run(m)
+				return mRun(fun, tt) == "method"
+			case *ast.FuncLit:
+				params = fun.Type.Params
+			case *ast.Ident:
+				fd, ok := tt.decls[tt.off(fun.Pos())].(*ast.FuncDecl)
+				if !ok || fd.Recv != nil {
+					return false
+				}
+				params = fd.Type.Params
+			default:
+				return false
+			}
+			for _, field := range params.List {
+				if n := max(len(field.Names), 1); i >= n {
+					i -= n
+					continue
+				}
+				return tt.ptr(field.Type) == "M"
+			}
+		}
+		return false
+	}
+	hidden := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			x, ok := n.X.(*ast.Ident)
+			if ok && n.Sel.Name == "MainStart" && x.Name == tt.pkg && tt.decls[tt.off(x.Pos())] == nil {
+				hidden = true
+			}
+			if mRun(n, tt) == "method" && !calledAt(len(stack)-1) {
+				hidden = true
+			}
+		case *ast.Ident:
+			if tt.pkg == "." && n.Name == "MainStart" && tt.decls[tt.off(n.Pos())] == nil {
+				hidden = true
+			}
+			if isM(n, tt, map[*ast.Ident]bool{}) && !seen() {
+				hidden = true
+			}
+		}
+		return true
+	})
+	return hidden
 }
 
 // testingTypes are a file's spellings of the testing package's T, F, M and
@@ -658,5 +759,5 @@ func isTestName(name, prefix string) bool {
 // one. It exits with Run's code, so that failing to write the records fails
 // the run; m.Run() is wrapped in Ran, as in a TestMain of the test files.
 func GeneratedTestMain(pkg, rtImport string) []byte {
-	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { _gmrt.Main(m); os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
 }

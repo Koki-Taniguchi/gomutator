@@ -118,45 +118,55 @@ or fuzz target, which go test finds by `*T` or `*x.T` alone, always),
 `Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
-reaches (a teardown that checks a result): `defer Flush()` at the start of
-`TestMain`, for one that returns (the package's, which takes `*M` or `*x.M`
-as go test finds it: `TestMain(t *testing.T)` is a test, and gets `Enter`),
-and the code of every `os.Exit` of the test
-files (the `os` import's, not a local name that hides it; `Exit` under a
-dot import of `os`) wrapped in the
-runtime's `Exiting`, which writes them. `m.Run()` is wrapped in `Ran`,
-which writes the records so far marked provisional. Called at once, the
-code is wrapped (`os.Exit(Exiting(c))`, `Ran(m.Run())`); anywhere else the
-function is, so that the wrapper runs when the call does: a function value
-(`r := m.Run; os.Exit(r())`, `e := os.Exit`), the call of a defer or go
-statement, which runs later than the statement, through the runtime's
-`ExitFunc`, `RunFunc` and `RunMethod`, which name no type in the file (it
-can declare its own `int`); a test that looks at what such a value is
-(its function's name through `runtime.FuncForPC`) sees the wrapper
-(`defer os.Exit(m.Run())`
-runs `m.Run()` at the defer and `os.Exit` at the return; `defer m.Run()`
-runs it at the return). A `*testing.M` is what the file shows to be one,
-without type information: a parameter of that type (of a function or a
-literal), a variable declared with the type or with such a value
-(`m2 := m`), and `(*testing.M).Run`; the type of the package's `TestMain`
-parameter is one, whatever alias of another file it spells (`*M`): go test
-calls it with a `*testing.M`. A `TestMain` that ends another way (a
-helper of another package calling `os.Exit`), or that calls `m.Run()` where
-the file does not show it (a struct field, an interface, a helper of
-another package) and exits or returns, which leaves the last example
-running for `Exiting` and `Flush`, leaves the records provisional: its binary collects coverage
+reaches (a teardown that checks a result): `defer Flush(Driver())` at the
+start of `TestMain`, for one that returns to the binary's `main.main`
+(`Driver`: the tests' code can call `TestMain` as a function,
+`TestMain(nil)`, and that return writes nothing; the package's `TestMain`,
+which takes `*M` or `*x.M` as go test finds it: `TestMain(t *testing.T)` is
+a test, and gets `Enter`), and the code of every `os.Exit` the test files
+call (the `os` import's, under any name it is imported by, not a local name
+that hides it; `Exit` under a dot import of `os`, a call of it, never the
+package clause or a label) wrapped in the runtime's `Exiting`, which writes
+them. Every `m.Run()` the files call is wrapped in `Ran`, which writes the
+records so far marked provisional. Called at once, the code is wrapped
+(`os.Exit(Exiting(c))`, `Ran(m.Run())`); the call of a defer or go
+statement, which runs later than the statement, gets the function wrapped
+through the runtime's `ExitFunc`, `RunFunc` and `RunMethod`, which name no
+type in the file (it can declare its own `int`), a value no code sees
+(`defer os.Exit(m.Run())` runs `m.Run()` at the defer and `os.Exit` at the
+return; `defer m.Run()` runs it at the return). Anywhere else (a function
+value, `r := m.Run`, `e := os.Exit`) the function is left as it is: code can
+look at it (its name through `runtime.FuncForPC`, a comparison), and go test
+gives it the real one. An `os.Exit` through such a value skips `Exiting`:
+the records stay provisional, as for a helper of another package calling
+`os.Exit`. A `*testing.M` is what the file shows to be one, without type
+information: a parameter of that type (of a function or a literal), a
+variable declared with the type or with such a value (`m2 := m`), and
+`(*testing.M).Run`; the type of the package's `TestMain` parameter is one,
+whatever alias of another file it spells (`*M`): go test calls it with a
+`*testing.M`. A file that may call `m.Run()` where it does not show the
+call (`hidesRun`: it takes `Run` as a value, makes a `*testing.M` with
+`testing.MainStart`, or uses one other than to call `Run` at once, compare
+it, name it again in a function, or give it to a function of the file at a
+`*testing.M` parameter: an interface or a struct holding it, a copy `*m`, a
+helper of another file or package such as `goleak.VerifyTestMain(m)`) gets
+an `init` that calls the runtime's `Unseen`: the binary's records never
+pass for whole, a mutant run's end with a `RanMark` of code -1, the dry
+run's say `m.Run()` ran again (`R`). What such a call read is not known to
+be in the test log: another `*testing.M` (a copy) starts the log anew, and
+testing writes its header only once. The count is the file's, not
+`testing.M`'s (its `numRun`), which a call running in another goroutine
+writes as the binary ends (the race detector fails such a read), and which
+counts one `*testing.M` only. A `TestMain` that ends another way (a helper
+of another package calling `os.Exit`), or that leaves the last example
+running for `Exiting` and `Flush` (an `m.Run()` the file does not show),
+leaves the records provisional: its binary collects coverage
 again on every run, the verdicts
 of mutants its tests cover are not reused, with a warning, and its mutants
 are run with its tests rather than decided "not reached" or "not infected"
 from a coverage that may stop short (nor does an unchanged run skip it). An
 `os.Exit(0)` inside a test or an example (which `-test.paniconexit0` turns
-into a panic it can recover) writes the records provisional too. How many
-times `m.Run()` was called does not rest on what the file shows: `TestMain`
-(the package's, or the one gomutator adds) hands its `*testing.M` to the
-runtime (`Main`), and as the process ends the runtime reads the calls
-`testing.M` counted (its `numRun`, through `reflect`); the calls `Ran` did
-not see make a mutant's record not whole (a `RanMark` each) and the dry
-run's records say `m.Run()` ran again (`R`). What runs outside
+into a panic it can recover) writes the records provisional too. What runs outside
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay, in a file of a
@@ -179,9 +189,10 @@ they happen to `GOMUTATOR_OUT.child.<pid>`, credited to those tests, and the
 engine merges them. What such a process reads is not in the test binary's
 test log, so a binary whose dry run had one (`BinaryState.Children`) runs
 its dry run again at every run, as one whose records stop at `m.Run()`
-(`Partial`) does; so does one whose `TestMain` called `m.Run()` twice (the
-records say `R`): the test log holds what the first call read. A mutant run
-of such a binary is not reused either (it notes `ran` twice).
+(`Partial`) does; so does one whose `TestMain` called `m.Run()` twice, or
+whose test files may call it unseen (the records say `R`): the test log may
+not hold what every call read. A mutant run of such a binary is not reused
+either (it notes `ran` twice, or `ran -1`).
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind

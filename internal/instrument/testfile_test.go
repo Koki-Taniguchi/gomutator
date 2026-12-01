@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -187,7 +188,7 @@ func BenchmarkHelper(n int) {}
 		"func unnamed(_ int, _gmt *tt.T, _ string) {_gmrt.Enter(_gmt); }\n\n" +
 		"func blank(_gmt, _ *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
-		"func TestMain(m *tt.M) {_gmrt.Main(m); defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
+		"func TestMain(m *tt.M) {defer _gmrt.Flush(_gmrt.Driver());  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
 		"func deferred(m *tt.M) { defer _gmrt.ExitFunc(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
@@ -404,13 +405,14 @@ func BenchmarkA(b *testing.B) {}
 }
 
 // TestRanEveryWay: the records are written as m.Run() returns and as the
-// test files call os.Exit however they call them: at once, through a
-// function value (r := m.Run, e := os.Exit), the call of a defer or go
-// statement (when it runs, not at the statement), a *testing.M the file
-// shows (a parameter of a function or a literal, a variable declared with
-// the type or with such a value), (*testing.M).Run, in a package variable's
-// function literal. The file is built and run: m.Run() is noted each time it
-// returns, and a deferred m.Run runs as TestMain returns.
+// test files call os.Exit, however they call them where the call shows: at
+// once, the call of a defer or go statement (when it runs, not at the
+// statement), a *testing.M the file shows (a parameter of a function or a
+// literal, a variable declared with the type or with such a value, one
+// given to a function of the file), (*testing.M).Run, in a package
+// variable's function literal. None of these hides a call (no Unseen). The
+// file is built and run: m.Run() is noted each time it returns, and a
+// deferred m.Run runs as TestMain returns.
 func TestRanEveryWay(t *testing.T) {
 	src := `package p
 
@@ -424,34 +426,28 @@ var run = func(m *testing.M) int { return m.Run() }
 
 var exit = func(code int) { os.Exit(code) }
 
-var gm *testing.M
+func runIt(n int, m *testing.M) int { return m.Run() }
 
 func TestMain(m *testing.M) {
 	defer m.Run()
 	fmt.Println("main")
-	r := m.Run
-	r()
 	m2 := m
 	m2.Run()
 	var m3 = (m2)
 	m3.Run()
 	var m4 *testing.M = m
 	m4.Run()
-	gm = m
-	gm.Run()
 	(m.Run)()
-	run(m)
+	runIt(0, m)
 	(*testing.M).Run(m)
-	f := (*testing.M).Run
-	f(m)
 	func(mm *testing.M) { mm.Run() }(m)
-	if len(os.Args) < 0 {
+	if m == nil || len(os.Args) < 0 {
 		go m.Run()
-		e := os.Exit
-		e(1)
 		defer os.Exit(2)
 		go os.Exit(3)
 		exit(4)
+		_ = m
+		TestMain(nil)
 	}
 }
 
@@ -462,11 +458,14 @@ func Example() {
 `
 	res := instrumentTest(t, src)
 	out := string(res.Out)
-	if n := strings.Count(out, ".Ran(") + strings.Count(out, ".RunFunc(") + strings.Count(out, ".RunMethod("); n != 12 {
-		t.Errorf("%d m.Run wrapped, want 12:\n%s", n, out)
+	if n := strings.Count(out, ".Ran(") + strings.Count(out, ".RunFunc(") + strings.Count(out, ".RunMethod("); n != 10 {
+		t.Errorf("%d m.Run wrapped, want 10:\n%s", n, out)
 	}
-	if n := strings.Count(out, ".Exiting(") + strings.Count(out, ".ExitFunc("); n != 4 {
-		t.Errorf("%d os.Exit wrapped, want 4:\n%s", n, out)
+	if n := strings.Count(out, ".Exiting(") + strings.Count(out, ".ExitFunc("); n != 3 {
+		t.Errorf("%d os.Exit wrapped, want 3:\n%s", n, out)
+	}
+	if strings.Contains(out, ".Unseen()") {
+		t.Errorf("a call hidden:\n%s", out)
 	}
 	if testing.Short() {
 		t.Skip("builds a test")
@@ -478,16 +477,119 @@ func Example() {
 	if !strings.HasPrefix(got, "main\n") {
 		t.Errorf("the deferred m.Run ran at the defer:\n%s", got)
 	}
-	if n := strings.Count(notes, rtsrc.RanMark+" 0\n"); n != 11 {
-		t.Errorf("m.Run() noted %d times, want 11:\n%s\n%s", n, notes, out)
+	if n := strings.Count(notes, rtsrc.RanMark+" 0\n"); n != 8 || strings.Contains(notes, rtsrc.RanMark+" -1") {
+		t.Errorf("m.Run() noted %d times, want 8:\n%s\n%s", n, notes, out)
 	}
 }
 
-// goTest runs go test -v on package p of a module made of files (p/p.go is
-// "package p" unless given) and the runtime, in the dry run (dry) or with
-// GOMUTATOR_ENTERED. It returns the output, what the runtime noted in
-// GOMUTATOR_ENTERED, the dry run's records, and go test's error.
-func goTest(t *testing.T, files map[string]string, dry bool) (out, entered, records string, err error) {
+// TestRunHidden: a file that may call m.Run() where Ran does not see it
+// calls Unseen as the binary starts: it takes Run as a value, makes a
+// *testing.M (testing.MainStart), or gives one away (an interface, a
+// struct, a copy, a function of another file or package, a package
+// variable, a return). os.Exit and m.Run taken as values are left as they
+// are: code can see them (runtime.FuncForPC). A use the file shows (a
+// comparison, _ =, a function of the file taking a *testing.M) hides
+// nothing.
+func TestRunHidden(t *testing.T) {
+	main := func(body string) string {
+		return "package p\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nvar gm *testing.M\n\nvar _ = fmt.Sprint\n\nfunc clone[P any](p *P) *P { v := *p; return &v }\n\nfunc keep(n int, m *testing.M) int { return n }\n\nfunc TestMain(m *testing.M) {\n\t" + body + "\n\tos.Exit(m.Run())\n}\n"
+	}
+	for body, hidden := range map[string]bool{
+		"r := m.Run\n\t_ = r":                         true,
+		"f := (*testing.M).Run\n\t_ = f":              true,
+		"_ = fmt.Sprint(m)":                           true,
+		"var x interface{ Run() int } = m\n\t_ = x":   true,
+		"x := any(m)\n\t_ = x":                        true,
+		"s := struct{ *testing.M }{m}\n\t_ = s":       true,
+		"n := *m\n\t_ = n":                            true,
+		"_ = clone(m)":                                true,
+		"_ = other(m)":                                true,
+		"gm = m":                                      true,
+		"var m2 *testing.M\n\tm2 = m\n\t_ = m2":       true,
+		"_ = func() *testing.M { return m }":          true,
+		"_ = testing.MainStart":                       true,
+		"if m == nil { return }":                      false,
+		"_ = m":                                       false,
+		"TestMain(nil)":                               false,
+		"m2 := m\n\t_ = m2.Run()":                     false,
+		"_ = keep(1, m)":                              false,
+		"func(mm *testing.M) { _ = mm }(m)":           false,
+		"defer m.Run()":                               false,
+		"_ = (*testing.M).Run(m)":                     false,
+		"defer (*testing.M).Run(m)":                   false,
+		"e := os.Exit\n\t_ = e":                       false, // no m.Run: Exiting tells
+		"var x interface{ Run() int } = nil\n\t_ = x": false,
+	} {
+		out := string(instrumentTest(t, main(body)).Out)
+		if got := strings.Contains(out, "\n\nfunc init() { _gmrt.Unseen() }\n"); got != hidden {
+			t.Errorf("%q: hidden %v, want %v:\n%s", body, got, hidden, out)
+		}
+		if !strings.Contains(body, "defer") && regexp.MustCompile(`\.(ExitFunc|RunFunc|RunMethod)\(`).MatchString(out) {
+			t.Errorf("%q: a value wrapped:\n%s", body, out)
+		}
+	}
+	// Under a dot import of testing, MainStart is testing's.
+	if out := string(instrumentTest(t, "package p\n\nimport . \"testing\"\n\nvar _ = MainStart\n\nfunc TestA(t *T) {}\n").Out); !strings.Contains(out, ".Unseen()") {
+		t.Errorf("dot import's MainStart:\n%s", out)
+	}
+}
+
+// TestValuesAsTheyAre: os.Exit, a dot import's Exit and m.Run taken as values
+// are what go test has (runtime.FuncForPC names them as it would), and the
+// records of a binary whose files take m.Run so never pass for whole: the
+// mutant run notes a call Ran did not see (RanMark -1), the dry run says
+// m.Run() ran again (R). Before, the values were wrapped, and a test that
+// named them failed the baseline.
+func TestValuesAsTheyAre(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	src := `package p
+
+import (
+	"os"
+	. "os"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var names []string
+
+func name(f any) string { return runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name() }
+
+func TestMain(m *testing.M) {
+	names = append(names, name(os.Exit), name(Exit), name(m.Run))
+	r := m.Run
+	os.Exit(r())
+}
+
+func TestA(t *testing.T) {
+	if names[0] != "os.Exit" || names[1] != "os.Exit" || !strings.HasPrefix(names[2], "testing.") {
+		t.Fatal(names)
+	}
+}
+`
+	files := map[string]string{"p/p_test.go": string(instrumentTest(t, src).Out)}
+	out, notes, _, err := goTest(t, files, false)
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, files["p/p_test.go"])
+	}
+	if !strings.Contains(notes, rtsrc.RanMark+" -1\n"+rtsrc.EndMark+" ") {
+		t.Errorf("a hidden call not noted:\n%s", notes)
+	}
+	out, _, records, err := goTest(t, files, true)
+	if err != nil || !strings.Contains("\n"+records, "\nR\n") {
+		t.Errorf("%v, the dry run's records do not say m.Run() ran again:\n%s\n%s", err, out, records)
+	}
+}
+
+// goTest runs go test -v (and args) on package p of a module made of files
+// (p/p.go is "package p" unless given) and the runtime, in the dry run
+// (dry) or with GOMUTATOR_ENTERED. It returns the output, what the runtime
+// noted in GOMUTATOR_ENTERED, the dry run's records, and go test's error.
+func goTest(t *testing.T, files map[string]string, dry bool, args ...string) (out, entered, records string, err error) {
 	t.Helper()
 	dir := t.TempDir()
 	all := map[string]string{
@@ -507,7 +609,7 @@ func goTest(t *testing.T, files map[string]string, dry bool) (out, entered, reco
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("go", "test", "-v", "-count=1", "./p")
+	cmd := exec.Command("go", append(append([]string{"test", "-v", "-count=1"}, args...), "./p")...)
 	cmd.Dir = dir
 	cmd.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=")
 	if dry {
@@ -523,14 +625,14 @@ func goTest(t *testing.T, files map[string]string, dry bool) (out, entered, reco
 
 // TestRanWithAliasElsewhere: TestMain's *M, where M is an alias of
 // testing.M that another file of the package declares, or this one after
-// its use: m.Run() is noted each time, the method value's too, and the dry
-// run says it ran twice (R). The package's TestMain takes a *testing.M,
-// however the file spells it: go test calls it with one.
+// its use: m.Run() is noted each time, and the dry run says it ran twice
+// (R). The package's TestMain takes a *testing.M, however the file spells
+// it: go test calls it with one.
 func TestRanWithAliasElsewhere(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a test")
 	}
-	main := "func TestMain(m *M) {\n\tr := m.Run\n\t_ = r()\n\tos.Exit(m.Run())\n}\n\nfunc TestA(t *testing.T) {}\n"
+	main := "func TestMain(m *M) {\n\t_ = m.Run()\n\tos.Exit(m.Run())\n}\n\nfunc TestA(t *testing.T) {}\n"
 	for name, files := range map[string]map[string]string{
 		"in another file": {
 			"p/main_test.go": "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" + main,
@@ -649,8 +751,8 @@ func TestRecoverInParenthesizedSubtest(t *testing.T) {
 
 // TestRunUnseen: m.Run() called where the file does not show it (through an
 // interface, a struct that embeds the *testing.M), besides a call it shows:
-// testing.M counts the calls, and the runtime notes the ones Ran did not
-// see (the mutant run is then not whole), and the dry run's records say
+// the file calls Unseen, the runtime notes a call Ran did not see (RanMark
+// -1: the mutant run is then not whole), and the dry run's records say
 // m.Run() ran more than once (R).
 func TestRunUnseen(t *testing.T) {
 	if testing.Short() {
@@ -660,24 +762,25 @@ func TestRunUnseen(t *testing.T) {
 		"interface": "var x interface{ Run() int } = m\n\t_ = x.Run()",
 		"embedded":  "s := struct{ *testing.M }{m}\n\t_ = s.Run()",
 	} {
-		src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\t" + first + "\n\tr := m.Run\n\tos.Exit(r())\n}\n\nfunc TestA(t *testing.T) {}\n"
+		src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\t" + first + "\n\tos.Exit(m.Run())\n}\n\nfunc TestA(t *testing.T) {}\n"
 		files := map[string]string{"p/p_test.go": string(instrumentTest(t, src).Out)}
 		out, notes, _, err := goTest(t, files, false)
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
-		if n := strings.Count(notes, rtsrc.RanMark+" "); n != 2 {
-			t.Errorf("%s: m.Run() noted %d times, want 2:\n%s", name, n, notes)
+		if n := strings.Count(notes, rtsrc.RanMark+" "); n != 2 || !strings.Contains(notes, rtsrc.RanMark+" -1\n") {
+			t.Errorf("%s: m.Run() noted %d times, want 2, one unseen:\n%s", name, n, notes)
 		}
 		out, _, records, err := goTest(t, files, true)
 		if err != nil || !strings.Contains("\n"+records, "\nR\n") {
 			t.Errorf("%s: %v, the dry run's records do not say m.Run() ran twice:\n%s\n%s", name, err, out, records)
 		}
 	}
-	// One call, seen: noted once, no R.
+	// One call, seen: noted once, no R; a TestMain that does not name its
+	// *testing.M gets no name.
 	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(_ *testing.M) {}\n\nfunc TestA(t *testing.T) { _ = os.Args }\n"
-	if out := string(instrumentTest(t, src).Out); !strings.Contains(out, ".Main(_gmt)") {
-		t.Errorf("TestMain(_ *testing.M) gets no name for Main:\n%s", out)
+	if out := string(instrumentTest(t, src).Out); !strings.Contains(out, "func TestMain(_ *testing.M) {defer _gmrt.Flush(_gmrt.Driver()); }") {
+		t.Errorf("TestMain(_ *testing.M):\n%s", out)
 	}
 	files := map[string]string{"p/p_test.go": string(instrumentTest(t, "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n\nfunc TestA(t *testing.T) {}\n").Out)}
 	if out, notes, _, err := goTest(t, files, false); err != nil || strings.Count(notes, rtsrc.RanMark+" ") != 1 {
@@ -688,17 +791,34 @@ func TestRunUnseen(t *testing.T) {
 	}
 }
 
-// TestWrapsWithoutTypeNames: the wrappers of os.Exit and m.Run taken as
-// values name no type, which the file can declare for itself (type int =
-// string, int := 0); os.Exit of a dot import (Exit(m.Run())) is wrapped too:
-// the records are final, and m.Run() is noted.
+// TestUnseenRunRaceFree: m.Run() running through an interface while
+// TestMain exits, under -race: the runtime does not read testing.M's own
+// count of the calls, which testing writes as Run starts (the read raced
+// with it, and the race detector failed the binary with exit 66).
+func TestUnseenRunRaceFree(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestMain(m *testing.M) {\n\tvar it interface{ Run() int } = m\n\tgo it.Run()\n\ttime.Sleep(100 * time.Millisecond)\n\tos.Exit(0)\n}\n\nfunc TestA(t *testing.T) {}\n"
+	files := map[string]string{"p/p_test.go": string(instrumentTest(t, src).Out)}
+	for _, dry := range []bool{false, true} {
+		if out, _, _, err := goTest(t, files, dry, "-race"); err != nil || strings.Contains(out, "DATA RACE") {
+			t.Errorf("dry run %v: %v\n%s", dry, err, out)
+		}
+	}
+}
+
+// TestWrapsWithoutTypeNames: the wrappers of os.Exit and m.Run in the call
+// of a defer statement name no type, which the file can declare for itself
+// (type int = string, int := 0); os.Exit of a dot import (Exit(m.Run())) is
+// wrapped too: the records are final, and m.Run() is noted.
 func TestWrapsWithoutTypeNames(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a test")
 	}
 	for name, main := range map[string]string{
-		"type int":     "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\ttype int = string\n\tr := m.Run\n\tf := (*testing.M).Run\n\t_ = f\n\tos.Exit(r())\n}\n",
-		"variable int": "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tint := 0\n\t_ = int\n\tend := os.Exit\n\tend(m.Run())\n}\n",
+		"type int":     "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\ttype int = string\n\tdefer os.Exit(0)\n\tdefer (*testing.M).Run(m)\n}\n",
+		"variable int": "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tint := 0\n\t_ = int\n\tdefer os.Exit(0)\n\tdefer m.Run()\n}\n",
 		"dot import":   "import (\n\t. \"os\"\n\t\"testing\"\n)\n\ntype S struct{ Exit int }\n\nfunc TestMain(m *testing.M) {\n\t_ = S{Exit: 1}\n\tExit(m.Run())\n}\n",
 	} {
 		src := "package p\n\n" + main + "\nfunc TestA(t *testing.T) {}\n\nfunc Example() {\n\t// Output:\n}\n"
@@ -715,6 +835,58 @@ func TestWrapsWithoutTypeNames(t *testing.T) {
 		if err != nil || strings.Contains("\n"+records, "\nP\n") {
 			t.Errorf("%s: %v, provisional records:\n%s\n%s", name, err, out, records)
 		}
+	}
+}
+
+// TestMainCalledAsAFunction: TestMain called by the tests' code
+// (TestMain(nil)) returns with the binary going on: the deferred Flush
+// writes nothing then, only as TestMain returns to the binary's main
+// (Driver). Before, the inner return wrote the dry run's records final,
+// before any test ran (every mutant not reached), and a mutant run's end.
+func TestMainCalledAsAFunction(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	for name, end := range map[string]string{"exits": "os.Exit(m.Run())", "returns": "m.Run()"} {
+		src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif m == nil {\n\t\treturn\n\t}\n\t_ = os.Args\n\tTestMain(nil)\n\t" + end + "\n}\n\nfunc TestA(t *testing.T) { F() }\n"
+		files := map[string]string{
+			"p/p.go":      string(instrumentSrc(t, "package p\n\nfunc F() int { return 1 + 1 }\n", nil).Out),
+			"p/p_test.go": string(instrumentTest(t, src).Out),
+		}
+		out, _, records, err := goTest(t, files, true)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if _, a, _ := strings.Cut(records, "T TestA\n"); !strings.HasPrefix(a, "S ") || strings.Contains("\n"+records, "\nP\n") {
+			t.Errorf("%s: TestA reached nothing, or the records are provisional:\n%s", name, records)
+		}
+		out, notes, _, err := goTest(t, files, false)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if strings.Count(notes, rtsrc.EndMark+" ") != 1 || !strings.Contains(notes, rtsrc.RanMark+" 0\n"+rtsrc.EndMark+" ") {
+			t.Errorf("%s: noted\n%s", name, notes)
+		}
+	}
+}
+
+// TestPackageNamedExit: a package named Exit, with os imported with a dot,
+// or a label named Exit: only a call of Exit is os.Exit's, not the package
+// clause, which the instrumentation took for a value of os.Exit and wrapped
+// before what it had written (a panic out of range: the insertions must be
+// in order after the package clause, Ordered in
+// spec/GomutatorSpec/Impossible.lean).
+func TestPackageNamedExit(t *testing.T) {
+	src := "package Exit\n\nimport (\n\t. \"os\"\n\t\"testing\"\n)\n\nfunc TestF(t *testing.T) {\n\t_ = Args\nExit:\n\tfor {\n\t\tbreak Exit\n\t}\n\tif len(Args) < 0 {\n\t\tExit(1)\n\t}\n}\n"
+	out := string(instrumentTest(t, src).Out)
+	if !strings.HasPrefix(out, "package Exit; import _gmrt ") || strings.Count(out, "Exit(") != 1 || !strings.Contains(out, "Exit(_gmrt.Exiting(1))") || !strings.Contains(out, "break Exit\n") {
+		t.Errorf("output:\n%s", out)
+	}
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	if got, _, _, err := goTest(t, map[string]string{"p/p.go": "package Exit\n", "p/p_test.go": out}, false); err != nil {
+		t.Errorf("%v\n%s", err, got)
 	}
 }
 

@@ -324,10 +324,13 @@ what `golang.org/x/tools/go/packages` does internally.
   database), what a Windows API reads (the temporary directory of
   `TMP`/`TEMP`), what C code or a sanitizer reads. A test whose result
   depends on them needs `--cache-key`.
-- A `TestMain` that calls `m.Run()` more than once: its binary collects
-  coverage at every run and its verdicts are not reused, and the mutant
-  runs' `-test.failfast` keeps a later call from running the tests after a
-  failure.
+- A `TestMain` that calls `m.Run()` more than once, or whose test files may
+  call it where they do not show the call (`Run` taken as a value, a
+  `*testing.M` put in an interface or a struct, copied, or given to a helper
+  of another file or package, as `goleak.VerifyTestMain(m)` is): its binary
+  collects coverage at every run and its verdicts are not reused, and the
+  mutant runs' `-test.failfast` keeps a later call from running the tests
+  after a failure.
 - A package whose files take the name `TestMain` otherwise than as
   `func TestMain(m *testing.M)` in both the package and its external test
   package (a test `TestMain(t *testing.T)`, a variable, an import named so)
@@ -335,9 +338,11 @@ what `golang.org/x/tools/go/packages` does internally.
   that takes the name without naming it (a dot import of a package that
   exports `TestMain`, a package named so imported by its path) is not
   looked at, and the build fails.
-- The test files' `os.Exit` and `m.Run` taken as values (`e := os.Exit`)
-  are wrapped: a test that looks at which function such a value is
-  (`runtime.FuncForPC`) sees the wrapper.
+- An `os.Exit` the test files take as a value (`e := os.Exit; e(m.Run())`)
+  is left as it is (a test can look at which function it is), so ending
+  `TestMain` through it leaves the records provisional, as a helper of
+  another package that exits does: its binary collects coverage at every
+  run and its verdicts are not reused.
 - A test binary with no test, example or fuzz target (only a `TestMain`
   that checks something after `m.Run()`) is never run: the mutants only it
   would reach are not reached.
