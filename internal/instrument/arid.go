@@ -7,8 +7,10 @@ import (
 	"strings"
 )
 
-// DefaultAridCallees are the logging calls whose statements are never mutated.
-var DefaultAridCallees = []string{"log.*", "log/slog.*", "fmt.Print", "fmt.Printf", "fmt.Println"}
+// DefaultAridCallees are the logging calls whose statements are never
+// mutated. Not log's Fatal* and Panic*, which end the program or panic, nor
+// what prints to stdout, which is a program's output (and an example's).
+var DefaultAridCallees = []string{"log.*", "log/slog.*"}
 
 // aridMatcher recognizes logging calls (Google's "arid" nodes): code that
 // only logs is not worth mutating, since no test observes it.
@@ -49,6 +51,9 @@ func (m *aridMatcher) match(fn *types.Func) bool {
 	if m.exact[id] {
 		return true
 	}
+	if fn.Pkg().Path() == "log" && (strings.HasPrefix(fn.Name(), "Fatal") || strings.HasPrefix(fn.Name(), "Panic")) {
+		return false
+	}
 	for _, p := range m.prefixes {
 		if strings.HasPrefix(id, p) {
 			return true
@@ -72,7 +77,7 @@ func (c *collector) isLoggingCall(call *ast.CallExpr) bool {
 	}
 	if fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") && len(call.Args) > 0 {
 		if sel, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr); ok {
-			if v, ok := c.info.Uses[sel.Sel].(*types.Var); ok && v.Pkg() != nil && v.Pkg().Path() == "os" && (v.Name() == "Stderr" || v.Name() == "Stdout") {
+			if v, ok := c.info.Uses[sel.Sel].(*types.Var); ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stderr" {
 				return true
 			}
 		}

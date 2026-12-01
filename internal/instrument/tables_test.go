@@ -261,8 +261,9 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 
 // TestAridStatements: a function that only logs, or only computes what it
 // logs, has no mutants; one that does anything else has. Logging is print,
-// println, fmt.Print*, fmt.Fprint* to os.Stdout or os.Stderr, the log and
-// log/slog packages, and the --arid-callee patterns.
+// println, fmt.Fprint* to os.Stderr, the log and log/slog packages but for
+// log's Fatal* and Panic*, and the --arid-callee patterns; not what prints
+// to stdout.
 func TestAridStatements(t *testing.T) {
 	src := `package p
 
@@ -291,11 +292,15 @@ func Stderr()              { fmt.Fprintln(os.Stderr, "x") }
 func Stdout()              { fmt.Fprintf(os.Stdout, "x") }
 func Writer(w io.Writer)   { fmt.Fprintln(w, "x") }
 func Stdin()               { fmt.Fprintln(os.Stdin, "x") }
-func Deferred()            { defer fmt.Println("x") }
-func Go()                  { go fmt.Println("x") }
-func Block()               { { fmt.Println("x") } }
-func LogIf(ok bool)        { if ok { fmt.Println("a") } else { fmt.Println("b") } }
-func MixedIf(ok bool)      { if ok { fmt.Println("a") } else { helper() } }
+func Deferred()            { defer log.Println("x") }
+func Go()                  { go log.Println("x") }
+func Block()               { { log.Println("x") } }
+func LogIf(ok bool)        { if ok { log.Println("a") } else { log.Println("b") } }
+func MixedIf(ok bool)      { if ok { log.Println("a") } else { helper() } }
+func FatalIf(ok bool)      { if ok { log.Fatal("x") } }
+func PanicIf(ok bool)      { if ok { log.Panicf("x") } }
+func LoggerFatalIf(l *log.Logger, ok bool) { if ok { l.Fatalln("x") } }
+func LoggerIf(l *log.Logger, ok bool) { if ok { l.Println("x") } }
 func Custom(l *logger)     { l.Logf("x") }
 func NotCustom(l *logger)  { l.Other("x") }
 func Iface(l interface{ Log(string) }) { l.Log("x") }
@@ -345,9 +350,10 @@ func Init(f func() error) error {
 		}
 	}
 	for fn, want := range map[string]bool{
-		"Print": false, "Println": false, "FmtPrint": false, "FmtPrintf": false, "FmtPrintln": false,
-		"Log": false, "Slog": false, "Stderr": false, "Stdout": false, "Writer": true, "Stdin": true,
+		"Print": false, "Println": false, "FmtPrint": true, "FmtPrintf": true, "FmtPrintln": true,
+		"Log": false, "Slog": false, "Stderr": false, "Stdout": true, "Writer": true, "Stdin": true,
 		"Deferred": false, "Go": false, "Block": false, "LogIf": false, "MixedIf": true,
+		"FatalIf": true, "PanicIf": true, "LoggerFatalIf": true, "LoggerIf": false,
 		"Custom": false, "NotCustom": true, "Iface": false, "Counts": false, "Kept": true,
 	} {
 		if has[fn] != want {
@@ -360,8 +366,9 @@ func Init(f func() error) error {
 }
 
 // TestLiteralsBesideErrors: a literal returned with an error that is not nil
-// (return "", err) is not mutated: a caller that checks the error does not
-// look at it. Beside a nil error or a bool, it is.
+// (a new one, a package-level variable, any inside if err != nil) is not
+// mutated: a caller that checks the error does not look at it. Beside an
+// error that may be nil, a nil error or a bool, it is.
 func TestLiteralsBesideErrors(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
@@ -388,6 +395,28 @@ func Parse(s string) (int, string, error) {
 }
 
 func Pair() (string, bool) { return "a", false }
+
+func Maybe(f func() error) (int, error) {
+	err := f()
+	if err != nil && f != nil {
+		if true {
+			return 3, wrap(err)
+		}
+	}
+	if err != nil || f == nil {
+		return 4, err
+	}
+	if err := f(); err != nil {
+		return 5, &E{}
+	}
+	return 6, err
+}
+
+type E struct{}
+
+func (*E) Error() string { return "" }
+
+func wrap(err error) error { return err }
 `, nil)
 	byLine := map[int]int{}
 	for _, m := range res.Mutants {
@@ -396,7 +425,7 @@ func Pair() (string, bool) { return "a", false }
 			byLine[m.Line]++
 		}
 	}
-	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true} {
+	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true} {
 		if (byLine[line] > 0) != want {
 			t.Errorf("line %d: %d literal mutants, want some: %v", line, byLine[line], want)
 		}

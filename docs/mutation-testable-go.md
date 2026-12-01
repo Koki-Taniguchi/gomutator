@@ -245,10 +245,12 @@ it 5 s and allows 4 s.
 
 ### 11. Zero values beside an error
 
-`return "", err`: a caller that checks the error never looks at the string,
-so a mutant of it is equivalent. Return the zero values beside an error
-(gomutator then leaves those literals alone) rather than meaningful-looking
-ones that nothing reads.
+`return "", err` inside `if err != nil`: a caller that checks the error
+never looks at the string, so a mutant of it is equivalent. Return the zero
+values beside an error (gomutator then leaves those literals alone) rather
+than meaningful-looking ones that nothing reads, and return them where the
+error is known not to be nil: after `err := f()` alone, `return "", err` may
+return the `""` with a nil error, and its mutants count.
 
 ### 12. Explicit environments
 

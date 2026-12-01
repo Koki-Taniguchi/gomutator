@@ -108,8 +108,11 @@ with `--only <id>` after writing a test.
 | NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, a file permission, nor a value another `case` has) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
-Literals returned beside an error that is not nil (`return "", err`) are not
-mutated: a caller that checks the error never looks at them. Constant
+Literals returned beside an error that is not nil are not mutated: a caller
+that checks the error never looks at them. The error is known not to be nil
+when it is new (`errors.New`, `fmt.Errorf`, a composite literal), a
+package-level variable (`io.EOF`), or returned inside `if err != nil`;
+`return 0, err` after `err := f()` alone may return the 0, and is mutated. Constant
 expressions are not mutated (a constant context cannot hold a switch), nor
 are the calls of `defer` and `go` statements themselves (their arguments are
 evaluated where the statement runs). Bodies that must end a
@@ -117,8 +120,10 @@ function (the final `switch` of a function with results) are not removed,
 nor is a `continue` of a final `for {}` swapped.
 
 **Logging is skipped (arid code).** Statements that only log, and `if`s or
-blocks that only log, are not mutated: calls into `log`, `log/slog`,
-`fmt.Print*`, `fmt.Fprint*(os.Stderr|os.Stdout, …)`, `print`, `println`.
+blocks that only log, are not mutated: calls into `log` (but for its
+`Fatal*` and `Panic*`, which end the program or panic), `log/slog`,
+`fmt.Fprint*(os.Stderr, …)`, `print`, `println`. What prints to stdout is a
+program's output (and what an example checks), and is mutated.
 Neither is what only feeds a log line: assignments of side-effect free
 values to local variables that nothing but such code reads (counters, sums),
 the `if`s and loops made only of those, and the condition of

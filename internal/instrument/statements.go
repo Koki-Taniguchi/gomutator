@@ -144,22 +144,26 @@ func (c *collector) loopControl(s *ast.BranchStmt) {
 	c.addVariants(st, s, variant{mutator: "LoopControl", display: to.String()})
 }
 
+// enclosingSig returns the signature of the innermost function c is in.
+func (c *collector) enclosingSig() *types.Signature {
+	for i := 0; ; i++ {
+		p := c.parent(i)
+		if p == nil {
+			return c.fnSig
+		}
+		if lit, ok := p.(*ast.FuncLit); ok {
+			sig, _ := c.info.TypeOf(lit).(*types.Signature)
+			return sig
+		}
+	}
+}
+
 // errorReturn returns nil instead of the error of a return statement.
 func (c *collector) errorReturn(s *ast.ReturnStmt) {
 	if len(s.Results) == 0 || !c.inList() || c.multiline(s) {
 		return
 	}
-	sig := c.fnSig
-	for i := 0; ; i++ {
-		p := c.parent(i)
-		if p == nil {
-			break
-		}
-		if lit, ok := p.(*ast.FuncLit); ok {
-			sig, _ = c.info.TypeOf(lit).(*types.Signature)
-			break
-		}
-	}
+	sig := c.enclosingSig()
 	if sig == nil || sig.Results().Len() != len(s.Results) {
 		return
 	}
@@ -243,14 +247,84 @@ func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAnd
 }
 
 // besideError reports whether e is returned with an error that is not nil
-// (return "", err): a caller that checks the error does not look at e.
+// (return "", err inside if err != nil): a caller that checks the error does
+// not look at e. Beside an error that may be nil (return 0, err after
+// err := f()), e is what the caller gets.
 func (c *collector) besideError(e ast.Expr) bool {
 	ret, ok := c.parent(0).(*ast.ReturnStmt)
 	if !ok {
 		return false
 	}
+	sig := c.enclosingSig()
+	if sig == nil || sig.Results().Len() != len(ret.Results) {
+		return false
+	}
 	last := ret.Results[len(ret.Results)-1]
-	return last != e && !c.info.Types[last].IsNil() && types.Identical(c.info.TypeOf(last), types.Universe.Lookup("error").Type())
+	return last != e && isError(sig.Results().At(sig.Results().Len()-1).Type()) && c.notNilError(last)
+}
+
+func isError(t types.Type) bool {
+	return types.Identical(t, types.Universe.Lookup("error").Type())
+}
+
+// notNilError reports whether the error x, returned by the return statement
+// that is c's innermost parent, is not nil: a new one (errors.New,
+// fmt.Errorf, a composite literal or its address), a package-level variable
+// (a sentinel such as io.EOF), or any error returned inside if v != nil for
+// an error v.
+func (c *collector) notNilError(x ast.Expr) bool {
+	switch x := ast.Unparen(x).(type) {
+	case *ast.CompositeLit:
+		return true
+	case *ast.UnaryExpr:
+		if _, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok && x.Op == token.AND {
+			return true
+		}
+	case *ast.CallExpr:
+		if fn := c.callee(x); fn != nil && fn.Pkg() != nil {
+			if id := fn.Pkg().Path() + "." + fn.Name(); id == "errors.New" || id == "fmt.Errorf" {
+				return true
+			}
+		}
+	case *ast.Ident:
+		if c.packageVar(x) {
+			return true
+		}
+	case *ast.SelectorExpr:
+		if c.packageVar(x.Sel) {
+			return true
+		}
+	}
+	for up := 1; ; up++ {
+		switch p := c.parent(up).(type) {
+		case nil, *ast.FuncDecl, *ast.FuncLit:
+			return false
+		case *ast.IfStmt:
+			if c.parent(up-1) == p.Body && c.checksNotNil(p.Cond) {
+				return true
+			}
+		}
+	}
+}
+
+func (c *collector) packageVar(id *ast.Ident) bool {
+	v, ok := c.info.Uses[id].(*types.Var)
+	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+}
+
+// checksNotNil reports whether cond holds only where an error is not nil
+// (err != nil, or a && with it).
+func (c *collector) checksNotNil(cond ast.Expr) bool {
+	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	switch {
+	case !ok:
+		return false
+	case b.Op == token.LAND:
+		return c.checksNotNil(b.X) || c.checksNotNil(b.Y)
+	case b.Op == token.NEQ:
+		return c.info.Types[b.Y].IsNil() && isError(c.info.TypeOf(b.X)) || c.info.Types[b.X].IsNil() && isError(c.info.TypeOf(b.Y))
+	}
+	return false
 }
 
 // notOtherCase drops the variants of a literal in a switch's case list that
