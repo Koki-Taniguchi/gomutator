@@ -97,6 +97,12 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 		real, _ := filepath.EvalSymlinks(d)
 		skipDirs = append(skipDirs, real)
 	}
+	var inner []string // those inside the module (the cache, a TMPDIR there)
+	for _, d := range skipDirs {
+		if r, ok := relTo(roots, d); ok && r != "." {
+			inner = append(inner, filepath.Join(e.root, r))
+		}
+	}
 	skipEnv := map[string]bool{"TMPDIR": true, "GOTMPDIR": true, "TMP": true, "TEMP": true}
 	for _, kv := range e.cfg.WorkerEnv {
 		name, _, _ := strings.Cut(kv, "=")
@@ -130,7 +136,7 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 			// The module's files count even where the module is under a
 			// directory skipped (a module in the temporary directory).
 			if r, ok := relTo(roots, p); ok {
-				if !under(filepath.Join(e.root, r), []string{e.cache}) {
+				if !under(filepath.Join(e.root, r), inner) {
 					reads[kind+filepath.ToSlash(r)] = true
 				}
 				continue

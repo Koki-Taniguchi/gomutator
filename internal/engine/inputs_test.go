@@ -159,6 +159,15 @@ func TestTestLogReads(t *testing.T) {
 	if got := e.testLogReads(path, tmpRoot); len(got) != 1 || !got["file:data.txt"] {
 		t.Errorf("module in the temporary directory: %v", got)
 	}
+	// A temporary directory in the module is left out as the cache is.
+	t.Setenv("TMPDIR", root+"/.scratch/")
+	e = &engine{root: root, cache: root + "/.gomutator"}
+	if err := os.WriteFile(path, []byte("open "+root+"/.scratch\nstat "+root+"/.scratch/TestX/001\nopen "+root+"/data.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.testLogReads(path, root); len(got) != 1 || !got["file:data.txt"] {
+		t.Errorf("temporary directory in the module: %v", got)
+	}
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
