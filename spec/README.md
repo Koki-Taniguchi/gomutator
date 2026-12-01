@@ -98,12 +98,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   call's reads; such a binary's dry run runs every time, as with `Children`;
   the calls are what `testing.M` counted, however the test files make them:
   through an interface too),
-  and one that left no log to read (`TestMain` removed it: the same for its
-  dry run). The failures of a run are those of the tests it selected, and
-  its killer the last of them: a test that prints the results of a test
-  binary it runs shows that binary's, before its own result (a selected
-  test's name such a test prints after another test failed, in parallel, is
-  outside the model).
+  and one that left no log to read, or one cut short (`TestMain` removed or
+  cut it: the log must start with testing's header and end with a line
+  break, as go test's own cache takes it; the same for its dry run; a log
+  cut back to whole lines is outside the model). Which tests and subtests
+  of a mutant's run failed, the runtime notes as each ends (its cleanup,
+  `t.Failed()`), not read from the output: a test, or `TestMain`, can print
+  the results of a test binary it runs; where the record is not whole, the
+  output's failures of the tests the run selected stand in (the verdict is
+  not reused anyway), and the dry run reads testing's own lines only (the
+  marked ones of `-test.v=test2json`). What a worker's tests read under
+  the temporary directories that worker's processes get counts for no other
+  worker; and a path through a link and `..` is kept as the test named it.
   What a stat sees of a file is its kind and permissions and, for a regular
   file, its content; of a directory its kind and permissions only, not its
   times nor its entries (an editor's save changes those, and resolving a

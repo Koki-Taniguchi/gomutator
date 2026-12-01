@@ -394,6 +394,16 @@ func TestResultLines(t *testing.T) {
 	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
 		t.Errorf("durations %v %v", res.durations, res.subDurs)
 	}
+	// With -test.v=test2json, only testing's own lines (marked) count: the
+	// others are what a test printed.
+	res = &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	w = &lineWriter{res: res, json: true}
+	if _, err := w.Write([]byte("\x16--- FAIL: TestA/sub (0.00s)\n--- FAIL: TestGhost (0.00s)\n    --- FAIL: TestA/other (0.00s)\n\x16--- FAIL: TestA (0.00s)\n")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.failed, ",") != "TestA" || strings.Join(res.subFailed, ",") != "TestA/sub" {
+		t.Errorf("test2json: failed %v, subtests %v", res.failed, res.subFailed)
+	}
 }
 
 func TestTimeoutFollowsSlowdown(t *testing.T) {
@@ -469,16 +479,17 @@ func TestFailureAfterKillRunsAgain(t *testing.T) {
 	}
 	e := &engine{bins: map[string]string{"p": bin}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, killed: make([]bool, 1), runBin: runProcess}
 	ctx := context.Background()
-	if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, 300*time.Millisecond); !r.timedOut {
+	if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, 300*time.Millisecond, nil); !r.timedOut {
 		t.Fatalf("hanging run not killed: exit %d", r.exit)
 	}
-	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second); r.exit != 0 {
-		t.Errorf("run after the kill failed: %s", r.tail())
+	before := 0 // the hook runs before each process: what one left is not the next one's
+	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second, func() { before++ }); r.exit != 0 || before != 2 {
+		t.Errorf("run after the kill: %s; hook ran %d times, want 2", r.tail(), before)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "marker"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second); r.exit == 0 {
+	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second, nil); r.exit == 0 {
 		t.Error("a failure with no kill before it was run again")
 	}
 }
@@ -1181,6 +1192,44 @@ func TestGeneratedMainBesideItsName(t *testing.T) {
 	res := run(t, dir, func(c *Config) { c.NoCache = true })
 	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
 		t.Errorf("x >= 0: %s, want Killed", m.Status)
+	}
+}
+
+// TestKillerFromRecords: what TestMain prints after m.Run() (another test
+// binary's results naming TestInner, which passed here) does not make the
+// killer: the runtime notes which tests failed.
+func TestKillerFromRecords(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code != 0 {
+		fmt.Print("--- FAIL: TestInner (0.00s)\n    --- FAIL: TestInner/sub (0.00s)\nFAIL\n")
+	}
+	os.Exit(code)
+}
+
+func TestInner(t *testing.T) { _ = Pos(0) } // infected, unchecked
+
+func TestOuter(t *testing.T) {
+	if Pos(0) {
+		t.Fatal(0)
+	}
+}
+`,
+	})
+	res := run(t, dir, func(c *Config) { c.NoCache = true })
+	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestOuter" {
+		t.Errorf("x >= 0: %s, killed by %v", m.Status, m.KilledBy)
 	}
 }
 

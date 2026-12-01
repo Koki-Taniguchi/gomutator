@@ -611,9 +611,16 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		failing = append(failing, f.unprepared(run)...)
 		for _, t := range run {
 			if slices.Contains(failing, t) {
+				noteFail := func(name string) { // as the test's cleanup does (watchFailure)
+					if entered != "" && !f.noRuntime {
+						f.note(entered, rtsrc.FailMark+" "+name)
+					}
+				}
 				if subs := f.pkgs[rel].subs[t]; len(subs) > 0 {
+					noteFail(t + "/" + subs[0].name)
 					_, _ = fmt.Fprintf(w, "    --- FAIL: %s/%s (0.00s)\n", t, subs[0].name)
 				}
+				noteFail(t)
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
 				res.exit = 1
 				break // -test.failfast

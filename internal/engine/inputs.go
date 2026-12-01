@@ -2,10 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -77,20 +79,27 @@ func goModHeader(b []byte) string {
 	return strings.Join(keep, "\n")
 }
 
-// testLogReads parses a test log written in dir: the files the tests opened
+// testLogReads parses a test log written in dir by a process of worker: the files the tests opened
 // (file:) or stat'ed (stat:) and the environment variables they read (env:),
 // as keys for readHash. Temporary directories, the cache, GOROOT, the module
 // cache (its files change with the module versions) and the runtime's own
 // variables are left out. A path can be named through a symbolic link or
 // after it (filepath.EvalSymlinks: /var and /private/var on macOS): both
 // count.
-func (e *engine) testLogReads(path, dir string) (reads map[string]bool, ok bool) {
+func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bool, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false // removed, or never written: what the tests read is not known
 	}
+	// Whole as go test's cache takes it: the header testing writes first,
+	// and a line break last (testlogMagic in cmd/go/internal/test).
+	if !bytes.HasPrefix(b, []byte("# test log\n")) || b[len(b)-1] != '\n' {
+		return nil, false
+	}
 	e.readDirsOnce.Do(e.setReadDirs)
-	roots, skipDirs, inner := e.readRoots, e.readSkip, e.readInner
+	roots := e.readRoots
+	skipDirs := slices.Concat(e.readSkip, e.readTemp[worker%len(e.readTemp)])
+	inner := slices.Concat(e.readInner, e.readTempInner[worker%len(e.readTempInner)])
 	skipEnv := map[string]bool{"TMPDIR": true, "GOTMPDIR": true, "TMP": true, "TEMP": true}
 	for _, kv := range e.cfg.WorkerEnv {
 		name, _, _ := strings.Cut(kv, "=")
@@ -109,11 +118,23 @@ func (e *engine) testLogReads(path, dir string) (reads map[string]bool, ok bool)
 				reads["env:"+arg] = true
 			}
 		case "open", "stat", "chdir":
-			p := arg
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(cwd, p)
+			raw := arg
+			if !filepath.IsAbs(raw) {
+				raw = cwd + string(filepath.Separator) + raw
 			}
-			p = filepath.Clean(p)
+			p := filepath.Clean(raw)
+			// A ".." after a link names the parent of where the link leads,
+			// as the OS resolves it, not the link's: Clean would name another
+			// file. Such a path is kept as the test named it, for readHash to
+			// open as the test did (as the links are then); where it leads
+			// now decides whether it is left out.
+			named := "" // the key's path, where not where it leads
+			if slices.Contains(strings.Split(filepath.ToSlash(arg), "/"), "..") {
+				real, err := filepath.EvalSymlinks(raw)
+				if clean, _ := filepath.EvalSymlinks(p); err == nil && real != clean {
+					p, named = real, raw
+				}
+			}
 			if op == "chdir" {
 				cwd = p
 				continue
@@ -124,12 +145,12 @@ func (e *engine) testLogReads(path, dir string) (reads map[string]bool, ok bool)
 			// directory skipped (a module in the temporary directory).
 			if r, ok := relTo(roots, p); ok {
 				if !under(filepath.Join(e.root, r), inner) {
-					reads[kind+filepath.ToSlash(r)] = true
+					reads[kind+cmp.Or(named, filepath.ToSlash(r))] = true
 				}
 				continue
 			}
 			if !under(p, skipDirs) {
-				reads[kind+p] = true
+				reads[kind+cmp.Or(named, p)] = true
 			}
 		}
 	}
@@ -138,41 +159,56 @@ func (e *engine) testLogReads(path, dir string) (reads map[string]bool, ok bool)
 
 // setReadDirs sets, once a run, the directories testLogReads takes the
 // reads against: the module's root, the directories left out, and those of
-// them inside the module (the cache, a TMPDIR there). Each also as its
-// links resolve ("" where it does not: under and relTo skip it).
+// them inside the module (the cache, a TMPDIR there); for each worker, its
+// temporary directories (workerTemp), which only its tests' logs leave out.
+// Each also as its links resolve ("" where it does not: under and relTo skip
+// it).
 func (e *engine) setReadDirs() {
-	skip := []string{e.cache, e.goroot, e.modCache, "/dev", "/proc", "/sys"}
-	// And the temporary directories the workers' tests get: of each
-	// variable, the value a worker's process sees, the last one of its
-	// environment (--worker-env after the engine's); with no TMPDIR, the
-	// default one (os.TempDir). A value it replaced is no temporary
-	// directory of the tests: what they read there counts.
-	for w := range max(e.cfg.Jobs, 1) {
-		last := map[string]string{}
-		for _, kv := range e.workerEnv(w) {
-			if name, v, _ := strings.Cut(kv, "="); name == "TMPDIR" || name == "GOTMPDIR" || name == "TMP" || name == "TEMP" {
-				last[name] = v
-			}
-		}
-		if last["TMPDIR"] == "" {
-			last["TMPDIR"] = os.TempDir()
-		}
-		for _, v := range last {
-			skip = append(skip, v)
-		}
-	}
 	real, _ := filepath.EvalSymlinks(e.root)
 	e.readRoots = []string{e.root, real}
-	for _, d := range slices.Clone(skip) {
-		real, _ := filepath.EvalSymlinks(d)
-		skip = append(skip, real)
-	}
-	e.readSkip = skip
-	for _, d := range skip {
-		if r, ok := relTo(e.readRoots, d); ok && r != "." {
-			e.readInner = append(e.readInner, filepath.Join(e.root, r))
+	resolved := func(dirs []string) (all, inner []string) {
+		for _, d := range dirs {
+			real, _ := filepath.EvalSymlinks(d)
+			all = append(all, d, real)
 		}
+		for _, d := range all {
+			if r, ok := relTo(e.readRoots, d); ok && r != "." {
+				inner = append(inner, filepath.Join(e.root, r))
+			}
+		}
+		return all, inner
 	}
+	e.readSkip, e.readInner = resolved([]string{e.cache, e.goroot, e.modCache, "/dev", "/proc", "/sys"})
+	n := max(e.cfg.Jobs, 1)
+	e.readTemp, e.readTempInner = make([][]string, n), make([][]string, n)
+	for w := range n {
+		e.readTemp[w], e.readTempInner[w] = resolved(workerTemp(e.workerEnv(w)))
+	}
+}
+
+// workerTemp returns the temporary directories of a process with
+// environment env: the one os.TempDir gives it (on Unix TMPDIR, or /tmp
+// where it is empty; on Windows TMP, TEMP, or USERPROFILE), and GOTMPDIR,
+// where the go commands it runs make theirs. Of each variable the last
+// value counts (--worker-env after the engine's): one it replaced is no
+// temporary directory, and what the tests read there counts.
+func workerTemp(env []string) []string {
+	last := map[string]string{}
+	for _, kv := range env {
+		name, v, _ := strings.Cut(kv, "=")
+		last[name] = v
+	}
+	var temp string
+	if runtime.GOOS == "windows" {
+		temp = cmp.Or(last["TMP"], last["TEMP"], last["USERPROFILE"], os.TempDir())
+	} else {
+		temp = cmp.Or(last["TMPDIR"], "/tmp")
+	}
+	dirs := []string{temp}
+	if last["GOTMPDIR"] != "" {
+		dirs = append(dirs, last["GOTMPDIR"])
+	}
+	return dirs
 }
 
 // relTo returns p relative to the first of roots (absolute, or "") it is in.

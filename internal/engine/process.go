@@ -45,12 +45,32 @@ func (r *procResult) selectedOnly(names []string) {
 	r.subFailed = slices.DeleteFunc(r.subFailed, other)
 }
 
+// fromRecords takes the failures of r from what the runtime noted as they
+// happened (FailMark: the tests and subtests that failed, as testing knows
+// it), not from the output; the examples' alone from the output, which no
+// test notes.
+func (r *procResult) fromRecords(fails []string) {
+	examples := slices.DeleteFunc(r.failed, func(name string) bool { return !strings.HasPrefix(name, "Example") })
+	r.failed, r.subFailed = nil, nil
+	for _, name := range fails {
+		if strings.Contains(name, "/") {
+			r.subFailed = append(r.subFailed, name)
+		} else {
+			r.failed = append(r.failed, name)
+		}
+	}
+	r.failed = append(r.failed, examples...)
+}
+
 var resultLine = regexp.MustCompile(`^\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
 
 // lineWriter scans test output for top-level results and keeps its tail.
+// With -test.v=test2json (json), testing marks its own lines (\x16), and a
+// line without the mark is what a test printed (another binary's results).
 type lineWriter struct {
 	partial []byte
 	res     *procResult
+	json    bool
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -71,7 +91,10 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter) line(s string) {
-	s = strings.TrimPrefix(s, "\x16")
+	s, marked := strings.CutPrefix(s, "\x16")
+	if w.json && !marked {
+		return
+	}
 	m := resultLine.FindStringSubmatch(s)
 	if m == nil {
 		return
@@ -101,7 +124,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
 	cmd.Env = withPWD(env, dir)
-	w := &lineWriter{res: res}
+	w := &lineWriter{res: res, json: slices.Contains(args, "-test.v=test2json")}
 	cmd.Stdout = w
 	cmd.Stderr = w
 	setProcessGroup(cmd)

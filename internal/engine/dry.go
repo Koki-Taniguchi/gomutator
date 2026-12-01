@@ -241,17 +241,18 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return nil, err
 	}
-	// Records left from an earlier run would be read as this run's.
+	// Records and a test log left from an earlier run would be read as
+	// this run's.
 	old, err := childRecords(out)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range append(old, out) {
+	testLog := strings.TrimSuffix(out, ".txt") + ".log"
+	for _, f := range append(old, out, testLog) {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 	}
-	testLog := strings.TrimSuffix(out, ".txt") + ".log"
 	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.v=test2json", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
@@ -282,7 +283,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	dr.subDurs = r.subDurs
 	dr.wall = wall
 	var logged bool
-	dr.reads, logged = e.testLogReads(testLog, d.list.Dir)
+	dr.reads, logged = e.testLogReads(testLog, d.list.Dir, worker)
 	dr.unlogged = !logged
 	return dr, nil
 }

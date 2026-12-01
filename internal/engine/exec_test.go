@@ -519,10 +519,10 @@ func TestReadEntered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nother.go 0\ne.go 0\nran 1\nend 8\n")
+	write("a b/c d.go 1\nnospace\ne.go x\ne.go -1\ne.go 1\nfail TestA/sub x\nother.go 0\nfail TestA\ne.go 0\nran 1\nend 10\n")
 	got := map[string]bool{}
-	if ran, ok := e.readEntered(path, got); !ok || ran != 1 {
-		t.Fatalf("blind %v, ran %d", !ok, ran)
+	if ran, fails, ok := e.readEntered(path, got); !ok || ran != 1 || strings.Join(fails, ",") != "TestA/sub x,TestA" {
+		t.Fatalf("blind %v, ran %d, failed %q", !ok, ran, fails)
 	}
 	if fmt.Sprint(got) != "map[a b/c d.go#G:true e.go#H:true]" {
 		t.Errorf("entered %v", got)
@@ -534,11 +534,11 @@ func TestReadEntered(t *testing.T) {
 	for _, s := range []string{"e.go 0\nend 1\n", "e.go 0\nchild\nran 0\nend 3\n", "ran x\nend 1\n", "ran 0\ne.go 1\nran 1\nend 3\n",
 		"e.go 0\nran 0\n", "e.go 0\nran 0\nend 3\n", "ran 0\nend 1\ne.go 0\n", "e.go 0\nran 0\nend 2"} {
 		write(s)
-		if _, ok := e.readEntered(path, got); ok {
+		if _, _, ok := e.readEntered(path, got); ok {
 			t.Errorf("%q: not blind", s)
 		}
 	}
-	if _, ok := e.readEntered(filepath.Join(t.TempDir(), "none"), got); ok {
+	if _, _, ok := e.readEntered(filepath.Join(t.TempDir(), "none"), got); ok {
 		t.Error("no file: not blind")
 	}
 }

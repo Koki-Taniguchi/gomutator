@@ -868,7 +868,7 @@ func (e *engine) baseline(ctx context.Context, pkg string, names []string, filte
 			lock.Lock()
 			defer lock.Unlock()
 		}
-		r := e.runOn(ctx, worker, pkg, []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + filter}, e.workerEnv(worker), 3*e.timeout(pkg, secs))
+		r := e.runOn(ctx, worker, pkg, []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + filter}, e.workerEnv(worker), 3*e.timeout(pkg, secs), nil)
 		b.ok = r.err == nil && !r.timedOut && r.exit == 0
 		if b.ok {
 			e.observe(pkg, secs, r.elapsed)
@@ -931,7 +931,7 @@ func (e *engine) testFlags(args []string) []string {
 // after its client is gone, and the worker's next process can trip over it
 // (create what is still being created): a failure right after a kill is run
 // again.
-func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration) *procResult {
+func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration, before func()) *procResult {
 	e.mu.Lock()
 	if e.noTwin[pkg] {
 		env = append(slices.Clip(env), "GOMUTATOR_NOTWIN=1")
@@ -939,6 +939,9 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 	e.mu.Unlock()
 	args = e.testFlags(args)
 	run := func() *procResult {
+		if before != nil {
+			before() // for each process: what one left is not the next one's
+		}
 		e.processes.Add(1)
 		return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)
 	}
@@ -970,23 +973,28 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	}
 	run := func(mutant bool, timeout time.Duration) *procResult {
 		if !mutant {
-			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
+			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout, nil)
 			r.selectedOnly(names)
 			return r
 		}
 		// The runtime creates the one as it starts, testing the other as
-		// m.Run() does: what is there from an earlier run must not pass for
-		// this one's.
-		cleared := removeStale(entered) && removeStale(testLog)
-		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
+		// m.Run() does: what is there from an earlier run, or process, must
+		// not pass for this one's.
+		var cleared bool
+		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout, func() {
+			cleared = removeStale(entered) && removeStale(testLog)
+		})
 		r.selectedOnly(names)
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code
 		// after it, if it decided the exit code (a leak check, a file).
-		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir)
-		if ran, ok := e.readEntered(entered, j.entered); !cleared || !ok || r.exit != ran || !logged {
+		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
+		ran, fails, ok := e.readEntered(entered, j.entered)
+		if !cleared || !ok || r.exit != ran || !logged {
 			j.blind = true
+		} else {
+			r.fromRecords(fails)
 		}
 		maps.Copy(j.reads, reads)
 		return r
@@ -1096,10 +1104,10 @@ func removeStale(path string) bool {
 // returned more than once, or the records are not whole (EndMark is not
 // their last line, ending with its line break, or counts other lines than
 // are there: a write failed, or was cut short).
-func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok bool) {
+func (e *engine) readEntered(path string, entered map[string]bool) (ran int, fails []string, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0, false
+		return 0, nil, false
 	}
 	child, returns, whole := false, 0, false
 	byRel := map[string][]string{}
@@ -1110,6 +1118,10 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 		line, broken := strings.CutSuffix(line, "\n")
 		if line == rtsrc.ChildMark {
 			child = true
+		}
+		if name, ok := strings.CutPrefix(line, rtsrc.FailMark+" "); ok {
+			fails = append(fails, name)
+			continue
 		}
 		i := strings.LastIndexByte(line, ' ') // a file name can hold spaces
 		if i < 0 {
@@ -1138,7 +1150,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 		}
 	}
 	// m.Run() called again: the test log holds what the first call read.
-	return ran, returns == 1 && !child && whole
+	return ran, fails, returns == 1 && !child && whole
 }
 
 // beyond returns, with their hashes (hash), what of in not every
@@ -1261,10 +1273,10 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 	e.mu.Unlock()
 	c.once.Do(func() {
 		args := []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + runFilter([]string{test})}
-		if r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout); r.err != nil || r.timedOut || r.exit == 0 {
+		if r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout, nil); r.err != nil || r.timedOut || r.exit == 0 {
 			return
 		}
-		r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout)
+		r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout, nil)
 		passed := r.err == nil && !r.timedOut && r.exit == 0
 		c.caused, c.alone = passed, !passed && r.err == nil
 	})
@@ -1285,7 +1297,7 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 // failed outside any test without a mutant, pass without the uninstrumented
 // copies; the binary then runs without them from now on.
 func (e *engine) twinsFailBinary(ctx context.Context, pkg string, args []string, worker int, timeout time.Duration) bool {
-	r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout)
+	r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout, nil)
 	if r.err != nil || r.timedOut || r.exit != 0 {
 		return false
 	}

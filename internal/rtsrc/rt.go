@@ -62,6 +62,12 @@ const RanMark = "ran"
 // failed after it, leave fewer.
 const EndMark = "end"
 
+// FailMark starts the line a process writes to GOMUTATOR_ENTERED as a test
+// or subtest that failed ends ("fail TestA/sub"): which tests failed, as
+// testing knows it, not as the output reads (a test can print another test
+// binary's results). Not in a process the tests started.
+const FailMark = "fail"
+
 var (
 	// Dry is true in the dry run (coverage collection).
 	Dry bool
@@ -103,6 +109,9 @@ var (
 	hadSub  = map[string]bool{} // top-level tests that started a subtest
 
 	child *os.File // a process the tests started: where its records go
+
+	isChild  bool     // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
+	watching sync.Map // the tests whose failure is noted (watchFailure)
 
 	exit = os.Exit // a variable for the tests
 )
@@ -170,13 +179,13 @@ func configure() {
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
 		enteredPath = p
-		child := os.Getenv("GOMUTATOR_CHILD") != ""
+		isChild = os.Getenv("GOMUTATOR_CHILD") != ""
 		_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
 		var err error
 		if enteredOut, err = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
 			enteredOut = nil
 			_ = os.Remove(p) // made by the process that started this one
-		} else if child {
+		} else if isChild {
 			noteEntered(ChildMark + "\n")
 		}
 	}
@@ -368,7 +377,11 @@ func act(k int) int {
 // Enter marks the start (or the resumption after t.Parallel) of the test t,
 // a *testing.T or *testing.F. Hits are attributed to t's top-level test.
 func Enter(t any) {
-	if !Dry || child != nil {
+	if !Dry {
+		watchFailure(t)
+		return
+	}
+	if child != nil {
 		return
 	}
 	n, ok := t.(interface{ Name() string })
@@ -402,6 +415,36 @@ func Enter(t any) {
 		st.run(1)
 		recompute()
 	}
+}
+
+// watchFailure has a mutant run note, with FailMark, that test t failed, as
+// it ends (its cleanup, which runs after its subtests', and after the other
+// cleanups, registered later). Once for each test, not in a process the
+// tests started.
+func watchFailure(t any) {
+	if enteredOut == nil || isChild {
+		return
+	}
+	ft, ok := t.(interface {
+		Name() string
+		Failed() bool
+		Cleanup(func())
+	})
+	if !ok {
+		return
+	}
+	name, ok := testName(ft)
+	if !ok {
+		return
+	}
+	if _, seen := watching.LoadOrStore(t, true); seen {
+		return
+	}
+	ft.Cleanup(func() {
+		if ft.Failed() {
+			noteEntered(FailMark + " " + name + "\n")
+		}
+	})
 }
 
 // Pause is called right before t.Parallel(): the test stops running until
