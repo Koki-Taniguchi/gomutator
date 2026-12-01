@@ -2,6 +2,8 @@ package engine
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -11,15 +13,19 @@ import (
 	"time"
 )
 
-// TestCacheAgreesWithNoCache: after a sequence of edits that leave the
-// tests passing, a run on the cache gives every mutant the verdict a run
-// without it gives. Each edit changes what some mutant's tests see only
-// through a channel the cache has to follow: a function only a mutant runs,
-// a file the tests read (not in testdata, which the test hash holds), one
-// only a mutant's run reads (and then panics), one a second m.Run() reads,
-// a file's permissions, which variable embeds which file, an example's
-// expected output, the code of a package left uninstrumented; some set the
-// modification time back. PBT_SEED picks another sequence.
+// TestCacheAgreesWithNoCache: after a sequence of edits, a run on the cache
+// gives every mutant the verdict a run without it gives, or fails as it
+// does. Each edit changes what some mutant's tests see only through a
+// channel the cache has to follow: a function only a mutant runs, a file the
+// tests read (not in testdata, which the test hash holds), one only a
+// mutant's run reads (and then panics), one a second m.Run() reads, one only
+// a mutant's run reads in a second m.Run(), a file's permissions, the kind of
+// a directory's entry, which variable embeds which file, an example's
+// expected output, the code of a package left uninstrumented, a test added;
+// one breaks a test (both runs stop), and is undone at once. Some set the modification time back;
+// some steps run on the diff only (--since HEAD, each step committed), and
+// the later steps see what they left in the cache. PBT_SEED picks another
+// sequence.
 func TestCacheAgreesWithNoCache(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
@@ -28,21 +34,23 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		"calc/mode.txt": "a\n",
 		"calc/p.txt":    "a",
 		"calc/perm.txt": "",
+		"calc/d/item":   "",
+		".gitignore":    ".gomutator/\n",
 		// A package left as it is (a file name with a line break): its
 		// tests run its code, which no probe hashes.
 		"top/in\nput.go":  "package top\n\nfunc Input() int { return 0 }\n",
 		"top/top_test.go": "package top\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/calc\"\n)\n\nfunc TestTop(t *testing.T) {\n\tif x := Input(); calc.Pos(x) != (x > 0) {\n\t\tt.Fatal(x)\n\t}\n}\n",
 		// TestMain calls m.Run() twice: the test log holds the first call's
-		// reads, and the second reads twice.txt.
-		"twice/twice.go":  "package twice\n",
+		// reads, and the second reads twice.txt (and only.txt, under a
+		// mutant).
+		"twice/twice.go":  "package twice\n\nfunc Pos(x int) bool { return x > 0 }\n\nfunc Zero(x int) bool { return x == 0 }\n",
 		"twice/twice.txt": "a",
+		"twice/only.txt":  "a",
 		"twice/twice_test.go": `package twice
 
 import (
 	"os"
 	"testing"
-
-	"example.com/m/calc"
 )
 
 var pass int
@@ -59,11 +67,21 @@ func TestTwice(t *testing.T) {
 		return
 	}
 	if b, _ := os.ReadFile("twice.txt"); string(b) == "a" {
-		if !calc.Pos(1) {
+		if !Pos(1) {
 			t.Fatal("Pos(1)")
 		}
-	} else if calc.Pos(0) {
+	} else if Pos(0) {
 		t.Fatal("Pos(0)")
+	}
+}
+
+// TestOnly reads only.txt only under a mutant of Zero (x != 0), and only in
+// the second m.Run(), whose reads the test log does not hold.
+func TestOnly(t *testing.T) {
+	if pass == 2 && Zero(1) {
+		if b, _ := os.ReadFile("only.txt"); string(b) == "a" {
+			t.Fatal("only.txt is a")
+		}
 	}
 }
 `,
@@ -82,6 +100,14 @@ var A string
 var B string
 
 func Pos(x int) bool { return x > 0 }
+
+// PosPerm, PosMode and PosDir are Pos for one test each: a test that sees
+// another state checks another input, and a mutant's verdict changes.
+func PosPerm(x int) bool { return x > 0 }
+
+func PosMode(x int) bool { return x > 0 }
+
+func PosDir(x int) bool { return x > 0 }
 
 // F runs hidden only under a mutant (x == 0 -> x != 0).
 func F(x int) int {
@@ -153,11 +179,11 @@ func TestPerm(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.Mode().Perm()&0o200 != 0 {
-		if !Pos(1) {
-			t.Fatal("Pos(1)")
+		if !PosPerm(1) {
+			t.Fatal("PosPerm(1)")
 		}
-	} else if Pos(0) {
-		t.Fatal("Pos(0)")
+	} else if PosPerm(0) {
+		t.Fatal("PosPerm(0)")
 	}
 }
 
@@ -179,6 +205,21 @@ func TestTemp(t *testing.T) {
 	}
 }
 
+// TestDir looks at the kind of a directory's entry, which os.ReadDir gives.
+func TestDir(t *testing.T) {
+	ents, err := os.ReadDir("d")
+	if err != nil || len(ents) != 1 {
+		t.Fatal(ents, err)
+	}
+	if ents[0].IsDir() {
+		if PosDir(0) {
+			t.Fatal("PosDir(0)")
+		}
+	} else if !PosDir(1) {
+		t.Fatal("PosDir(1)")
+	}
+}
+
 func TestP(t *testing.T) {
 	if P(1) != 1 {
 		t.Fatal("P(1)")
@@ -193,11 +234,11 @@ func TestG(t *testing.T) {
 
 func TestMode(t *testing.T) {
 	if Mode() == "a" {
-		if !Pos(1) {
-			t.Fatal("Pos(1)")
+		if !PosMode(1) {
+			t.Fatal("PosMode(1)")
 		}
-	} else if Pos(0) {
-		t.Fatal("Pos(0)")
+	} else if PosMode(0) {
+		t.Fatal("PosMode(0)")
 	}
 }
 
@@ -212,9 +253,15 @@ func ExampleLines() {
 	type toggle struct {
 		file, a, b string
 		modes      [2]os.FileMode // a chmod between them instead
+		kind       bool           // a file swapped for a directory of the name instead
+		breaks     bool           // b fails a test without mutants
 	}
 	edits := []toggle{
 		{file: "calc/perm.txt", modes: [2]os.FileMode{0o644, 0o444}},
+		{file: "calc/d/item", kind: true},
+		{file: "twice/only.txt", a: "a", b: "b"},
+		{file: "calc/calc_test.go", a: "func helper(*testing.T) {}", b: "func helper(*testing.T) {}\n\nfunc TestLines(t *testing.T) {\n\tif Lines(false) != \"b\\na\" {\n\t\tt.Fatal(Lines(false))\n\t}\n}"},
+		{file: "calc/calc_test.go", a: "if F(1) != 1 {", b: "if F(1) != 2 {", breaks: true},
 		{file: "top/in\nput.go", a: "return 0", b: "return 1"},
 		{file: "twice/twice.txt", a: "a", b: "b"},
 		{file: "calc/calc.go", a: "func hidden() int { return 2 }", b: "func hidden() int { return 1 }"},
@@ -236,6 +283,12 @@ func ExampleLines() {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", tmp+string(filepath.Separator)) // as on macOS
+	git(t, dir, "init", "-q")
+	commit := func() {
+		git(t, dir, "add", "-A")
+		git(t, dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "step")
+	}
+	commit()
 	run(t, dir, nil)
 	for _, d := range []string{filepath.Dir(dir), tmp} {
 		if err := os.WriteFile(filepath.Join(d, "other"), nil, 0o644); err != nil {
@@ -243,10 +296,10 @@ func ExampleLines() {
 		}
 	}
 	// Nothing changed: nothing runs again but P's mutants whose run panicked
-	// (Blind: its test log was not written) and Pos's, which twice's tests
-	// cover (Blind: m.Run() twice).
+	// (Blind: its test log was not written), and twice's (Blind: m.Run()
+	// twice).
 	for _, m := range run(t, dir, nil).Mutants {
-		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" && m.Func != "Pos" {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" && !strings.HasPrefix(m.File, "twice/") {
 			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
 		}
 	}
@@ -260,11 +313,9 @@ func ExampleLines() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		content, _ := os.ReadFile(path) // a directory: e.kind
 		from, to := e.a, e.b
+		broken := false
 		switch {
 		case e.modes[0] != 0:
 			m := e.modes[0]
@@ -275,34 +326,85 @@ func ExampleLines() {
 				t.Fatal(err)
 			}
 			from, to = st.Mode().Perm().String(), m.String()
-		case !strings.Contains(string(b), from):
+		case e.kind:
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			from, to = "file", "directory"
+			if st.IsDir() {
+				from, to = to, from
+				err = os.WriteFile(path, nil, 0o644)
+			} else {
+				err = os.Mkdir(path, 0o755)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		case strings.Contains(string(content), to): // to holds from (a test added): look for it first
 			from, to = to, from
 			fallthrough
 		default:
 			edit(t, path, from, to)
+			broken = e.breaks && to == e.b
 		}
 		// The modification time set back, as a copy that keeps it does:
 		// where there is no change time (Windows), an edit to the same size
 		// then goes unseen (TestRestoredModTime).
-		back := r.IntN(2) == 0 && hasChangeTime
+		back := r.IntN(2) == 0 && hasChangeTime && !e.kind
 		if back {
 			if err := os.Chtimes(path, time.Time{}, st.ModTime()); err != nil {
 				t.Fatal(err)
 			}
 		}
-		cr := run(t, dir, nil)
-		fr := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
-		cached, fresh := verdicts(cr), verdicts(fr)
-		if len(cached) != len(cr.Mutants) || len(fresh) != len(fr.Mutants) {
-			t.Errorf("step %d: two mutants share an id", step)
+		since := ""
+		if r.IntN(3) == 0 {
+			since = "HEAD" // this step's edit only
+		}
+		at := func(format string, args ...any) {
+			t.Helper()
+			t.Errorf("step %d (%s -> %s in %s, time set back %v, since %q): "+format, append([]any{step, from, to, e.file, back, since}, args...)...)
+		}
+		cfg := Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 4, Since: since}
+		cr, cerr := Run(context.Background(), cfg)
+		cfg.NoCache, cfg.CacheDir = true, t.TempDir()
+		fr, ferr := Run(context.Background(), cfg)
+		if broken {
+			// Both stop, but on the diff alone: a change to tests only
+			// puts no mutant in scope, and runs nothing. Then the test is
+			// mended: the next step runs on what the failing runs left.
+			if want := since == ""; errors.Is(cerr, ErrBaseline) != want || errors.Is(ferr, ErrBaseline) != want || !want && (cerr != nil || ferr != nil) {
+				at("a test that fails: cached %v, without the cache %v", cerr, ferr)
+			}
+			edit(t, path, to, from)
+			commit()
+			continue
+		}
+		commit()
+		if cerr != nil || ferr != nil {
+			t.Fatalf("step %d: cached %v, without the cache %v", step, cerr, ferr)
+		}
+		cached, fresh := inScope(cr), inScope(fr)
+		if len(verdicts(cr)) != len(cr.Mutants) || len(verdicts(fr)) != len(fr.Mutants) {
+			at("two mutants share an id")
 		}
 		for k, v := range fresh {
 			if cached[k] != v {
-				t.Errorf("step %d (%s -> %s in %s, time set back %v): %s cached %s, without the cache %s", step, from, to, e.file, back, k, cached[k], v)
+				at("%s cached %s, without the cache %s", k, cached[k], v)
 			}
 		}
 		if len(cached) != len(fresh) {
-			t.Errorf("step %d: %d mutants cached, %d without the cache", step, len(cached), len(fresh))
+			at("%d mutants in scope cached, %d without the cache", len(cached), len(fresh))
 		}
 	}
+}
+
+// inScope returns the verdicts of the mutants in scope.
+func inScope(r *Result) map[string]string {
+	v := map[string]string{}
+	for _, m := range r.Mutants {
+		if m.InScope {
+			v[m.Key] = m.Status + "/" + m.Reason
+		}
+	}
+	return v
 }
