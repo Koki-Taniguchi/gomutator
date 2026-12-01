@@ -79,3 +79,24 @@ func TestTestStates(t *testing.T) {
 		}
 	}
 }
+
+func TestImportsOf(t *testing.T) {
+	got := importsOf([]*pkgData{
+		{list: &listPkg{Imports: []string{"fmt", "C", "unsafe", "x.org/y"}, ImportMap: map[string]string{"x.org/y": "m/vendor/x.org/y"}}},
+		{list: &listPkg{Imports: []string{"errors", "fmt"}}},
+	})
+	if fmt.Sprint(got) != "[errors fmt m/vendor/x.org/y]" {
+		t.Errorf("imports %v", got)
+	}
+	if got := importsOf([]*pkgData{{list: &listPkg{Imports: []string{"C"}}}}); len(got) != 0 {
+		t.Errorf("only C: %v", got)
+	}
+}
+
+func TestLangVersion(t *testing.T) {
+	for in, want := range map[string]string{"1.27": "go1.27", "1.27.1": "go1.27", "": "", "1": ""} {
+		if got := langVersion(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

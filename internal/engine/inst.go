@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -153,11 +154,11 @@ type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
-// typecheck type-checks the packages from source, importing their
-// dependencies from the export data the go command builds.
-func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
+// importsOf returns what the packages import, through their import maps
+// (vendoring), without the pseudo-packages C and unsafe, sorted.
+func importsOf(pkgs []*pkgData) []string {
 	imports := map[string]bool{}
-	for _, d := range need {
+	for _, d := range pkgs {
 		for _, imp := range d.list.Imports {
 			if m, ok := d.list.ImportMap[imp]; ok {
 				imp = m
@@ -167,16 +168,28 @@ func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
 			}
 		}
 	}
+	return slices.Sorted(maps.Keys(imports))
+}
+
+// langVersion returns the language version go/types takes for the go line of
+// go.mod ("1.27.1" gives "go1.27"), "" for none.
+func langVersion(goLine string) string {
+	if parts := strings.SplitN(goLine, ".", 3); len(parts) >= 2 {
+		return "go" + parts[0] + "." + parts[1]
+	}
+	return ""
+}
+
+// typecheck type-checks the packages from source, importing their
+// dependencies from the export data the go command builds.
+func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
 	exports := map[string]string{}
-	if len(imports) > 0 {
+	if imports := importsOf(need); len(imports) > 0 {
 		args := []string{"-export", "-json=ImportPath,Export,Error"}
 		if e.cfg.Tags != "" {
 			args = append(args, "-tags", e.cfg.Tags)
 		}
-		for imp := range imports {
-			args = append(args, imp)
-		}
-		list, err := e.goList(ctx, args...)
+		list, err := e.goList(ctx, append(args, imports...)...)
 		if err != nil {
 			return err
 		}
@@ -192,10 +205,7 @@ func (e *engine) typecheck(ctx context.Context, need []*pkgData) error {
 		}
 		return os.Open(f)
 	})
-	goVersion := ""
-	if parts := strings.SplitN(e.modGo, ".", 3); len(parts) >= 2 {
-		goVersion = "go" + parts[0] + "." + parts[1]
-	}
+	goVersion := langVersion(e.modGo)
 	for _, d := range need {
 		var files []*ast.File
 		var srcs []*instrument.SourceFile
