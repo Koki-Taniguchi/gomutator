@@ -721,7 +721,7 @@ func TestLogicalOperands(t *testing.T) {
 	var got []string
 	for _, m := range res.Mutants {
 		if m.Mutator == "LogicalOperator" {
-			got = append(got, fmt.Sprintf("%s|%s|%v", m.Original, m.Replacement, m.Weak))
+			got = append(got, fmt.Sprintf("%s|%s|%v", m.Original, m.Shown(), m.Weak))
 		}
 	}
 	sort.Strings(got)

@@ -90,8 +90,22 @@ type Mutant struct {
 	EndLine     int    `json:"endLine"`
 	EndCol      int    `json:"endCol"`
 	Weak        bool   `json:"weak,omitempty"`
+	// Role tells apart mutants whose replacements show alike: "left
+	// operand" and "right operand", what the left or the right operand
+	// alone of at() && at() keeps. The replacement is the code either runs.
+	Role string `json:"role,omitempty"`
 	// CompileError is set for mutants left out because their site did not compile.
 	CompileError bool `json:"compileError,omitempty"`
+}
+
+// Shown returns the replacement as a report shows it: after the role, if
+// any ("left operand: at()"), where a report that cuts it tells the two
+// apart.
+func (m Mutant) Shown() string {
+	if m.Role == "" {
+		return m.Replacement
+	}
+	return m.Role + ": " + m.Replacement
 }
 
 // Scope is a function (or a package-level variable) whose hash keys the cache.

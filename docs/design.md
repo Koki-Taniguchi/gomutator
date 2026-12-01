@@ -223,8 +223,11 @@ always run.
   role in the key under a part no earlier key had (`alike`, `left` or
   `right`), so that neither the key they would share nor a numbered one of
   an earlier version names either (an accepted one is told gone, not moved
-  to the other operand), and in the text, first (`left operand: f()`), so
-  that a report that cuts it still shows them apart.
+  to the other operand), and a role (`Mutant.Role`, "left operand"): the
+  text report shows it first (`left operand: f()`), so that a report that
+  cuts it still shows them apart, `mutation.json` as the description
+  ("left operand alone"), and the agent report as `role`; the replacement
+  stays the code that runs.
 - Scope hash: hash of the function's tokens (comments and formatting
   ignored). A semicolon written and a line break that inserts one are the
   same token, and one before `)` or `}` is left out; others count

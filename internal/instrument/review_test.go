@@ -618,10 +618,10 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	}
 	shown := map[string]bool{}
 	for _, m := range res.Mutants {
-		shown[m.Replacement] = true
+		shown[m.Role+"|"+m.Replacement] = true
 	}
-	if !shown[`left operand: (s == "a b")`] || !shown[`right operand: (s == "a b")`] {
-		t.Errorf("texts %v", shown)
+	if !shown[`left operand|(s == "a b")`] || !shown[`right operand|(s == "a b")`] {
+		t.Errorf("roles and replacements %v", shown)
 	}
 }
 
@@ -642,9 +642,12 @@ func TestCallsAlikeKeys(t *testing.T) {
 		if keys[m.Key] {
 			t.Errorf("key %s twice", m.Key)
 		}
-		keys[m.Key], shown[m.Replacement] = true, true
-		if m.Func == "G" && strings.HasSuffix(m.Replacement, long) {
-			cut = append(cut, m.Replacement[:20])
+		keys[m.Key], shown[m.Shown()] = true, true
+		if m.Func == "G" && strings.HasSuffix(m.Shown(), long) {
+			cut = append(cut, m.Shown()[:20])
+		}
+		if m.Role != "" && strings.Contains(m.Replacement, "operand") {
+			t.Errorf("the role in the replacement %q, which is code", m.Replacement)
 		}
 	}
 	if len(keys) != 6 || !shown["left operand: at()"] || !shown["right operand: at()"] {

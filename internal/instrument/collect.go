@@ -616,7 +616,7 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	nth := map[string]int{}
 	for _, v := range kept {
 		key := hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display)
-		shown := cut(v.display)
+		roleShown := ""
 		if k := v.mutator + "\x00" + v.display; alike[k] > 1 {
 			nth[k]++
 			role := strconv.Itoa(nth[k])
@@ -628,13 +628,13 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 			}
 			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, "alike", role)
 			if role == "left" || role == "right" {
-				shown = role + " operand: " + shown
+				roleShown = role + " operand"
 			}
 		}
 		m := &Mutant{
 			Key:  key,
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
-			Mutator: v.mutator, Original: cut(orig), Replacement: shown,
+			Mutator: v.mutator, Original: cut(orig), Replacement: cut(v.display), Role: roleShown,
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
 			Weak: v.weak,
 		}

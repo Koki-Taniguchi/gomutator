@@ -533,7 +533,7 @@ func TestOperandsShownAlike(t *testing.T) {
 	var got []string
 	for _, m := range run(t, dir, nil).Mutants {
 		if m.Func == "F" && m.Mutator == "LogicalOperator" {
-			got = append(got, m.Replacement+" "+m.Status)
+			got = append(got, m.Shown()+" "+m.Status)
 		}
 	}
 	slices.Sort(got)

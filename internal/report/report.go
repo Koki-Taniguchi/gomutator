@@ -148,7 +148,7 @@ func Text(out io.Writer, r *engine.Result) error {
 		}
 		fmt.Fprintf(w, "\n%s (%d) - %s:\n", gap, len(ms), fixes[gap])
 		for _, m := range ms {
-			fmt.Fprintf(w, "  %s:%d:%d  %s  %s: %s -> %s  [%s]\n", m.File, m.Line, m.Col, m.Func, m.Mutator, short(m.Original), short(m.Replacement), m.Key)
+			fmt.Fprintf(w, "  %s:%d:%d  %s  %s: %s -> %s  [%s]\n", m.File, m.Line, m.Col, m.Func, m.Mutator, short(m.Original), short(m.Shown()), m.Key)
 		}
 	}
 	_, err := io.WriteString(out, w.String())
@@ -196,6 +196,7 @@ type mteMutant struct {
 	ID           string   `json:"id"`
 	MutatorName  string   `json:"mutatorName"`
 	Replacement  string   `json:"replacement"`
+	Description  string   `json:"description,omitempty"` // the role of a replacement shown alike
 	Location     mteLoc   `json:"location"`
 	Status       string   `json:"status"`
 	StatusReason string   `json:"statusReason,omitempty"`
@@ -212,6 +213,15 @@ type mteTest struct {
 	ID       string  `json:"id"`
 	Name     string  `json:"name"`
 	Location *mteLoc `json:"location,omitempty"`
+}
+
+// description returns the MTE description of a mutant with role ("left
+// operand alone"), "" for one without: the replacement is its code.
+func description(role string) string {
+	if role == "" {
+		return ""
+	}
+	return role + " alone"
 }
 
 // MTE writes mutation.json (mutation-testing-elements schema v2) into dir.
@@ -233,7 +243,7 @@ func MTE(dir string, r *engine.Result) (string, error) {
 			rep.Files[m.File] = f
 		}
 		mm := &mteMutant{
-			ID: m.Key, MutatorName: m.Mutator, Replacement: m.Replacement,
+			ID: m.Key, MutatorName: m.Mutator, Replacement: m.Replacement, Description: description(m.Role),
 			Location:  mteLoc{Start: mtePos{m.Line, m.Col}, End: &mtePos{m.EndLine, m.EndCol}},
 			Status:    m.Status,
 			KilledBy:  m.KilledBy,
@@ -282,6 +292,7 @@ type AgentGap struct {
 	Mutator        string   `json:"mutator"`
 	Original       string   `json:"original"`
 	Replacement    string   `json:"replacement"`
+	Role           string   `json:"role,omitempty"` // the operand a replacement shown alike keeps
 	CoveredBy      []string `json:"coveredBy,omitempty"`
 	FunctionSource string   `json:"functionSource,omitempty"`
 }
@@ -304,7 +315,7 @@ func Agent(w io.Writer, r *engine.Result) error {
 		}
 		g := AgentGap{
 			ID: m.Key, Gap: gap, Fix: fixes[gap], File: m.File, Line: m.Line, Column: m.Col, EndLine: m.EndLine, EndColumn: m.EndCol,
-			Function: m.Func, Mutator: m.Mutator, Original: m.Original, Replacement: m.Replacement, CoveredBy: m.CoveredBy,
+			Function: m.Func, Mutator: m.Mutator, Original: m.Original, Replacement: m.Replacement, Role: m.Role, CoveredBy: m.CoveredBy,
 		}
 		if sc := r.Scopes[m.Scope]; sc.Line >= 1 { // none for a scope not known
 			lines, ok := sources[m.File]

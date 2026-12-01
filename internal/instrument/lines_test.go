@@ -199,7 +199,7 @@ func main() {
 	}
 	tried := map[string]bool{}
 	for _, m := range res.Mutants {
-		k := m.Func + "|" + m.Replacement
+		k := m.Func + "|" + m.Shown()
 		w, ok := want[k]
 		if !ok || m.Mutator == "FnValue" {
 			continue

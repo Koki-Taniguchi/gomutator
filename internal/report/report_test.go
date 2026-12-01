@@ -447,3 +447,49 @@ func TestAgentWhole(t *testing.T) {
 		}
 	}
 }
+
+// TestOperandRoles: of two mutants that replace alike (the left and the
+// right operand alone of at() && at()), the replacement is the code each
+// runs; the role tells them apart, in front in the text, as the MTE
+// description, and as its own field for agents.
+func TestOperandRoles(t *testing.T) {
+	r := result(t)
+	m := r.Mutants[1] // not detected
+	m.Mutator, m.Original, m.Replacement, m.Role = "LogicalOperator", "at() && at()", "at()", "left operand"
+	var b bytes.Buffer
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "LogicalOperator: at() && at() -> left operand: at()  [k2]") {
+		t.Errorf("text:\n%s", b.String())
+	}
+	path, err := MTE(t.TempDir(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep mteReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Files["a.go"].Mutants[1]; got.Replacement != "at()" || got.Description != "left operand alone" {
+		t.Errorf("MTE mutant: replacement %q, description %q", got.Replacement, got.Description)
+	}
+	if got := rep.Files["a.go"].Mutants[0]; got.Description != "" {
+		t.Errorf("MTE mutant with no role: description %q", got.Description)
+	}
+	b.Reset()
+	if err := Agent(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Gaps []AgentGap }
+	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if g := out.Gaps[0]; g.ID != "k2" || g.Replacement != "at()" || g.Role != "left operand" {
+		t.Errorf("agent gap: %+v", g)
+	}
+}
