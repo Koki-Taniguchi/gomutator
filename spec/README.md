@@ -32,12 +32,12 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Entered` | `survivor_reuse_sound`: a survivor reused by any of its covering tests that are left is right, when what its runs entered or read beyond the fingerprints is kept against what every covering test hashes | `beyond`, `reusable` |
 | `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
-| `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate` |
-| `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed | `gitdiff.Parse`, `Changes.Touches` |
+| `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate`, `percent` (the number as written, a `big.Rat`) |
+| `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) | `gitdiff.Parse`, `Changes.Touches` |
 | `Logical` | `probes_complete`: the `inner` and `outer` probes of `&&`/`\|\|` mark every variant (swap, left alone, right alone) whose value differs | `render.go`, `skLogical` |
 | `Logical` | `right_drops_left`: the right operand alone also leaves the left one's side effect out: weak only when it has none | `collect.go`, logical site |
 | `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
-| `Equivalent` | `float_zero_then_add`, `slice_zero_elements`: why not for floats (`+0 + -0`) and slices (a length) | |
+| `Equivalent` | `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`: why not for floats (`+0 + -0`), slices (a length), a field of an interface type (a boxed 0 is not `nil`), a right side that writes the variable (`zero_then_assign_needs_no_effect`), and not the condition `a && a` set to a constant | |
 | `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
 | `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |
 | `Impossible` | `nameableSeen_eq`: a set of the types seen changes nothing in walking a type | `nameable` |

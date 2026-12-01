@@ -1,8 +1,9 @@
 /-!
 # `--since`: which mutants a diff touches
 
-`gitdiff.Parse` turns the hunks of `git diff -U0 <ref>` into line ranges on
-the new side, and a mutant is in scope when its lines `[a, b]` share a line
+`gitdiff.Parse` turns the hunks of `git diff -U0 --inter-hunk-context=0
+<ref>` (no line of context, so a hunk's lines are the changed ones) into line
+ranges on the new side, and a mutant is in scope when its lines `[a, b]` share a line
 with a range (`Changes.Touches`). A hunk that only removes lines
 (`+start,0`) marks the lines around the gap. Function-value mutants span the
 whole function, so any change inside a function puts them in scope.

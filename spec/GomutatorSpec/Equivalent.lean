@@ -19,6 +19,10 @@ are all `a` (`collect.go`, the `same` operands of a logical site). -/
 theorem logical_same (a : Bool) : (a && a) = (a || a) ∧ (a || a) = a ∧ (a && a) = a := by
   cases a <;> decide
 
+/-- Only those: the condition `a && a` set to `true` (or `false`) is another
+program, whose variant stays. -/
+theorem logical_same_cond : ∃ a : Bool, (a && a) ≠ true := ⟨false, by decide⟩
+
 /-- `x &= 0` is `x = 0`, and so is `x *= 0` of an integer (`same` in the
 compound assignment site). -/
 theorem and_zero_assign {n : Nat} (x : BitVec n) : x &&& 0 = 0 := by
@@ -35,6 +39,19 @@ theorem zero_then_assign {n : Nat} (y : BitVec n) : 0 + y = y ∧ 0 ||| y = y �
 /-- The same for strings: `s := ""; s += t` is `s = t`. -/
 theorem empty_then_concat (t : String) : "" ++ t = t := by
   simp
+
+/-- Both rest on `x` still being zero when the sum is taken: `x += y` reads
+`x` after evaluating `y` (gc evaluates the call first), so `y` must not
+write `x` (`var x int; x += f()` with `f` setting `x = 10` and returning 2
+gives 12, `x = f()` gives 2). Here `y` is a value and an effect on `x`. -/
+def opAssign (eff : Nat → Nat) (v : Nat) (x : Nat) : Nat := eff x + v
+
+theorem zero_then_assign_needs_no_effect (eff : Nat → Nat) (v : Nat) (h : eff 0 = 0) :
+    opAssign eff v 0 = v := by
+  simp [opAssign, h]
+
+theorem zero_then_assign_effect : opAssign (fun _ => 10) 2 0 ≠ 2 := by
+  decide
 
 /-- Not for floats: `var x float64; x += y` with `y = -0.0` leaves `+0.0`
 (IEEE: `+0 + -0 = +0`), while `x = y` makes it `-0.0`, which `1/x` and
@@ -59,15 +76,26 @@ def lit (zero : K → Nat) (elts : List (K × Nat)) (k : K) : Nat :=
   | some e => e.2
   | none => zero k
 
-/-- `S{X: 0}` is `S{}`: a literal whose elements are all zero values is the
-empty literal (`zeroElements`). -/
-theorem lit_zero_elements (elts : List (K × Nat)) (h : ∀ e ∈ elts, e.2 = 0) :
-    lit (fun _ => 0) elts = lit (fun _ => 0) [] := by
+/-- `S{X: 0}` is `S{}`: a literal whose elements are all their field's zero
+value is the empty literal (`zeroElements`). The element must be the zero
+value of the field's type, not just a zero constant. -/
+theorem lit_zero_elements (zero : K → Nat) (elts : List (K × Nat)) (h : ∀ e ∈ elts, e.2 = zero e.1) :
+    lit zero elts = lit zero [] := by
   funext k
   simp only [lit, List.find?_nil]
   split
-  · next e he => exact h e (List.mem_of_find?_eq_some he)
+  · next e he =>
+    have hk : e.1 = k := by simpa using List.find?_some he
+    rw [← hk]; exact h e (List.mem_of_find?_eq_some he)
   · rfl
+
+/-- Not for a field of an interface type: its zero value is `nil`, and the
+constant 0 put there is an `int` in it, which `!= nil` tells apart
+(`S{V: 0}` with `V any`). Values: 0 for `nil`, `n + 1` for the boxed `n`. -/
+theorem iface_zero_element : lit (fun _ : Unit => 0) [((), 0 + 1)] ≠ lit (fun _ => 0) [] := by
+  intro h
+  have := congrFun h ()
+  simp [lit] at this
 
 end Literal
 
