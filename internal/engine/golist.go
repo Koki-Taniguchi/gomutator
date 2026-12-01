@@ -32,16 +32,36 @@ type listPkg struct {
 	EmbedFiles      []string
 	TestEmbedFiles  []string
 	XTestEmbedFiles []string
-	Imports         []string
-	ImportMap       map[string]string
-	Deps            []string
-	Export          string
-	Standard        bool
-	DepOnly         bool
-	ForTest         string
-	Module          *listModule
-	Error           *struct{ Err string }
+	// What else the build compiles or links (otherFiles).
+	CFiles       []string
+	CXXFiles     []string
+	MFiles       []string
+	FFiles       []string
+	SFiles       []string
+	HFiles       []string
+	SwigFiles    []string
+	SwigCXXFiles []string
+	SysoFiles    []string
+	Imports      []string
+	ImportMap    map[string]string
+	Deps         []string
+	Export       string
+	Standard     bool
+	DepOnly      bool
+	ForTest      string
+	Module       *listModule
+	Error        *struct{ Err string }
 }
+
+// otherFiles returns the files of the package that are not Go files but
+// that the build compiles or links: C, C++, Objective-C, Fortran, assembly,
+// headers, SWIG and .syso files (otherFields).
+func (p *listPkg) otherFiles() []string {
+	return slices.Concat(p.CFiles, p.CXXFiles, p.MFiles, p.FFiles, p.SFiles, p.HFiles, p.SwigFiles, p.SwigCXXFiles, p.SysoFiles)
+}
+
+// otherFields are the go list fields of otherFiles.
+const otherFields = "CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles"
 
 func (p *listPkg) main() bool {
 	return p.Module != nil && p.Module.Main && p.ForTest == "" && !strings.Contains(p.ImportPath, " [") && !strings.HasSuffix(p.ImportPath, ".test")

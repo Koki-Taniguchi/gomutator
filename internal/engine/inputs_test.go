@@ -303,7 +303,7 @@ func TestHashInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/other.txt",
+	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/a.s", "p/x.h", "p/other.txt",
 		"p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go", "q/testdata/in.txt", "read.txt"} {
 		write(f, f)
 	}
@@ -318,6 +318,7 @@ func TestHashInputs(t *testing.T) {
 	p := list("p")
 	p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles = []string{"a.go"}, []string{"c.go"}, []string{"a_test.go"}, []string{"x_test.go"}
 	p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles = []string{"e.txt"}, []string{"te.txt"}, []string{"xe.txt"}
+	p.SFiles, p.HFiles = []string{"a.s"}, []string{"x.h"}
 	p.Deps = []string{"x.org/y"}
 	q := list("q")
 	q.GoFiles = []string{"q.go"} // not tested: its testdata does not count
@@ -381,7 +382,7 @@ func TestHashInputs(t *testing.T) {
 		}
 		undo()
 	}
-	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go"} {
+	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/a.s", "p/x.h", "p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go"} {
 		write(f, "changed "+f)
 		if h := hash(); h == base {
 			t.Errorf("%s changed: same hash", f)

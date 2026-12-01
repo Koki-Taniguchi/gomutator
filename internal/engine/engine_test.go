@@ -958,6 +958,47 @@ func TestLocalReplaceAssembly(t *testing.T) {
 	}
 }
 
+// TestBuildFilesRunAgain: an edit to the assembly of the module's own
+// package, or to the C header of a cgo package, changes what the tests see
+// through no Go function: the tests that link it run again (Input returns 1:
+// x > 0 -> x >= 0 survives).
+func TestBuildFilesRunAgain(t *testing.T) {
+	endToEnd(t)
+	asm := map[string]string{
+		"arm64": "TEXT ·Input(SB), $0-8\n\tMOVD $0, R0\n\tMOVD R0, ret+0(FP)\n\tRET\n",
+		"amd64": "TEXT ·Input(SB), $0-8\n\tMOVQ $0, ret+0(FP)\n\tRET\n",
+	}[runtime.GOARCH]
+	if asm == "" {
+		t.Skip("no assembly for " + runtime.GOARCH)
+	}
+	top := "package top\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/calc\"\n\t\"example.com/m/in\"\n)\n\nfunc TestTop(t *testing.T) {\n\tif x := in.Input(); calc.Pos(x) != (x > 0) {\n\t\tt.Fatal(x)\n\t}\n}\n"
+	files := map[string]string{
+		"calc/calc.go":                   "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"in/in.go":                       "package in\n\nfunc Input() int\n",
+		"in/in_" + runtime.GOARCH + ".s": asm,
+		"top/top_test.go":                top,
+	}
+	cgo := os.Getenv("CGO_ENABLED") != "0"
+	if cgo {
+		files["c/c.go"] = "package c\n\n// #include \"c.h\"\nimport \"C\"\n\nfunc Input() int { return int(C.input) }\n"
+		files["c/c.h"] = "#define input 0\n"
+		files["ctop/ctop_test.go"] = strings.ReplaceAll(strings.ReplaceAll(top, "package top", "package ctop"), "/m/in", "/m/c")
+		files["ctop/ctop_test.go"] = strings.ReplaceAll(files["ctop/ctop_test.go"], "in.Input", "c.Input")
+	}
+	dir := module(t, files)
+	run(t, dir, nil)
+	edit(t, filepath.Join(dir, "in", "in_"+runtime.GOARCH+".s"), "$0,", "$1,")
+	if cgo {
+		edit(t, filepath.Join(dir, "c", "c.h"), "input 0", "input 1")
+	}
+	cached := run(t, dir, nil)
+	fresh := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
+	sameVerdicts(t, cached, fresh)
+	if s := find(t, fresh, "Pos", "EqualityOperator", "x >= 0").Status; s != Survived {
+		t.Errorf("x >= 0 without the cache: %s, want Survived", s)
+	}
+}
+
 // TestTestMainAndInitializers: a mutant that only TestMain's code after
 // m.Run() checks is reached and killed; so is one in an initializer that
 // hands its value to a call, which a test observes elsewhere.

@@ -30,20 +30,25 @@ func TestTestMainPackage(t *testing.T) {
 // package's tests share, and not with the rest.
 func TestTestStates(t *testing.T) {
 	type world struct {
-		testHash, support, testdata, otherTestdata, embed, ext, extOther string
+		testHash, support, testdata, otherTestdata, embed, ext, cgo, c, h, asm, extOther, asmOther string
 	}
-	base := world{"t1", "s1", "d1", "o1", "e1", "x1", "y1"}
+	base := world{"t1", "s1", "d1", "o1", "e1", "x1", "g1", "c1", "h1", "a1", "y1", "b1"}
 	states := func(w world) []*TestState {
-		e := &engine{root: "/m", external: []string{"m/cgo", "m/other"},
+		e := &engine{root: "/m",
 			pkgs: map[string]*pkgData{
-				"m/cgo":   {list: &listPkg{Dir: "/m/cgo", GoFiles: []string{"c.go"}, EmbedFiles: []string{"c.txt"}}},
-				"m/other": {list: &listPkg{Dir: "/m/other", GoFiles: []string{"o.go"}}},
+				"m/cgo": {list: &listPkg{Dir: "/m/cgo", GoFiles: []string{"c.go"}, CgoFiles: []string{"wrap.go"}, EmbedFiles: []string{"c.txt"},
+					CFiles: []string{"x.c"}, HFiles: []string{"x.h"}}},
+				// Instrumented, with assembly: its Go code counts by function.
+				"m/asm":   {target: true, list: &listPkg{Dir: "/m/asm", GoFiles: []string{"a.go"}, SFiles: []string{"a_arm64.s"}}},
+				"m/other": {list: &listPkg{Dir: "/m/other", GoFiles: []string{"o.go"}, SFiles: []string{"o.s"}}},
 			},
-			testDeps: map[string][]string{"m/p": {"m/p", "m/cgo"}},
+			testDeps: map[string][]string{"m/p": {"m/p", "m/cgo", "m/asm"}},
 			next:     newSnapshot()}
 		e.next.Hashes = map[string]FileHash{
 			"p/testdata/in.txt": {Hash: w.testdata}, "p/testdata2/in.txt": {Hash: w.otherTestdata}, "p/te.txt": {Hash: w.embed},
-			"cgo/c.go": {Hash: "c"}, "cgo/c.txt": {Hash: w.ext}, "other/o.go": {Hash: w.extOther},
+			"cgo/c.go": {Hash: "c"}, "cgo/c.txt": {Hash: w.ext}, "cgo/wrap.go": {Hash: w.cgo}, "cgo/x.c": {Hash: w.c}, "cgo/x.h": {Hash: w.h},
+			"asm/a.go": {Hash: "a"}, "asm/a_arm64.s": {Hash: w.asm},
+			"other/o.go": {Hash: w.extOther}, "other/o.s": {Hash: w.asmOther},
 		}
 		d := &pkgData{list: &listPkg{Dir: "/m/p", XTestEmbedFiles: []string{"te.txt"}},
 			testFiles: []*instrument.TestFileResult{
@@ -73,7 +78,12 @@ func TestTestStates(t *testing.T) {
 		{"testdata", func(w *world) { w.testdata = "d9" }, true, true},
 		{"an embedded file", func(w *world) { w.embed = "e9" }, true, true},
 		{"a file of a package not instrumented, linked", func(w *world) { w.ext = "x9" }, true, true},
+		{"its cgo file", func(w *world) { w.cgo = "g9" }, true, true},
+		{"its C file", func(w *world) { w.c = "c9" }, true, true},
+		{"its header", func(w *world) { w.h = "h9" }, true, true},
+		{"the assembly of an instrumented package, linked", func(w *world) { w.asm = "a9" }, true, true},
 		{"a file of a package not instrumented, not linked", func(w *world) { w.extOther = "y9" }, false, false},
+		{"its assembly", func(w *world) { w.asmOther = "b9" }, false, false},
 		{"another directory's testdata", func(w *world) { w.otherTestdata = "o9" }, false, false},
 	} {
 		w := base

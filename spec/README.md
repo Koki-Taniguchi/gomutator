@@ -93,12 +93,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   link stats the directories above the module). What `TestMain` reads
   outside `m.Run()` (before it: the log starts in `m.Run()`; after it, where
   the exit code was left as it was but would change once what it read
-  changes), a directory's times, and what a test reads besides (services,
+  changes), the times of files and directories, where a link points
+  (`os.Readlink`), and what a test reads besides (services,
   processes it does not start, uninstrumented processes it starts) are
-  outside the model; `--cache-key` brings them in. The code of the module's
+  outside the model; `--cache-key` brings them in. What os.ReadDir sees of
+  a directory a test opened is hashed: the names, their kinds, and whether
+  it could be read. The code of the module's
   packages left uninstrumented (cgo, a file name with a line break) is
   hashed by file into the fingerprints of the tests that link them, their
-  own tests too.
+  own tests too; so are the files besides Go that any package's build
+  compiles or links (`go list`'s C, assembly, header, SWIG and .syso
+  files), which no function's hash covers. A header outside the package's
+  directory (`#include "../x.h"`) is outside the model.
 - **The checks left out cannot fire** (`Impossible`), and some rest on Go
   itself rather than on the model: a selector's package name is never `""`,
   `_` or `.`; a function declaration always has a parameter list; `fmt.Fprint*`

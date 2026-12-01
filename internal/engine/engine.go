@@ -42,7 +42,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "7" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind
+const cacheRev = "8" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones
 
 // Config is the configuration of a run.
 type Config struct {
@@ -184,7 +184,6 @@ type engine struct {
 	next      *Snapshot
 	pkgs      map[string]*pkgData // main-module packages by import path
 	order     []string            // sorted import paths of pkgs
-	external  []string            // main-module packages that are no targets (not instrumented)
 	disabled  map[string]bool     // mutant keys that failed to compile
 	accepted  map[string]string   // mutant key -> why it is accepted as equivalent
 	overlay   map[string]string
@@ -478,7 +477,7 @@ func (e *engine) discover(ctx context.Context) error {
 		return fmt.Errorf("%s is in use by another gomutator run: %w", e.cache, err)
 	}
 
-	args := []string{"-deps", "-test", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error"}
+	args := []string{"-deps", "-test", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles," + otherFields + ",Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error"}
 	if e.cfg.Tags != "" {
 		args = append(args, "-tags", e.cfg.Tags)
 	}
@@ -548,9 +547,8 @@ func parseGoMod(b []byte) (modPath, goVersion string) {
 }
 
 // readPackages sets, from the packages go list gave, the module's packages
-// to mutate and test (pkgs, order), the module of every other package, the
-// packages linked into each test binary, and the module's packages that are
-// neither mutated nor tested (external).
+// to mutate and test (pkgs, order), the module of every other package, and
+// the packages linked into each test binary.
 func (e *engine) readPackages(list []*listPkg) error {
 	// A Go file that is embedded must keep its content: the overlay would
 	// change what is embedded too. Its package is left as it is, like a cgo
@@ -622,11 +620,6 @@ func (e *engine) readPackages(list []*listPkg) error {
 			p := e.pkgs[dep]
 			return p != nil && p.target && !p.probeOnly
 		})
-	}
-	for _, ip := range e.order {
-		if !e.pkgs[ip].target { // its own tests count too
-			e.external = append(e.external, ip)
-		}
 	}
 	return nil
 }
@@ -709,7 +702,7 @@ func (e *engine) hashInputs() (string, error) {
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		p := d.list
-		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles, p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles} {
+		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles, p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles, p.otherFiles()} {
 			for _, n := range names {
 				if err := add(filepath.Join(p.Dir, n)); err != nil {
 					return "", err

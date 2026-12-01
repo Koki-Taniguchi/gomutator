@@ -204,7 +204,8 @@ always run.
   whether it could be read, a special file by its
   kind; one stat'ed by its kind and permissions, and a regular file's
   content, not a directory's times or names), the files of the module's
-  packages left uninstrumented that the binary links, and the
+  packages left uninstrumented that the binary links and the files besides
+  Go (C, assembly, headers) of every package it links, and the
   versions of the modules the binary links (the files of a package, for a
   module replaced by a directory: it has no version that changes with them;
   a file that is a symbolic link by what it points to). A change in a function

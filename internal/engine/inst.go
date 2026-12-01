@@ -421,13 +421,18 @@ func testMainPackage(p *listPkg) string {
 }
 
 // externalFiles returns the files, with their hashes, of the module's
-// packages that are not instrumented (cgo): they count in the hashes of the
-// tests of the binaries that link them.
+// packages that no function's hash covers: every file of a package that is
+// not instrumented (cgo), and of every package the files besides Go that its
+// build compiles or links (assembly, C, headers). They count in the hashes
+// of the tests of the binaries that link them.
 func (e *engine) externalFiles() map[string][]string {
 	ext := map[string][]string{}
-	for _, ip := range e.external {
-		d := e.pkgs[ip]
-		for _, n := range slices.Concat(d.list.GoFiles, d.list.EmbedFiles) {
+	for ip, d := range e.pkgs {
+		names := d.list.otherFiles()
+		if !d.target {
+			names = slices.Concat(d.list.GoFiles, d.list.CgoFiles, d.list.EmbedFiles, names)
+		}
+		for _, n := range names {
 			r := e.rel(filepath.Join(d.list.Dir, n))
 			ext[ip] = append(ext[ip], r, e.next.Hashes[r].Hash)
 		}
