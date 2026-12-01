@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -60,6 +61,7 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 				}
 			}
 			args := []string{"test", "-c", "-vet=off", "-overlay=" + filepath.Join(e.cache, "overlay.json"), "-o", dir + string(filepath.Separator)}
+			args = append(args, e.allErrors()...)
 			if e.cfg.Tags != "" {
 				args = append(args, "-tags", e.cfg.Tags)
 			}
@@ -171,6 +173,29 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	}
 	e.indexScopes()
 	return e.writeOverlay()
+}
+
+// allErrors returns the -gcflags that make the compiler report every error
+// in the instrumented modules' packages (-e; it stops after ten), so that one
+// rebuild leaves out every site that does not compile. None when GOFLAGS has
+// -gcflags of its own, which a -gcflags for the same packages would replace.
+func (e *engine) allErrors() []string {
+	for _, kv := range e.env {
+		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok && strings.Contains(v, "-gcflags") {
+			return nil
+		}
+	}
+	mods := map[string]bool{}
+	for _, d := range e.pkgs {
+		if d.target && d.list.Module != nil {
+			mods[d.list.Module.Path] = true
+		}
+	}
+	var flags []string
+	for _, m := range slices.Sorted(maps.Keys(mods)) {
+		flags = append(flags, "-gcflags="+m+"/...=-e")
+	}
+	return flags
 }
 
 // errorAt is where a compiler error is: a file relative to the module root,

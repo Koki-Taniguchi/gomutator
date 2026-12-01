@@ -88,3 +88,19 @@ func TestOverlayFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestAllErrors: every error of the mutated modules' packages, unless GOFLAGS
+// sets -gcflags.
+func TestAllErrors(t *testing.T) {
+	pkg := func(mod string, target bool) *pkgData {
+		return &pkgData{target: target, list: &listPkg{Module: &listModule{Path: mod}}}
+	}
+	e := &engine{pkgs: map[string]*pkgData{"w/a": pkg("w", true), "m/b": pkg("m", true), "m/c": pkg("m", true), "x/d": pkg("x", false)}}
+	if got := fmt.Sprint(e.allErrors()); got != "[-gcflags=m/...=-e -gcflags=w/...=-e]" {
+		t.Errorf("flags %s", got)
+	}
+	e.env = []string{"GOFLAGS=-mod=mod -gcflags=all=-N"}
+	if got := e.allErrors(); got != nil {
+		t.Errorf("with GOFLAGS' -gcflags: %v", got)
+	}
+}

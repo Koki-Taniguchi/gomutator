@@ -64,7 +64,9 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   not fail to compile where the original compiles.
 - A site that does not compile is found from the compiler's line and column,
   left out, and its mutants are reported as `CompileError`; the package is
-  instrumented again and rebuilt.
+  instrumented again and rebuilt. The builds pass `-gcflags=<module>/...=-e`
+  (unless `GOFLAGS` has a `-gcflags`), so that the compiler reports every
+  error rather than the first ten, and one rebuild is enough.
 
 The output is composed from source text (post-order, children first), not by
 printing an AST, so formatting and comments outside the sites stay.
