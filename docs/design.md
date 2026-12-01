@@ -50,7 +50,11 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   mutant: the switches cost 2-30x in tight loops. Functions a test could tell
   from a copy get none: type parameters, a `//go:` directive, an unnamed or
   blank parameter, a direct `recover` (it only works in the deferred function
-  itself) and `runtime.Caller` (the copy adds a frame).
+  itself) and a call that reads the stack (`runtime.Caller`, `Callers`,
+  `Stack`, `debug.Stack`, `PrintStack`: the copy adds a frame), directly or
+  through calls within the package. Calls through an interface or into
+  another package (a logger's source position) are not followed: the check
+  below catches what they make a test fail.
 - A copy is still a frame of its own with a name of its own, which a test can
   see deeper down (the function of a `slog` record's source, a caller a fixed
   number of frames up). The dry run has no copies, so such a test passes
@@ -85,7 +89,8 @@ every function taking a `*testing.T` or `*testing.F`, `Pause(t)` before and
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of
 `TestMain`, for one that returns, and the code of every `os.Exit` of the test
-files wrapped in the runtime's `Exiting`, which writes them (a deferred
+files (the `os` import's, not a local name that hides it) wrapped in the
+runtime's `Exiting`, which writes them (a deferred
 `os.Exit(m.Run())` becomes a deferred function that does so when it runs:
 the argument of a deferred call is evaluated at the defer). `m.Run()` is
 wrapped in `Ran`, which writes the records so far marked provisional, for a

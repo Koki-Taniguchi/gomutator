@@ -20,7 +20,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Weak` | `exec_of_not_infects`: a mutant the run does not infect leaves the run as it is (final store and timeout) | dry run `I`, "not infected" |
 | `Weak` | `exec_of_not_reaches`: the same for a mutant the run does not reach | `NoCoverage` |
 | `Weak` | `verdict_on_infecting_tests`: running only the tests that infect (reach) a mutant gives the verdict of running all tests | `cands` in `execute` |
-| `Weak` | `negative_zero`: the premise `same x y → x = y` is needed; IEEE `==` breaks it | dry-run `!=` on floats |
+| `Weak` | `negative_zero`: the premise `same x y → x = y` is needed; IEEE `==` breaks it | dry-run `!=` on floats; `observable` (integers, strings, booleans only, through a type parameter's type set, constraints in a union included) |
 | `Panic` | `PExpr.eval_of_not_infects`: the same with operators that panic, when a panic on one side only counts as infection | `panicGuard` in `render.go` |
 | `Panic` | `div_by_zero`: comparing only when the original succeeds misses `a / b -> a * b` at `b = 0` | (fixed) |
 | `Verdict` | `runPlan_survived`, `verdict_independent_of_plan`: a mutant survives exactly when all its tests pass, however the runs are split and ordered | `runJob`, `-test.failfast` |
@@ -36,7 +36,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) | `gitdiff.Parse`, `Changes.Touches` |
 | `Logical` | `probes_complete`: the `inner` and `outer` probes of `&&`/`\|\|` mark every variant (swap, left alone, right alone) whose value differs | `render.go`, `skLogical` |
 | `Logical` | `right_drops_left`: the right operand alone also leaves the left one's side effect out: weak only when it has none | `collect.go`, logical site |
-| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
+| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`), under the premises the Go code checks: the same tokens, without side effects or panics; a right side without side effects, nor later initializers of the declaration that have any; an element the zero value of its field's type, not an interface's | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
 | `Equivalent` | `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`: why not for floats (`+0 + -0`), slices (a length), a field of an interface type (a boxed 0 is not `nil`), a right side that writes the variable (`zero_then_assign_needs_no_effect`), and not the condition `a && a` set to a constant | |
 | `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
 | `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |

@@ -101,17 +101,17 @@ reached, though `--only` runs it).
 | ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
 | StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |
-| MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s` (none with an empty prefix, suffix or cutset: the same call); `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
+| MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s` (none with an empty prefix, suffix or cutset: the same call); `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` (none with a multi-value argument, `f(g())`) |
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts, nor where it is the same: `x &= 0`, `x *= 0`, `x += y` right after `var x int`) |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
 | FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style); not what it returns already, nor what a literal mutant of a function that returns one constant returns (by value: `return 1.0` gets no `return 1`) |
 | AssignmentStatement | an assignment with `=` is removed (`u.Status = Active`, `m[k] = v`, `xs = append(xs, x)`) |
 | BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
-| LoopControl | `break`↔`continue` of the innermost loop |
+| LoopControl | `break`↔`continue` of the innermost loop (a `continue` in a `switch` or `select` inside it too: as `break` it leaves the `switch`) |
 | ErrorReturn | `return …, err`→`return …, nil` |
-| NumberLiteral | a number literal `n`→`n+1`, `n-1` (`0.5`→`1.5`, `-0.5`; only those its type holds and tells apart from `n`; not a `make` capacity, a file permission, a complex value, nor a value another `case` has) |
-| CompositeLiteral | a composite literal with elements and its type written out is emptied: `[]int{a, b}`→`[]int{}`, `T{X: 1}`→`T{}`, `[...]string{"a"}`→`[1]string{}` (not under `&`, nor beside an error that is not nil, nor a struct or array of zero values: `T{X: 0}` is `T{}`) |
+| NumberLiteral | a number literal `n`→`n+1`, `n-1` by its type (`0.5`→`1.5`, `-0.5`; `1` of a float type →`2.0`, `0.0`; only those its type holds and tells apart from `n`, in `float32` too; not a `make` capacity, a file permission, a complex value however written, nor a value another `case` has) |
+| CompositeLiteral | a composite literal with elements and its type written out is emptied: `[]int{a, b}`→`[]int{}`, `T{X: 1}`→`T{}`, `[...]string{"a"}`→`[1]string{}` (not under `&`, nor beside an error that is not nil, nor a struct or array of zero values: `T{X: 0}` is `T{}`, though `T{V: 0}` with `V any` is not) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
 In generic code, an operator on a type parameter is mutated when the
@@ -123,7 +123,9 @@ Literals returned beside an error that is not nil are not mutated: a caller
 that checks the error never looks at them. The error is known not to be nil
 when it is new (`errors.New`, `fmt.Errorf`, a composite literal), a
 package-level variable with a value (`io.EOF`, `var errX = errors.New(…)`),
-or made of `err` inside `if err != nil` (`err`, `fmt.Errorf("…: %w", err)`);
+or made of `err` inside `if err != nil` (`err`, `fmt.Errorf("…: %w", err)`;
+the same variable, or the same field of the same variable: not `b.Err` inside
+`if a.Err != nil`);
 `return 0, err` after `err := f()` alone may return the 0, and is mutated.
 So is the count of an io method (`Read`, `Write`, …), which holds with the
 error (`return n, io.EOF`). Constant
