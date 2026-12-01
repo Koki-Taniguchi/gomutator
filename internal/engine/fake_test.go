@@ -273,6 +273,17 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 				env[name] = os.Getenv(name)
 			}
 		}
+		if env["GOWORK"] == "" { // as go finds it: the first go.work from the module up
+			for d := f.root; ; d = filepath.Dir(d) {
+				if _, err := os.Stat(filepath.Join(d, "go.work")); err == nil {
+					env["GOWORK"] = filepath.Join(d, "go.work")
+					break
+				}
+				if filepath.Dir(d) == d {
+					break
+				}
+			}
+		}
 		maps.Copy(env, f.env)
 		b, _ := json.Marshal(env)
 		return b, nil, nil

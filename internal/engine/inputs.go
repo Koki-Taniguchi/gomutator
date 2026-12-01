@@ -262,7 +262,11 @@ func (e *engine) readHash(key string) string {
 			return errHash(err)
 		}
 		parts := []string{lst.Mode().String()}
-		if st, err := os.Stat(p); err == nil { // else a link to nothing
+		// A link to nothing, through a directory that cannot be searched,
+		// or into a loop: why, as for the path itself.
+		if st, err := os.Stat(p); err != nil {
+			parts = append(parts, errHash(err))
+		} else {
 			parts = append(parts, st.Mode().String())
 			if st.Mode().IsRegular() {
 				h, err := e.fileHash(p)

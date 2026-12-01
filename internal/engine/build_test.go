@@ -99,7 +99,7 @@ func TestAllErrors(t *testing.T) {
 	if got := fmt.Sprint(e.allErrors()); got != "[-gcflags=m/...=-e -gcflags=w/...=-e]" {
 		t.Errorf("flags %s", got)
 	}
-	e.env = []string{"GOFLAGS=-mod=mod -gcflags=all=-N"}
+	e.goFlags = "-mod=mod -gcflags=all=-N" // go env's: the environment's or the configuration file's
 	if got := e.allErrors(); got != nil {
 		t.Errorf("with GOFLAGS' -gcflags: %v", got)
 	}

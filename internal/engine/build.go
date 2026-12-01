@@ -174,13 +174,12 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 
 // allErrors returns the -gcflags that make the compiler report every error
 // in the instrumented modules' packages (-e; it stops after ten), so that one
-// rebuild leaves out every site that does not compile. None when GOFLAGS has
+// rebuild leaves out every site that does not compile. None when GOFLAGS (as
+// go env has it: the environment's, or go's configuration file's) has
 // -gcflags of its own, which a -gcflags for the same packages would replace.
 func (e *engine) allErrors() []string {
-	for _, kv := range e.env {
-		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok && strings.Contains(v, "-gcflags") {
-			return nil
-		}
+	if strings.Contains(e.goFlags, "-gcflags") {
+		return nil
 	}
 	mods := map[string]struct{}{}
 	for _, d := range e.pkgs {

@@ -127,6 +127,24 @@ func TestReadHash(t *testing.T) {
 	if hash(nil, "stat:link") == hash(nil, "stat:f.txt") || hash(nil, "file:link") != hash(nil, "file:g.txt") {
 		t.Error("a link stats as the file it points to, or opens otherwise")
 	}
+	// Why what a link leads to cannot be looked at (os.Stat's error after
+	// Lstat's success): missing, a directory on the way that cannot be
+	// searched, a loop of links.
+	write(".data/x", "")
+	if err := os.Symlink(".data/missing", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	missing := hash(nil, "stat:alias")
+	chmod(".data", 0)()
+	denied := hash(nil, "stat:alias")
+	chmod(".data", 0o755)()
+	if err := os.Symlink("../alias", filepath.Join(dir, ".data/missing")); err != nil {
+		t.Fatal(err)
+	}
+	loop := hash(nil, "stat:alias")
+	if missing == denied || missing == loop || denied == loop {
+		t.Errorf("stat through a link: missing %s, denied %s, loop %s", missing, denied, loop)
+	}
 
 	before := map[string]string{}
 	for _, k := range []string{"env:A", "file:f.txt", "file:d"} {

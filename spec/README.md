@@ -118,11 +118,15 @@ The model makes these assumptions explicit. The Go code has to make them true.
   What a stat sees of a file is its kind and permissions and, for a regular
   file, its content; of a directory its kind and permissions only, not its
   times nor its entries (an editor's save changes those, and resolving a
-  link stats the directories above the module). What `TestMain` reads
+  link stats the directories above the module); of a link, what it leads
+  to, or why that cannot be looked at (missing, a directory that cannot be
+  searched, a loop), as of a path that cannot be. What `TestMain` reads
   outside `m.Run()` (before it: the log starts in `m.Run()`; after it, where
   the exit code was left as it was but would change once what it read
   changes), the times of files and directories, where a link points
-  (`os.Readlink`), and what a test reads besides (services,
+  (`os.Readlink`), what the standard library reads outside the test log
+  beyond the key's variables (the time package's zone files, Windows APIs,
+  C code), and what a test reads besides (services,
   processes it does not start, uninstrumented processes it starts) are
   outside the model; `--cache-key` brings them in. What os.ReadDir sees of
   a directory a test opened is hashed: the names, their kinds, and whether

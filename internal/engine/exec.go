@@ -512,14 +512,13 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 // workerEnv is the environment of a test binary run by worker w: the
 // configured --worker-env variables with {worker} replaced, GOMUTATOR_WORKER,
 // and the overlay in GOFLAGS, so that a command the tests build with go build
-// or go run contains the mutants too.
+// or go run contains the mutants too. GOFLAGS keeps what go env has (the
+// environment's, or go's configuration file's, which the variable hides).
 func (e *engine) workerEnv(w int) []string {
 	env := append([]string(nil), e.env...)
 	flags := "-overlay=" + filepath.Join(e.cache, "overlay.json")
-	for _, kv := range e.env {
-		if old, ok := strings.CutPrefix(kv, "GOFLAGS="); ok && old != "" {
-			flags = old + " " + flags
-		}
+	if e.goFlags != "" {
+		flags = e.goFlags + " " + flags
 	}
 	env = append(env, "GOFLAGS="+flags)
 	n := strconv.Itoa(w)

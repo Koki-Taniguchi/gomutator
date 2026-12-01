@@ -859,7 +859,7 @@ func TestGoFails(t *testing.T) {
 		run  func(args ...string) ([]byte, []byte, error)
 		err  string
 	}{
-		{"go env", func(args ...string) ([]byte, []byte, error) { return nil, []byte("no go"), errors.New("exit status 1") }, "go env -json GOMOD GOVERSION GOROOT GOMODCACHE GOFLAGS"},
+		{"go env", func(args ...string) ([]byte, []byte, error) { return nil, []byte("no go"), errors.New("exit status 1") }, "go env -json GOMOD GOVERSION GOROOT GOMODCACHE GOWORK GOFLAGS"},
 		{"go env output", func(args ...string) ([]byte, []byte, error) { return []byte("{"), nil, nil }, "go env: unexpected end of JSON input"},
 		{"go list", nil, "go list: exit status 1\nbroken"},
 		{"go list output", nil, "go list output: "},
@@ -1575,6 +1575,14 @@ func TestAllErrorsUnlessGcflags(t *testing.T) {
 			t.Errorf("%s=%s: %v", c.name, c.value, got)
 		}
 	}
+	// GOFLAGS of go's configuration file (GOENV), not of the environment.
+	t.Setenv("GOFLAGS", "")
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.env = map[string]string{"GOFLAGS": "-mod=mod -gcflags=all=-N"}
+	f.mustRun(nil)
+	if got := f.flagged("build "); len(got) != 1 || strings.Contains(got[0], "-gcflags=example.com/m/...=-e") {
+		t.Errorf("GOFLAGS of the configuration file: %v", got)
+	}
 }
 
 // TestSerialOnRuns: with --serial-on, the runs of tests that call into the
@@ -1661,9 +1669,51 @@ func TestEnvironmentInTheKey(t *testing.T) {
 			t.Errorf("%s changed: reused %d, ran %d", kv[0], res.Reused, res.Ran)
 		}
 	}
+	// What the runtime and the time package read themselves (TZ unset is the
+	// system's zone, TZ empty is UTC), and the GOROOT runtime.GOROOT gives
+	// (the environment's, or the go command's, built into the binary).
+	t.Setenv("TZ", "")
+	if err := os.Unsetenv("TZ"); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(nil)
+	for _, change := range []struct {
+		name string
+		do   func()
+	}{
+		{"TZ empty", func() { t.Setenv("TZ", "") }},
+		{"TZ", func() { t.Setenv("TZ", "Asia/Tokyo") }},
+		{"ZONEINFO", func() { t.Setenv("ZONEINFO", "/zoneinfo.zip") }},
+		{"go env GOROOT", func() { f.env = map[string]string{"GOROOT": "/goroot2"} }},
+	} {
+		change.do()
+		if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
+			t.Errorf("%s changed: reused %d, ran %d", change.name, res.Reused, res.Ran)
+		}
+	}
 	f.write("go.work", "go 1.27\n\nuse .\n")
 	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
 		t.Errorf("a go.work: reused %d, ran %d", res.Reused, res.Ran)
+	}
+	// The go.work go uses (go env GOWORK), wherever it is; not one it does
+	// not use (GOWORK=off).
+	other := filepath.Join(t.TempDir(), "go.work")
+	if err := os.WriteFile(other, []byte("go 1.27\n\nuse "+f.root+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.env["GOWORK"] = other
+	f.mustRun(nil)
+	if err := os.WriteFile(other, []byte("go 1.27\n\ngodebug panicnil=1\n\nuse "+f.root+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
+		t.Errorf("the go.work go uses changed: reused %d, ran %d", res.Reused, res.Ran)
+	}
+	f.env["GOWORK"] = "off"
+	f.mustRun(nil)
+	f.write("go.work", "go 1.27\n\ngodebug panicnil=1\n\nuse .\n")
+	if res := f.mustRun(nil); res.Ran != 0 || res.Reused != cold.Ran {
+		t.Errorf("a go.work go does not use changed: reused %d, ran %d", res.Reused, res.Ran)
 	}
 }
 

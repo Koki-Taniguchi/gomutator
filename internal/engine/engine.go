@@ -179,6 +179,7 @@ type engine struct {
 	modPath   string
 	goVersion string
 	buildEnv  []string // NAME=value of buildEnv and runtimeEnv, for envHash
+	goFlags   string   // GOFLAGS as go env has it: the environment's, or its configuration file's
 	modGo     string
 	env       []string
 	cache     string
@@ -432,7 +433,7 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 	e.root = abs
 	// One go command for all: each costs tens of milliseconds.
-	out, err := e.goOutput(ctx, append([]string{"env", "-json", "GOMOD", "GOVERSION", "GOROOT", "GOMODCACHE"}, buildEnv...)...)
+	out, err := e.goOutput(ctx, append([]string{"env", "-json", "GOMOD", "GOVERSION", "GOROOT", "GOMODCACHE", "GOWORK"}, buildEnv...)...)
 	if err != nil {
 		return err
 	}
@@ -441,13 +442,20 @@ func (e *engine) discover(ctx context.Context) error {
 		return fmt.Errorf("go env: %v", err)
 	}
 	gomod := goEnv["GOMOD"]
-	e.goVersion, e.goroot, e.modCache = goEnv["GOVERSION"], goEnv["GOROOT"], goEnv["GOMODCACHE"]
+	e.goVersion, e.goroot, e.modCache, e.goFlags = goEnv["GOVERSION"], goEnv["GOROOT"], goEnv["GOMODCACHE"], goEnv["GOFLAGS"]
 	e.buildEnv = nil
 	for _, name := range buildEnv {
 		e.buildEnv = append(e.buildEnv, name+"="+goEnv[name])
 	}
+	// What runtime.GOROOT gives the tests: the environment's GOROOT, which go
+	// env has as it is, else the go command's, built into the binary.
+	e.buildEnv = append(e.buildEnv, "GOROOT="+e.goroot)
 	for _, name := range runtimeEnv {
-		e.buildEnv = append(e.buildEnv, name+"="+os.Getenv(name))
+		if v, ok := os.LookupEnv(name); ok {
+			e.buildEnv = append(e.buildEnv, name+"="+v)
+		} else {
+			e.buildEnv = append(e.buildEnv, name) // unset: TZ="" is UTC, no TZ the system's zone
+		}
 	}
 	if gomod == "" || gomod == os.DevNull {
 		return fmt.Errorf("%s is not inside a Go module", abs)
@@ -502,7 +510,12 @@ func (e *engine) discover(ctx context.Context) error {
 		return err
 	}
 
-	goWork, _ := os.ReadFile(filepath.Join(e.root, "go.work")) // nil if absent: hashed as empty
+	// The workspace go uses (go env GOWORK: found above the module, or
+	// named), not a go.work it does not ("" or "off"): hashed as empty.
+	var goWork []byte
+	if w := goEnv["GOWORK"]; w != "" && w != "off" {
+		goWork, _ = os.ReadFile(w)
+	}
 	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, strings.Join(e.buildEnv, "\x00"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00"), strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
 	e.snap = newSnapshot()
 	if !e.cfg.NoCache {
@@ -645,14 +658,19 @@ func (e *engine) readPackages(list []*listPkg) error {
 var buildEnv = []string{"GOFLAGS", "GOOS", "GOARCH", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOLOONG64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
 	"GOEXPERIMENT", "GOFIPS140", "GODEBUG", "CGO_ENABLED", "CC", "CXX", "AR", "PKG_CONFIG", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS"}
 
-// runtimeEnv are the variables the Go runtime of a test binary reads itself,
-// which the test log (os.Getenv) does not record.
-var runtimeEnv = []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE"}
+// runtimeEnv are the variables the standard library of a test binary reads
+// itself (the runtime's environment, syscall.Getenv), which the test log
+// (os.Getenv) does not record: the runtime's (GODEBUG is in buildEnv, the
+// GOROOT of runtime.GOROOT is go env's), the race detector's, and the time
+// package's zone (TZ on Unix, ZONEINFO for LoadLocation). As of Go 1.27 no
+// other package of the standard library reads one so on these systems.
+var runtimeEnv = []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE", "TZ", "ZONEINFO"}
 
 // envHash hashes what every verdict depends on: gomutator's cacheRev,
-// then fields (the Go version and platform, buildEnv and runtimeEnv, the build
-// tags, the cache key, the variables of --worker-env), --short, go.mod without its requirements (they count
-// by binary, inputs.go) and go.work. The packages given and the
+// then fields (the Go version and platform, buildEnv, GOROOT and runtimeEnv,
+// the build tags, the cache key, the variables of --worker-env), --short,
+// go.mod without its requirements (they count by binary, inputs.go) and the
+// go.work go uses. The packages given and the
 // instrumentation options are not here: they change which mutants there
 // are, not what a mutant does in a test.
 func envHash(fields []string, short bool, goMod, goWork []byte) string {

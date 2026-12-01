@@ -303,12 +303,109 @@ func TestMatchPkg(t *testing.T) {
 }
 
 func TestWorkerEnv(t *testing.T) {
-	e := &engine{env: []string{"A=1", "GOFLAGS=-mod=mod"}, cache: "/c", cfg: Config{WorkerEnv: []string{"TEST_DB_SUFFIX=_w{worker}", "PLAIN=x"}}}
+	e := &engine{env: []string{"A=1", "GOFLAGS=-mod=mod"}, goFlags: "-mod=mod", cache: "/c", cfg: Config{WorkerEnv: []string{"TEST_DB_SUFFIX=_w{worker}", "PLAIN=x"}}}
 	got := strings.Join(e.workerEnv(3), " ")
 	// The overlay is added to GOFLAGS, after what the user set.
 	if got != "A=1 GOFLAGS=-mod=mod GOFLAGS=-mod=mod -overlay=/c/overlay.json TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
 		t.Errorf("env = %s", got)
 	}
+	// GOFLAGS as go env has it, from the configuration file (GOENV) too:
+	// the variable set for the overlay hides the file's.
+	e.env, e.goFlags = []string{"A=1"}, "-tags=blue"
+	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 GOFLAGS=-tags=blue -overlay=/c/overlay.json TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
+		t.Errorf("GOFLAGS of the configuration file: env = %s", got)
+	}
+}
+
+// TestGoFlagsOfTheConfigFile: GOFLAGS that the go command takes from its
+// configuration file (GOENV), not the environment, holds for a command the
+// tests build with go run too: the overlay's GOFLAGS does not replace it.
+// The mutant passes its test, as go test has it, only if the command is
+// built with the tag.
+func TestGoFlagsOfTheConfigFile(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"cmd/tool/blue.go":  "//go:build blue\n\npackage main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(\"blue\") }\n",
+		"cmd/tool/other.go": "//go:build !blue\n\npackage main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(\"other\") }\n",
+		"calc/calc_test.go": `package calc
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestPos(t *testing.T) {
+	if !Pos(1) {
+		t.Fatal(1)
+	}
+	if Pos(0) { // only under the mutant: the tool, built as the tests build it
+		out, err := exec.Command("go", "run", "../cmd/tool").Output()
+		if err != nil || string(out) != "blue" {
+			t.Fatalf("%q %v", out, err)
+		}
+	}
+}
+`,
+	})
+	goenv := filepath.Join(t.TempDir(), "goenv")
+	if err := os.WriteFile(goenv, []byte("GOFLAGS=-tags=blue\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", goenv)
+	t.Setenv("GOFLAGS", "")
+	res := run(t, dir, func(c *Config) { c.NoCache = true })
+	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Survived {
+		t.Errorf("x >= 0: %s/%s, want Survived (the tool built with -tags=blue)", m.Status, m.Reason)
+	}
+}
+
+// TestGoWorkOfAParent: the go.work go uses, found in a directory above the
+// module, is in the cache key: its godebug line sets the binary's default
+// GODEBUG, which a test observes (panic(nil) recovered as nil under
+// panicnil=1). Changing it decides the mutant again, as without the cache.
+func TestGoWorkOfAParent(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import "testing"
+
+func caught() (r any) {
+	defer func() { r = recover() }()
+	panic(nil)
+}
+
+func TestPos(t *testing.T) {
+	if !Pos(1) {
+		t.Fatal(1)
+	}
+	if Pos(0) && caught() == nil { // only under the mutant, and panicnil=1
+		t.Fatal(0)
+	}
+}
+`,
+	})
+	work := filepath.Join(filepath.Dir(dir), "go.work")
+	write := func(godebug string) {
+		t.Helper()
+		src := "go 1.27.4\n\ngodebug panicnil=" + godebug + "\n\nuse ./" + filepath.Base(dir) + "\n"
+		if err := os.WriteFile(work, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GOWORK", "")
+	write("1")
+	if m := find(t, run(t, dir, nil), "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
+		t.Fatalf("panicnil=1: x >= 0 %s/%s, want Killed", m.Status, m.Reason)
+	}
+	write("0")
+	cached := run(t, dir, nil)
+	if m := find(t, cached, "Pos", "EqualityOperator", "x >= 0"); m.Status != Survived || cached.Reused != 0 {
+		t.Errorf("panicnil=0: x >= 0 %s/%s, reused %d; want Survived, decided again", m.Status, m.Reason, cached.Reused)
+	}
+	sameVerdicts(t, cached, run(t, dir, func(c *Config) { c.NoCache = true }))
 }
 
 func TestPlanRunsCheapTestsFirst(t *testing.T) {

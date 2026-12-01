@@ -315,6 +315,15 @@ what `golang.org/x/tools/go/packages` does internally.
   and directories (`ModTime`), nor where a link points (`os.Readlink`, which
   the test log does not name), nor the names of files read that hold a line
   break: a test whose result depends on them needs `--cache-key`.
+- The environment is in the cache key as far as Go reads it outside the test
+  log: `go env`'s build settings (from its configuration file too), the
+  go.work it uses, `GOROOT`, and the variables the standard library reads
+  itself (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`, `GOTRACEBACK`, `GORACE`, `TZ`,
+  `ZONEINFO`). What else is read outside the test log is not: the zone
+  files the time package opens itself (`/etc/localtime`, the zone
+  database), what a Windows API reads (the temporary directory of
+  `TMP`/`TEMP`), what C code or a sanitizer reads. A test whose result
+  depends on them needs `--cache-key`.
 - A `TestMain` that calls `m.Run()` more than once: its binary collects
   coverage at every run and its verdicts are not reused, and the mutant
   runs' `-test.failfast` keeps a later call from running the tests after a

@@ -166,8 +166,10 @@ only external tests or another declaration named `TestMain` in the package
 
 Processes the tests start: a binary whose tests can start one (its package,
 or a dependency outside the standard library, imports `os/exec`) is in scope
-of every `--since`. Every test run gets the overlay in `GOFLAGS`, so
-a command a test builds with `go build` or `go run` contains the mutants and
+of every `--since`. Every test run gets the overlay in `GOFLAGS`, after the
+`GOFLAGS` of `go env` (the variable would hide one of go's configuration
+file), so a command a test builds with `go build` or `go run` contains the
+mutants, is built as the test binaries are, and
 inherits `GOMUTATOR_ACTIVE`. In the dry run, the test binary sets
 `GOMUTATOR_CHILD` in its own environment and keeps `GOMUTATOR_CREDIT` at the
 tests running now; a process that finds `GOMUTATOR_CHILD` set (a command, the
@@ -279,15 +281,19 @@ whichever packages a run is given; packages that cannot be instrumented
 (cgo) count by their files, in the binaries that link them. The cache key of
 the whole snapshot is only what changes what a mutant does in a test: the Go
 version, the platform, the go command's settings that change what a binary
-is built into (as `go env` gives them: `GOFLAGS`, `GOARCH` and its level,
-`GOEXPERIMENT`, `GODEBUG`, cgo's compiler and flags), the variables the Go
-runtime reads itself (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`, `GOTRACEBACK`,
-`GORACE`), the build tags, `--cache-key`, the
+is built into (as `go env` gives them, from its configuration file too:
+`GOFLAGS`, `GOARCH` and its level, `GOEXPERIMENT`, `GODEBUG`, cgo's compiler
+and flags, and `GOROOT`, which `runtime.GOROOT` gives the tests), the
+variables the standard library reads itself, which the test log does not
+record (the runtime's `GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`, `GOTRACEBACK`, the
+race detector's `GORACE`, the time package's `TZ` and `ZONEINFO`; set
+apart from unset), the build tags, `--cache-key`, the
 variables of `--worker-env` (left out of what the tests read, since their
 values differ by worker; a temporary directory one sets is left out like the
 others), `--test-cpu`, `--short`, and the
 `module`/`go`/`toolchain`/`godebug` lines
-of go.mod. The packages given and the instrumentation options
+of go.mod, and the go.work go uses (`go env GOWORK`: one above the module
+too, none with `GOWORK=off`). The packages given and the instrumentation options
 (`--exclude-mutator`, `--arid-callee`, `--mutate-noise`, `--serial-on`) change which mutants there
 are, and key the instrumentation of each package. What
 the snapshot knows of packages a run was not given is kept for a run on them.
