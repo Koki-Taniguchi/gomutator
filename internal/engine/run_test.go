@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -448,6 +450,48 @@ func TestSerialRuns(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.most["calc"] != 1 || f.most["other"] < 2 {
 		t.Errorf("runs at once: calc %d (--serial), other %d", f.most["calc"], f.most["other"])
+	}
+}
+
+// TestDiscoverSettings: what the run takes from the go command and the
+// configuration: the packages listed with their tests and dependencies, the
+// module root found from a directory inside it (the working directory by
+// default), the cache in it by default, the Go version in the cache key,
+// the runtime imported under the module's path.
+func TestDiscoverSettings(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	t.Chdir(filepath.Join(f.root, "calc"))
+	res := f.mustRun(func(c *Config) { c.Dir, c.CacheDir = "", "" })
+	if res.Root != f.root || res.Module != fakeModPath {
+		t.Errorf("root %s, module %s", res.Root, res.Module)
+	}
+	if got := f.flagged("list "); len(got) != 1 || !strings.HasPrefix(got[0], "list -e -deps -test -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error ") {
+		t.Errorf("go list %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "snapshot.json")); err != nil {
+		t.Errorf("the cache by default: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overlay struct{ Replace map[string]string }
+	if err := json.Unmarshal(b, &overlay); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := os.ReadFile(overlay.Replace[filepath.Join(f.root, "calc", "calc.go")])
+	if err != nil || !strings.Contains(string(inst), `"`+fakeModPath+`/gomutatorrt"`) {
+		t.Errorf("the instrumented file does not import the runtime: %v\n%s", err, inst)
+	}
+	if _, ok := overlay.Replace[filepath.Join(f.root, "gomutatorrt", "rt.go")]; !ok {
+		t.Errorf("no runtime in the overlay: %v", slices.Sorted(maps.Keys(overlay.Replace)))
+	}
+	if r := f.mustRun(func(c *Config) { c.Dir, c.CacheDir = "", "" }); r.Reused == 0 {
+		t.Error("the same go: nothing reused")
+	}
+	f.env = map[string]string{"GOVERSION": "go1.28"}
+	if r := f.mustRun(func(c *Config) { c.Dir, c.CacheDir = "", "" }); r.Reused != 0 {
+		t.Errorf("another go version: %d verdicts reused", r.Reused)
 	}
 }
 
