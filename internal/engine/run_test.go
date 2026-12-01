@@ -332,6 +332,30 @@ func TestDiscoverFails(t *testing.T) {
 	}
 }
 
+// TestCacheInUse: a run holds its cache: another run on it (a second
+// gomutator, or one a test starts on the module under a mutant) stops before
+// it writes there, and a run that ends, failing or not, lets go of it.
+func TestCacheInUse(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.listErr = "syntax error"
+	if _, err := f.run(nil); err == nil {
+		t.Fatal("a package that does not load: no error")
+	}
+	f.listErr = ""
+	f.mustRun(nil) // the failed run let go of the cache
+	held, err := os.OpenFile(filepath.Join(f.root, ".gomutator", "lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	if err := lockFile(held); err != nil {
+		t.Fatalf("the run did not let go of the cache: %v", err)
+	}
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "is in use by another gomutator run") {
+		t.Errorf("a run on a cache in use: %v", err)
+	}
+}
+
 // TestTypeErrorRun: a package that does not type-check is not mutated, and
 // the run says so.
 func TestTypeErrorRun(t *testing.T) {

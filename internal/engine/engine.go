@@ -166,6 +166,7 @@ type engine struct {
 	modGo     string
 	env       []string
 	cache     string
+	cacheLock *os.File // held while the run uses cache (lockFile)
 	envHash   string
 	rtImport  string
 	snap      *Snapshot
@@ -256,6 +257,11 @@ func (e *engine) logf(format string, args ...any) {
 
 func (e *engine) run(ctx context.Context) (*Result, error) {
 	t := time.Now()
+	defer func() {
+		if e.cacheLock != nil {
+			_ = e.cacheLock.Close() // lets go of the lock
+		}
+	}()
 	if err := e.discover(ctx); err != nil {
 		return nil, err
 	}
@@ -434,6 +440,20 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 	if e.cache, err = filepath.Abs(e.cache); err != nil {
 		return err
+	}
+	// One run at a time uses a cache: another would replace the binaries
+	// and the overlay under it. That includes a run that a test of the
+	// target starts on the module itself under a mutant (gomutator's own
+	// tests, if a mutant makes them miss their fixture): it stops here,
+	// and its test fails.
+	if err := os.MkdirAll(e.cache, 0o755); err != nil {
+		return err
+	}
+	if e.cacheLock, err = os.OpenFile(filepath.Join(e.cache, "lock"), os.O_CREATE|os.O_RDWR, 0o644); err != nil {
+		return err
+	}
+	if err := lockFile(e.cacheLock); err != nil {
+		return fmt.Errorf("%s is in use by another gomutator run: %w", e.cache, err)
 	}
 
 	args := []string{"-deps", "-test", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error"}

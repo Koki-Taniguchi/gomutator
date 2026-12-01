@@ -259,6 +259,16 @@ Each package's test binary is moved to a directory of its own
 (`bin/<hash of the import path>/`), so that another package with the same
 binary name, built later in the run, cannot replace it.
 
+A run holds an exclusive lock on its cache dir (`lock`, `flock`) from the
+start, so a second run on the same cache stops at once instead of
+replacing the binaries and the overlay under the first. That includes a run
+that a test of the target starts on the module itself under a mutant: on
+gomutator itself, a mutant in `discover` that ignores the configured
+directory sent an engine test's run to the real module and its default cache,
+which rebuilt the binaries mid-run with other mutant numbers, and from then
+on most mutants ran with another one active and survived (the self-run fell
+from 78 % to 57 %). The run on the cache in use now fails, and so does its test.
+
 The time limit is
 twice the selected tests' dry-run time plus the binary's startup, times the
 slowdown, plus 5 s, retried once with three times the limit. The dry run runs
