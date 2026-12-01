@@ -139,7 +139,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" && kind != "test" { // TestMain(t *testing.T) is a test
 			res.HasTestMain = true
-			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
+			text := "defer " + rt + ".Flush(); "
+			if m := tParam(fd.Type, true); m != "" { // its *testing.M, which counts the calls of m.Run()
+				text = rt + ".Main(" + m + "); " + text
+			}
+			add(off(fd.Body.Lbrace)+1, text)
 		}
 		// The functions testing calls with a *testing.T, a test's and a
 		// literal given to t.Run, also recover a panic in them (Recover).
@@ -582,5 +586,5 @@ func isTestName(name, prefix string) bool {
 // one. It exits with Run's code, so that failing to write the records fails
 // the run; m.Run() is wrapped in Ran, as in a TestMain of the test files.
 func GeneratedTestMain(pkg, rtImport string) []byte {
-	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { _gmrt.Main(m); os.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
 }

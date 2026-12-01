@@ -150,7 +150,13 @@ of mutants its tests cover are not reused, with a warning, and its mutants
 are run with its tests rather than decided "not reached" or "not infected"
 from a coverage that may stop short (nor does an unchanged run skip it). An
 `os.Exit(0)` inside a test or an example (which `-test.paniconexit0` turns
-into a panic it can recover) writes the records provisional too. What runs outside
+into a panic it can recover) writes the records provisional too. How many
+times `m.Run()` was called does not rest on what the file shows: `TestMain`
+(the package's, or the one gomutator adds) hands its `*testing.M` to the
+runtime (`Main`), and as the process ends the runtime reads the calls
+`testing.M` counted (its `numRun`, through `reflect`); the calls `Ran` did
+not see make a mutant's record not whole (a `RanMark` each) and the dry
+run's records say `m.Run()` ran again (`R`). What runs outside
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay, in a file of a

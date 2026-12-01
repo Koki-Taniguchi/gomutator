@@ -94,7 +94,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`
   too, as does one that called `m.Run()` twice (the log holds the first
-  call's reads; such a binary's dry run runs every time, as with `Children`),
+  call's reads; such a binary's dry run runs every time, as with `Children`;
+  the calls are what `testing.M` counted, however the test files make them:
+  through an interface too),
   and one that left no log to read (`TestMain` removed it: the same for its
   dry run). The failures of a run are those of the tests it selected, and
   its killer the last of them: a test that prints the results of a test

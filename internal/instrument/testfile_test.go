@@ -185,7 +185,7 @@ func BenchmarkHelper(n int) {}
 		"func unnamed(_ int, _gmt *tt.T, _ string) {_gmrt.Enter(_gmt); }\n\n" +
 		"func blank(_gmt, _ *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
-		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
+		"func TestMain(m *tt.M) {_gmrt.Main(m); defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
 		"func deferred(m *tt.M) { defer _gmrt.ExitFunc(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
@@ -557,6 +557,47 @@ func TestRanWithAliasElsewhere(t *testing.T) {
 		if !strings.Contains("\n"+records, "\nR\n") {
 			t.Errorf("%s: the dry run's records do not say m.Run() ran twice:\n%s", name, records)
 		}
+	}
+}
+
+// TestRunUnseen: m.Run() called where the file does not show it (through an
+// interface, a struct that embeds the *testing.M), besides a call it shows:
+// testing.M counts the calls, and the runtime notes the ones Ran did not
+// see (the mutant run is then not whole), and the dry run's records say
+// m.Run() ran more than once (R).
+func TestRunUnseen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	for name, first := range map[string]string{
+		"interface": "var x interface{ Run() int } = m\n\t_ = x.Run()",
+		"embedded":  "s := struct{ *testing.M }{m}\n\t_ = s.Run()",
+	} {
+		src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\t" + first + "\n\tr := m.Run\n\tos.Exit(r())\n}\n\nfunc TestA(t *testing.T) {}\n"
+		files := map[string]string{"p/p_test.go": string(instrumentTest(t, src).Out)}
+		out, notes, _, err := goTest(t, files, false)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if n := strings.Count(notes, rtsrc.RanMark+" "); n != 2 {
+			t.Errorf("%s: m.Run() noted %d times, want 2:\n%s", name, n, notes)
+		}
+		out, _, records, err := goTest(t, files, true)
+		if err != nil || !strings.Contains("\n"+records, "\nR\n") {
+			t.Errorf("%s: %v, the dry run's records do not say m.Run() ran twice:\n%s\n%s", name, err, out, records)
+		}
+	}
+	// One call, seen: noted once, no R.
+	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(_ *testing.M) {}\n\nfunc TestA(t *testing.T) { _ = os.Args }\n"
+	if out := string(instrumentTest(t, src).Out); !strings.Contains(out, ".Main(_gmt)") {
+		t.Errorf("TestMain(_ *testing.M) gets no name for Main:\n%s", out)
+	}
+	files := map[string]string{"p/p_test.go": string(instrumentTest(t, "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n\nfunc TestA(t *testing.T) {}\n").Out)}
+	if out, notes, _, err := goTest(t, files, false); err != nil || strings.Count(notes, rtsrc.RanMark+" ") != 1 {
+		t.Errorf("one call: %v, noted\n%s\n%s", err, notes, out)
+	}
+	if out, _, records, err := goTest(t, files, true); err != nil || strings.Contains("\n"+records, "\nR\n") {
+		t.Errorf("one call: %v, records\n%s\n%s", err, records, out)
 	}
 }
 

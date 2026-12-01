@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -696,4 +697,32 @@ func TestRunner(t *testing.T) {
 			t.Error("subtest: not called by testing")
 		}
 	})
+}
+
+// TestMRuns: the calls of m.Run() are the ones Ran saw, or what the
+// *testing.M counted (numRun), if more. testing.M has the counter.
+func TestMRuns(t *testing.T) {
+	reset(t)
+	mainWas := mainM
+	t.Cleanup(func() { mainM = mainWas })
+	if f, ok := reflect.TypeFor[testing.M]().FieldByName("numRun"); !ok || f.Type.Kind() != reflect.Int {
+		t.Fatalf("testing.M has no numRun int: %v", ok)
+	}
+	type fakeM struct{ numRun int }
+	runs = 1
+	for _, c := range []struct {
+		m    any
+		want int
+	}{
+		{nil, 1},
+		{&fakeM{numRun: 3}, 3},
+		{&fakeM{numRun: 0}, 1},
+		{(*fakeM)(nil), 1},
+		{&struct{ other int }{2}, 1},
+	} {
+		mainM = c.m
+		if got := mRuns(); got != c.want {
+			t.Errorf("%#v: %d calls, want %d", c.m, got, c.want)
+		}
+	}
 }

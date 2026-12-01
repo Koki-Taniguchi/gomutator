@@ -33,6 +33,7 @@ import (
 	"bufio"
 	"errors"
 	"os"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"sort"
@@ -190,11 +191,40 @@ func noteEntered(s string) {
 	}
 }
 
-// noteEnd writes EndMark as the process ends.
+// noteEnd writes EndMark as the process ends, after a RanMark (with code -1)
+// for each call of m.Run() that Ran did not see: what those read is not in
+// the test log, and the records do not pass for whole.
 func noteEnd() {
 	if enteredOut != nil {
+		mu.Lock()
+		unseen := mRuns() - runs
+		mu.Unlock()
+		for range unseen {
+			noteEntered(RanMark + " -1\n")
+		}
 		noteEntered(EndMark + " " + strconv.FormatInt(notes.Load(), 10) + "\n")
 	}
+}
+
+// mainM is the *testing.M of TestMain (Main).
+var mainM any
+
+// Main is called at the start of TestMain (the package's, or the one
+// gomutator adds) with its *testing.M, which counts the calls of m.Run().
+func Main(m any) { mainM = m }
+
+// mRuns returns how many times m.Run() was called: the calls Ran saw, or
+// more where testing.M counted more (its numRun), called where the test
+// files do not show it (through an interface, a struct that embeds it).
+// Called with mu held.
+func mRuns() int {
+	n := runs
+	if v := reflect.ValueOf(mainM); v.Kind() == reflect.Pointer && !v.IsNil() {
+		if f := v.Elem().FieldByName("numRun"); f.IsValid() && f.CanInt() {
+			n = max(n, int(f.Int()))
+		}
+	}
+	return n
 }
 
 // startChild opens the records file of a process the tests started. If it
@@ -660,7 +690,7 @@ func flush(path string, provisional bool) error {
 	for i, k := range keys {
 		_, _ = w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
 	}
-	if runs > 1 {
+	if mRuns() > 1 {
 		// m.Run() again: its test log holds what the first call read.
 		_, _ = w.WriteString("R\n")
 	}

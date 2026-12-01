@@ -23,7 +23,7 @@ func helper(t *tt.T, want int) {_gmrt.Enter(t);
 	}
 }
 
-func TestMain(m *tt.M) {defer _gmrt.Flush(); 
+func TestMain(m *tt.M) {_gmrt.Main(m); defer _gmrt.Flush(); 
 	setup()
 	code := _gmrt.Ran(m.Run())
 	_ = code
