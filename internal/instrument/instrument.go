@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -262,7 +263,7 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	if out[len(out)-1] != '\n' { // out has the imports at least
 		out = append(out, '\n')
 	}
-	out = append(out, "var "+r.file+" = "+r.rt+".Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
+	out = append(out, "var "+r.file+" = "+r.rt+".Register("+strconv.Quote(f.Rel)+", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
 	out = append(out, twins...)
 	res.Out = out
 	res.shift = hdr.Len()

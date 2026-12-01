@@ -2,7 +2,13 @@ package instrument
 
 import (
 	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -337,6 +343,30 @@ func Final(c chan int) int {
 	}
 	if want := "[Switch continue->break Select continue->break Final continue->break]"; fmt.Sprint(got) != want {
 		t.Errorf("loop control %v, want %s", got, want)
+	}
+}
+
+// TestRegisterQuotesPath: the file's path is written into the instrumented
+// file as a Go string: a quote or a line break in a file name is escaped.
+func TestRegisterQuotesPath(t *testing.T) {
+	const rel = "p/a\"b\nc.go"
+	src := "package p\n\nfunc F(a, b int) int { return a + b }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, rel, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := newInfo()
+	pkg, err := (&types.Config{Importer: importer.Default()}).Check("example.com/m/p", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: rel, Src: []byte(src), AST: f}}}, &Options{RTImport: rtImport, Module: "example.com/m"})[0]
+	if _, err := parser.ParseFile(token.NewFileSet(), "out.go", res.Out, 0); err != nil {
+		t.Errorf("instrumented file does not parse: %v\n%s", err, res.Out)
+	}
+	if !strings.Contains(string(res.Out), ".Register("+strconv.Quote(rel)+", ") {
+		t.Errorf("no Register of %q:\n%s", rel, res.Out)
 	}
 }
 
