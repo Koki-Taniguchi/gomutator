@@ -75,10 +75,12 @@ func goModHeader(b []byte) string {
 }
 
 // testLogReads parses a test log written in dir: the files the tests opened
-// or stat'ed and the environment variables they read, as keys for readHash.
-// Temporary directories, the cache, GOROOT, the module cache (its files
-// change with the module versions) and the runtime's own variables are left
-// out.
+// (file:) or stat'ed (stat:) and the environment variables they read (env:),
+// as keys for readHash. Temporary directories, the cache, GOROOT, the module
+// cache (its files change with the module versions) and the runtime's own
+// variables are left out. A path can be named through a symbolic link or
+// after it (filepath.EvalSymlinks: /var and /private/var on macOS): both
+// count.
 func (e *engine) testLogReads(path, dir string) map[string]bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -87,6 +89,13 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 	skipDirs := []string{e.cache, e.goroot, e.modCache, os.TempDir(), "/dev", "/proc", "/sys"}
 	if d := os.Getenv("GOTMPDIR"); d != "" {
 		skipDirs = append(skipDirs, d)
+	}
+	// "" where a path cannot be resolved: under and relTo skip it.
+	real, _ := filepath.EvalSymlinks(e.root)
+	roots := []string{e.root, real}
+	for _, d := range slices.Clone(skipDirs) {
+		real, _ := filepath.EvalSymlinks(d)
+		skipDirs = append(skipDirs, real)
 	}
 	skipEnv := map[string]bool{"TMPDIR": true, "GOTMPDIR": true, "TMP": true, "TEMP": true}
 	for _, kv := range e.cfg.WorkerEnv {
@@ -116,20 +125,32 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 				cwd = p
 				continue
 			}
+			// A stat sees that a directory is one, not what it holds.
+			kind := map[string]string{"open": "file:", "stat": "stat:"}[op]
 			// The module's files count even where the module is under a
 			// directory skipped (a module in the temporary directory).
-			if r, err := filepath.Rel(e.root, p); err == nil && !strings.HasPrefix(r, "..") {
-				if !under(p, []string{e.cache}) {
-					reads["file:"+filepath.ToSlash(r)] = true
+			if r, ok := relTo(roots, p); ok {
+				if !under(filepath.Join(e.root, r), []string{e.cache}) {
+					reads[kind+filepath.ToSlash(r)] = true
 				}
 				continue
 			}
 			if !under(p, skipDirs) {
-				reads["file:"+p] = true
+				reads[kind+p] = true
 			}
 		}
 	}
 	return reads
+}
+
+// relTo returns p relative to the first of roots (absolute, or "") it is in.
+func relTo(roots []string, p string) (string, bool) {
+	for _, root := range roots {
+		if r, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(r, "..") { // Rel("", p) fails
+			return r, true
+		}
+	}
+	return "", false
 }
 
 func under(p string, dirs []string) bool {
@@ -162,6 +183,8 @@ func (e *engine) readHash(key string) string {
 	switch {
 	case err != nil:
 		return "missing"
+	case st.IsDir() && kind == "stat":
+		return "dir"
 	case st.IsDir():
 		ents, _ := os.ReadDir(p)
 		names := []string{"dir"}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,13 @@ func TestReadHash(t *testing.T) {
 	if hash(nil, "file:f.txt") != hash(nil, "file:"+filepath.Join(dir, "f.txt")) {
 		t.Error("a path relative to the module root hashes as the absolute one")
 	}
+	// A stat of a directory sees that it is one, not what it holds; of a
+	// file, its content (more than the stat sees).
+	stat := hash(nil, "stat:d")
+	write("d/c", "")
+	if hash(nil, "stat:d") != stat || stat != "dir" || hash(nil, "stat:f.txt") != hash(nil, "file:f.txt") || hash(nil, "stat:none") != "missing" {
+		t.Errorf("stat: d %s, f.txt %s", hash(nil, "stat:d"), hash(nil, "stat:f.txt"))
+	}
 
 	before := map[string]string{}
 	for _, k := range []string{"env:A", "file:f.txt", "file:d"} {
@@ -129,8 +137,8 @@ func TestTestLogReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := e.testLogReads(path, "/work/m/pkg")
-	want := map[string]bool{"env:HOME": true, "file:pkg/testdata/a.json": true, "file:migrations/1.sql": true,
-		"file:pkg/sub/c.txt": true, "file:go.mod": true, "file:/etc/hosts": true, "file:/etc/passwd": true}
+	want := map[string]bool{"env:HOME": true, "file:pkg/testdata/a.json": true, "stat:migrations/1.sql": true,
+		"file:pkg/sub/c.txt": true, "stat:go.mod": true, "file:/etc/hosts": true, "file:/etc/passwd": true}
 	if len(got) != len(want) {
 		t.Errorf("reads %v, want %v", got, want)
 	}
@@ -159,6 +167,39 @@ func TestTestLogReads(t *testing.T) {
 	e = &engine{root: root}
 	if got := e.testLogReads(path, "/work/m/pkg"); !got["file:/goroot/src/fmt/print.go"] || !got["file:pkg/testdata/a.json"] {
 		t.Errorf("with no directories to skip: %v", got)
+	}
+}
+
+// TestTestLogReadsThroughLinks: the module and the temporary directory
+// named by what a link points to (filepath.EvalSymlinks: /private/var on
+// macOS), as a test that resolves links names them.
+func TestTestLogReadsThroughLinks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := func(name string) (real, linked string) {
+		real, linked = filepath.Join(base, name), filepath.Join(base, name+".link")
+		if err := os.Mkdir(real, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, linked); err != nil {
+			t.Fatal(err)
+		}
+		return real, linked
+	}
+	realRoot, root := link("m")
+	realTmp, tmp := link("tmp")
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("GOTMPDIR", "")
+	path := filepath.Join(base, "test.log")
+	log := "open " + realRoot + "/testdata/a.json\nstat " + realRoot + "/.gomutator/x\nstat " + realTmp + "/TestX/001\nopen " + base + "/other\n"
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{root: root, cache: filepath.Join(root, ".gomutator")}
+	if got := e.testLogReads(path, root); fmt.Sprint(got) != "map[file:"+base+"/other:true file:testdata/a.json:true]" {
+		t.Errorf("reads %v", got)
 	}
 }
 
