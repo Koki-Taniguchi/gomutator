@@ -91,6 +91,7 @@ type variant struct {
 type collector struct {
 	pkg    *Package
 	framed map[types.Object]bool // functions whose frames a reader of the stack sees (framesSeen)
+	sets   typeSets              // the package's (Package.sets)
 	info   *types.Info
 	file   *SourceFile
 	opts   *Options
@@ -129,8 +130,11 @@ type collector struct {
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
+	if pkg.sets == nil {
+		pkg.sets = typeSets{}
+	}
 	c := &collector{
-		pkg: pkg, info: pkg.Info, file: f, opts: opts,
+		pkg: pkg, sets: pkg.sets, info: pkg.Info, file: f, opts: opts,
 		tf:      pkg.Fset.File(f.AST.Pos()),
 		tag:     FileTag(f.Rel),
 		arid:    newAridMatcher(opts.AridCallees, !opts.MutateNoise),
@@ -521,17 +525,17 @@ func (c *collector) stmt(s ast.Stmt) {
 		switch {
 		case to == token.QUO_ASSIGN && isZero(c.info.Types[s.Rhs[0]]):
 		case s.Tok == token.ADD_ASSIGN || s.Tok == token.SUB_ASSIGN || s.Tok == token.MUL_ASSIGN || s.Tok == token.QUO_ASSIGN:
-			if isNumeric(lt) {
+			if c.sets.isNumeric(lt) {
 				add(to)
 			}
-		case isInteger(lt):
+		case c.sets.isInteger(lt):
 			add(to)
 		}
 		// The right side alone (x += y → x = y), but for a shift, whose
 		// count is of another type, and where it is the same: x &= 0 and
 		// x *= 0 of integers, x += y right after var x int (or string).
-		same := isInteger(lt) && (s.Tok == token.AND_ASSIGN || s.Tok == token.MUL_ASSIGN) && isZero(c.info.Types[s.Rhs[0]]) ||
-			(isInteger(lt) || allBasic(lt, types.IsString)) && (s.Tok == token.ADD_ASSIGN || s.Tok == token.OR_ASSIGN || s.Tok == token.XOR_ASSIGN) && c.zeroBefore(s)
+		same := c.sets.isInteger(lt) && (s.Tok == token.AND_ASSIGN || s.Tok == token.MUL_ASSIGN) && isZero(c.info.Types[s.Rhs[0]]) ||
+			(c.sets.isInteger(lt) || c.sets.allBasic(lt, types.IsString)) && (s.Tok == token.ADD_ASSIGN || s.Tok == token.OR_ASSIGN || s.Tok == token.XOR_ASSIGN) && c.zeroBefore(s)
 		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN && !same {
 			add(token.ASSIGN)
 		}
@@ -694,19 +698,24 @@ func underBasic(t types.Type) *types.Basic {
 // observable reports whether == on values of type t tells apart whatever a
 // test can: the dry run decides infection with !=. Floats are not (-0.0 ==
 // 0.0, while 1/x and fmt tell them apart), nor are types without ==.
-func observable(t types.Type) bool {
-	return allBasic(t, types.IsInteger|types.IsString|types.IsBoolean)
+func (m typeSets) observable(t types.Type) bool {
+	return m.allBasic(t, types.IsInteger|types.IsString|types.IsBoolean)
 }
 
-func isNumeric(t types.Type) bool { return allBasic(t, types.IsNumeric) }
+func (m typeSets) isNumeric(t types.Type) bool { return m.allBasic(t, types.IsNumeric) }
 
-func isInteger(t types.Type) bool { return allBasic(t, types.IsInteger) }
+func (m typeSets) isInteger(t types.Type) bool { return m.allBasic(t, types.IsInteger) }
+
+// typeSets memoizes typeSetOf for one package (Package.sets): every operator
+// on a type parameter asks for its constraint's type set again, and a
+// constraint is met again through others.
+type typeSets map[*types.Interface]typeSet
 
 // allBasic reports whether every type t can be is a basic type with one of
 // the info bits: t's underlying type, or every term of a type parameter's
 // type set (an operator valid for all of them is valid in generic code).
-func allBasic(t types.Type, info types.BasicInfo) bool {
-	bs, ok := basicsOf(t)
+func (m typeSets) allBasic(t types.Type, info types.BasicInfo) bool {
+	bs, ok := m.basicsOf(t)
 	for k, b := range types.Typ {
 		if bs&(1<<k) != 0 {
 			ok = ok && b.Info()&info != 0
@@ -721,14 +730,14 @@ type kinds uint64
 // basicsOf returns the basic types t can be: its underlying type, or those
 // of the terms of a type parameter's type set; false when one is not basic,
 // or the set lists no types (any, a method set) or is empty.
-func basicsOf(t types.Type) (kinds, bool) {
+func (m typeSets) basicsOf(t types.Type) (kinds, bool) {
 	t = types.Unalias(t) // type U = T
 	if tp, ok := t.(*types.TypeParam); ok {
 		iface, ok := tp.Constraint().Underlying().(*types.Interface)
 		if !ok {
 			return 0, false
 		}
-		s := typeSetOf(iface, map[*types.Interface]typeSet{})
+		s := typeSetOf(iface, m)
 		var bs kinds
 		for _, tm := range s.terms {
 			b := underBasic(tm.typ)
@@ -1021,7 +1030,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		var mut string
 		switch {
 		case arithOps[x.Op] != nil:
-			if !isNumeric(c.info.TypeOf(x.X)) { // + of strings
+			if !c.sets.isNumeric(c.info.TypeOf(x.X)) { // + of strings
 				return
 			}
 			tos, mut = arithOps[x.Op], "ArithmeticOperator"
@@ -1085,7 +1094,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 	if len(vs) == 0 { // or s is nil
 		return
 	}
-	if !observable(tv.Type) {
+	if !c.sets.observable(tv.Type) {
 		for i := range vs {
 			vs[i].weak = false
 		}
@@ -1239,7 +1248,7 @@ func (c *collector) panicFree(e ast.Expr) bool {
 func (c *collector) opPanicFree(op token.Token, t, x, y types.Type) bool {
 	switch op {
 	case token.QUO, token.REM:
-		return allBasic(t, types.IsFloat|types.IsComplex)
+		return c.sets.allBasic(t, types.IsFloat|types.IsComplex)
 	case token.SHL, token.SHR:
 		return false
 	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -1635,11 +1644,11 @@ func (c *collector) candidates(t types.Type) []string {
 	if _, ok := t.(*types.TypeParam); ok {
 		// Values of every type of its type set.
 		switch {
-		case allBasic(t, types.IsBoolean):
+		case c.sets.allBasic(t, types.IsBoolean):
 			return []string{"true", "false"}
-		case allBasic(t, types.IsString):
+		case c.sets.allBasic(t, types.IsString):
 			return []string{`""`, `"xyzzy"`}
-		case allBasic(t, types.IsNumeric):
+		case c.sets.allBasic(t, types.IsNumeric):
 			return []string{"0", "1"}
 		}
 		return nil

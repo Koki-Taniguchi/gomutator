@@ -94,7 +94,7 @@ func TestTypeSetsAsGoTypes(t *testing.T) {
 			comparables++
 		}
 		for i, op := range ops {
-			if got := allBasic(tp, op.info); got != goSays[i] {
+			if got := (typeSets{}).allBasic(tp, op.info); got != goSays[i] {
 				t.Logf("%s%s: allBasic(%s) %v, go/types %v", decls, last, op.body, got, goSays[i])
 				return false
 			}

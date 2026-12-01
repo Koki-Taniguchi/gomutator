@@ -70,6 +70,14 @@ var via = func() string {
 	return runtime.FuncForPC(pc).Name()
 }
 `, false, dynamic},
+		{"a literal in a literal", `
+var via = func() func() string {
+	return func() string {
+		pc, _, _, _ := runtime.Caller(1)
+		return runtime.FuncForPC(pc).Name()
+	}
+}()
+`, false, dynamic},
 		{"a literal a function returns", `
 func mk() func() string {
 	return func() string {

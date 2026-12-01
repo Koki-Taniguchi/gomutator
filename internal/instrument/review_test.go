@@ -102,12 +102,12 @@ func TestNestedUnions(t *testing.T) {
 		t.Fatal(err)
 	}
 	tp := pkg.Scope().Lookup("Neg").Type().(*types.Signature).TypeParams().At(0)
-	if !allBasic(tp, types.IsInteger) || allBasic(tp, types.IsUnsigned) {
+	if !(typeSets{}).allBasic(tp, types.IsInteger) || (typeSets{}).allBasic(tp, types.IsUnsigned) {
 		t.Error("not ints only")
 	}
 	// Walked once, the 3·14+1 interfaces take a few allocations each; by
 	// every path, 2^14 visits.
-	if n := testing.AllocsPerRun(10, func() { basicsOf(tp) }); n > 500 {
+	if n := testing.AllocsPerRun(10, func() { typeSets{}.basicsOf(tp) }); n > 500 {
 		t.Errorf("%v allocations", n)
 	}
 }

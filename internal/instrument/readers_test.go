@@ -96,7 +96,7 @@ var (
 				t.Fatalf("no expectation for %s", name)
 			}
 			seen++
-			if got := quiet(info, vs.Values); got != w {
+			if got := quiet(info, typeSets{}, vs.Values); got != w {
 				t.Errorf("%s: quiet %v, want %v", name, got, w)
 			}
 		}
@@ -111,7 +111,7 @@ var (
 			all = append(all, spec.(*ast.ValueSpec).Values...)
 		}
 	}
-	if quiet(info, all[:2]) != true || quiet(info, all) != false {
+	if quiet(info, typeSets{}, all[:2]) != true || quiet(info, typeSets{}, all) != false {
 		t.Error("several initializers")
 	}
 }

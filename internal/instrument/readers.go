@@ -44,7 +44,7 @@ func setReaders(pkg *Package, cs []*collector) {
 			for _, id := range vs.Names {
 				queue = append(queue, pkg.Info.Defs[id].(*types.Var))
 			}
-			local := quiet(pkg.Info, vs.Values)
+			local := quiet(pkg.Info, pkg.sets, vs.Values)
 			var readers []string
 			seen := map[*types.Var]bool{}
 			var vars []string
@@ -69,7 +69,7 @@ func setReaders(pkg *Package, cs []*collector) {
 							readers = append(readers, k)
 						}
 					case *ast.ValueSpec:
-						local = local && quiet(pkg.Info, r.Values)
+						local = local && quiet(pkg.Info, pkg.sets, r.Values)
 						for _, id := range r.Names {
 							queue = append(queue, pkg.Info.Defs[id].(*types.Var))
 						}
@@ -95,7 +95,7 @@ func setReaders(pkg *Package, cs []*collector) {
 // what is not a map, a type assertion, a dereference, an integer division,
 // multiplication or shift by a variable, a comparison of values that are not
 // basic). Function literals are not run by it.
-func quiet(info *types.Info, es []ast.Expr) bool {
+func quiet(info *types.Info, sets typeSets, es []ast.Expr) bool {
 	ok := true
 	for _, e := range es {
 		ast.Inspect(e, func(n ast.Node) bool {
@@ -121,7 +121,7 @@ func quiet(info *types.Info, es []ast.Expr) bool {
 			case *ast.BinaryExpr:
 				switch x.Op {
 				case token.QUO, token.REM, token.MUL: // a mutant divides by what multiplies
-					ok = info.Types[x.Y].Value != nil || !isInteger(info.TypeOf(x))
+					ok = info.Types[x.Y].Value != nil || !sets.isInteger(info.TypeOf(x))
 				case token.SHL, token.SHR:
 					ok = info.Types[x.Y].Value != nil
 				case token.EQL, token.NEQ:

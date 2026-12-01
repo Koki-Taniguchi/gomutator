@@ -210,8 +210,11 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 	}
 	for _, lit := range lits {
 		ast.Inspect(lit.Body, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
-				if g, ok := pkg.Info.Uses[id].(*types.Func); ok && (readsFrames(g) || seen[g.Origin()]) {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false // in lits too: walked once
+			case *ast.Ident:
+				if g, ok := pkg.Info.Uses[n].(*types.Func); ok && (readsFrames(g) || seen[g.Origin()]) {
 					byValue = true
 				}
 			}

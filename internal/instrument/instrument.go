@@ -53,6 +53,8 @@ type Package struct {
 	// called through the package's interfaces, which the package's files
 	// do not show.
 	TestsReadFrames bool
+
+	sets typeSets // the type sets of its constraints, made by newCollector
 }
 
 // SourceFile is one non-test source file of a package.

@@ -1,0 +1,121 @@
+package instrument
+
+import (
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"math"
+	"strings"
+	"testing"
+	"time"
+)
+
+// nestedLits returns a package whose function holds depth function
+// literals, each called at once inside the one before.
+func nestedLits(tb testing.TB, depth int) *Package {
+	tb.Helper()
+	src := "package p\n\nfunc F() int { return " + strings.Repeat("func() int { return ", depth) + "1" + strings.Repeat(" }()", depth) + " }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/p.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	info := newInfo()
+	pkg, err := (&types.Config{Importer: importer.Default()}).Check("example.com/m/p", fset, []*ast.File{f}, info)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return &Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", AST: f}}}
+}
+
+// TestFramesSeenLinear: framesSeen walks nested function literals once each,
+// not each again inside every literal around it: four times as deep takes
+// about four times as long (sixteen, walked again).
+func TestFramesSeenLinear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	best := func(depth int) time.Duration {
+		pkg := nestedLits(t, depth)
+		d := time.Duration(math.MaxInt64)
+		for range 7 {
+			start := time.Now()
+			framesSeen(pkg)
+			d = min(d, time.Since(start))
+		}
+		return d
+	}
+	small, large := best(300), best(1200)
+	t.Logf("depth 300: %v, depth 1200: %v", small, large)
+	if large > 9*small {
+		t.Error("more than 9 times as long")
+	}
+}
+
+func BenchmarkFramesSeenNested(b *testing.B) {
+	pkg := nestedLits(b, 600)
+	for b.Loop() {
+		framesSeen(pkg)
+	}
+}
+
+// wideConstraint returns the type parameter of G[T interface{ C1; C2 }],
+// where C1 and C2 both list n defined types of the same underlying type.
+func wideConstraint(tb testing.TB, n int) *types.TypeParam {
+	tb.Helper()
+	var b strings.Builder
+	b.WriteString("package p\n\n")
+	var names []string
+	for i := range n {
+		fmt.Fprintf(&b, "type N%d int\n", i)
+		names = append(names, fmt.Sprintf("N%d", i))
+	}
+	u := strings.Join(names, " | ")
+	fmt.Fprintf(&b, "type C1 interface{ %s }\ntype C2 interface{ %s }\nfunc G[T interface{ C1; C2 }]() {}\n", u, u)
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", b.String(), 0)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	pkg, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return pkg.Scope().Lookup("G").Type().(*types.Signature).TypeParams().At(0)
+}
+
+// TestTypeSetsOncePerPackage: a constraint's type set is computed once for
+// the package, not again at every operator on its type parameter.
+func TestTypeSetsOncePerPackage(t *testing.T) {
+	tp := wideConstraint(t, 90)
+	sets := typeSets{}
+	if _, ok := sets.basicsOf(tp); !ok {
+		t.Fatal("not basic")
+	}
+	if n := testing.AllocsPerRun(10, func() { sets.basicsOf(tp) }); n != 0 {
+		t.Errorf("%v allocations again", n)
+	}
+}
+
+// BenchmarkBasicsOfWide: an operator on the type parameter, once the
+// package has met its constraint.
+func BenchmarkBasicsOfWide(b *testing.B) {
+	tp := wideConstraint(b, 90)
+	sets := typeSets{}
+	b.ReportAllocs()
+	for b.Loop() {
+		sets.basicsOf(tp)
+	}
+}
+
+// BenchmarkBasicsOfWideFirst: the first operator on it in the package.
+func BenchmarkBasicsOfWideFirst(b *testing.B) {
+	tp := wideConstraint(b, 90)
+	b.ReportAllocs()
+	for b.Loop() {
+		typeSets{}.basicsOf(tp)
+	}
+}
