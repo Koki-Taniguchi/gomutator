@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -92,7 +93,32 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if got, want := strings.Count(out[:end], "\n"), strings.Count(src, "\n")+1; got != want {
 		t.Errorf("line count = %d, want %d (lines must be kept)", got, want)
 	}
+	switched(t, res)
 	return res
+}
+
+// vCall is a switch over mutants in the instrumented code: V(b, n) checks
+// mutants b..b+n-1.
+var vCall = regexp.MustCompile(`\.V\((\d+), (\d+)\)`)
+
+// switched checks that the instrumented code checks every mutant it
+// reports (but those left out as not compiling): a mutant that no V covers
+// cannot be activated.
+func switched(t *testing.T, res *FileResult) {
+	t.Helper()
+	on := map[int]bool{}
+	for _, m := range vCall.FindAllStringSubmatch(string(res.Out), -1) {
+		b, _ := strconv.Atoi(m[1])
+		n, _ := strconv.Atoi(m[2])
+		for i := b; i < b+n; i++ {
+			on[i] = true
+		}
+	}
+	for _, m := range res.Mutants {
+		if !m.CompileError && !on[m.Local] {
+			t.Errorf("mutant %d (%s %q -> %q) has no switch in the output", m.Local, m.Mutator, m.Original, m.Replacement)
+		}
+	}
 }
 
 func mutators(res *FileResult) map[string]int {
