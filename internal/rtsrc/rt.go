@@ -159,14 +159,14 @@ func configure() {
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
 		enteredPath = p
+		child := os.Getenv("GOMUTATOR_CHILD") != ""
+		_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
 		var err error
 		if enteredOut, err = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
 			enteredOut = nil
 			_ = os.Remove(p) // made by the process that started this one
-		} else if os.Getenv("GOMUTATOR_CHILD") != "" {
+		} else if child {
 			noteEntered(ChildMark + "\n")
-		} else {
-			_ = os.Setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
 		}
 	}
 }
@@ -483,12 +483,10 @@ func Flush() {
 // run's records, and returns the code to exit with (1 if they cannot be
 // written and code is 0). os.Exit(0) while a test runs is a panic under
 // -test.paniconexit0, which the test can recover from and go on: those
-// records are provisional, as Ran's. An example, which runs after the
-// tests, cannot recover (testing panics again): the one left running has
-// ended with m.Run().
+// records are provisional, as Ran's; so can an example (a deferred recover
+// in it), which ends only with m.Run() (Ran).
 func Exiting(code int) int {
 	mu.Lock()
-	endExample()
 	inTest := len(running) > 0
 	mu.Unlock()
 	if records(code != 0 || !inTest) != nil && code == 0 {

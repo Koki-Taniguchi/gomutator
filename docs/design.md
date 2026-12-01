@@ -102,8 +102,8 @@ wrapped in `Ran`, which writes the records so far marked provisional, for a
 of mutants its tests cover are not reused, with a warning, and its mutants
 are run with its tests rather than decided "not reached" or "not infected"
 from a coverage that may stop short (nor does an unchanged run skip it). An
-`os.Exit(0)` inside a test (which `-test.paniconexit0` turns into a panic a
-test can recover) writes the records provisional too. What runs outside
+`os.Exit(0)` inside a test or an example (which `-test.paniconexit0` turns
+into a panic it can recover) writes the records provisional too. What runs outside
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay.

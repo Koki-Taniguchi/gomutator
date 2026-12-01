@@ -474,6 +474,32 @@ func TestTestsUpTo(t *testing.T) {
 // adds nothing; the code m.Run() returned, the last "ran" line's. A run is
 // blind with no file, with no "ran" line (m.Run() did not return) or with a
 // process the tests started ("child").
+// TestRemoveStale: the records of the last run are gone before the next, or
+// the next is not taken for complete.
+func TestRemoveStale(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "0")
+	if err := os.WriteFile(path, []byte("ran 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !removeStale(path) || !removeStale(path) {
+		t.Error("a file removed, or none, is not gone")
+	}
+	if err := os.WriteFile(path, []byte("ran 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o644); err == nil {
+		t.Skip("the directory is writable anyway (root, an ACL)")
+	}
+	if removeStale(path) {
+		t.Error("a file that stays is gone")
+	}
+}
+
 func TestReadEntered(t *testing.T) {
 	scopes := func(keys ...string) []instrument.Scope {
 		var out []instrument.Scope

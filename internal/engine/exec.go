@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -967,13 +968,13 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		if !mutant {
 			return e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
 		}
-		_ = os.Remove(entered) // the runtime creates it as it starts
+		cleared := removeStale(entered) // the runtime creates it as it starts
 		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code
 		// after it, if it decided the exit code (a leak check, a file).
-		if ran, ok := e.readEntered(entered, j.entered); !ok || r.exit != ran {
+		if ran, ok := e.readEntered(entered, j.entered); !cleared || !ok || r.exit != ran {
 			j.blind = true
 		}
 		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
@@ -1058,6 +1059,13 @@ func (e *engine) testsUpTo(pkg string, names []string, test string) ([]string, f
 		}
 	}
 	return out, secs
+}
+
+// removeStale removes path and reports whether it is gone: a file that
+// stays (its directory does not let it go) is the last run's, not this one's.
+func removeStale(path string) bool {
+	err := os.Remove(path)
+	return err == nil || errors.Is(err, fs.ErrNotExist)
 }
 
 // readEntered adds to entered the scopes a mutant run wrote to path (see

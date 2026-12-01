@@ -433,8 +433,8 @@ func TestExitingInATest(t *testing.T) {
 }
 
 // TestExitingAfterAnExample: nothing ends the last example but m.Run()
-// returning: the os.Exit of TestMain after it writes the final records, and
-// the code after m.Run() is credited to all the tests.
+// returning (Ran): the os.Exit of TestMain after it writes the final
+// records, and the code after m.Run() is credited to all the tests.
 func TestExitingAfterAnExample(t *testing.T) {
 	reset(t)
 	exit = func(int) {}
@@ -454,14 +454,15 @@ func TestExitingAfterAnExample(t *testing.T) {
 	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records of an exit 0 after an example %q, %v", b, err)
 	}
-	// Exiting with no Ran before it (m.Run() called outside the test files)
-	// ends it too.
+	// Exiting alone does not: an example can recover the panic of an
+	// os.Exit(0) in it, and go on. Where m.Run() is called outside the test
+	// files (no Ran), the records stay provisional (Partial).
 	dry(t)
 	flushed, flushErr = false, nil
 	EnterName("ExampleB")
 	Exiting(0)
-	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records of the generated TestMain after an example %q, %v", b, err)
+	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
+		t.Errorf("records of an os.Exit(0) in an example %q, %v", b, err)
 	}
 }
 
@@ -526,7 +527,8 @@ func TestNoInit(t *testing.T) {
 func TestEnteredLost(t *testing.T) {
 	reset(t)
 	path := filepath.Join(t.TempDir(), "entered")
-	if err := os.WriteFile(path, []byte("p/a.go 0\n"), 0o444); err != nil {
+	// A directory in its place: no file mode a root or an ACL lets through.
+	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOMUTATOR_MODE", "")
@@ -550,6 +552,15 @@ func TestEnteredLost(t *testing.T) {
 	Register("p/b.go", 0, 1).S(0)
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("cannot write: %v", err)
+	}
+	// The process the engine started, which cannot open it, still tells the
+	// processes it starts that they are its children: they do not take its
+	// place in a file they make.
+	t.Setenv("GOMUTATOR_ENTERED", filepath.Join(path, "missing", "entered"))
+	t.Setenv("GOMUTATOR_CHILD", "")
+	configure()
+	if enteredOut != nil || os.Getenv("GOMUTATOR_CHILD") != "1" {
+		t.Errorf("cannot open: enteredOut %v, GOMUTATOR_CHILD %q", enteredOut, os.Getenv("GOMUTATOR_CHILD"))
 	}
 }
 

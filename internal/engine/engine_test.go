@@ -644,6 +644,22 @@ func TestExampleOutputRunsAgain(t *testing.T) {
 	}
 }
 
+// TestExampleRecoversExit: an example that recovers the panic of an
+// os.Exit(0) in it goes on, and so do the examples after it: what they
+// reach counts.
+func TestExampleRecoversExit(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool {\n\treturn x > 0\n}\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\n" +
+			"func ExamplePos_first() {\n\tfunc() {\n\t\tdefer func() { _ = recover() }()\n\t\tos.Exit(0)\n\t}()\n\tfmt.Println(\"OK\")\n\t// Output: OK\n}\n\n" +
+			"func ExamplePos_second() {\n\tfmt.Println(Pos(0))\n\t// Output: false\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
+		t.Errorf("x > 0 -> x >= 0: %s, want Killed", m.Status)
+	}
+}
+
 // TestFileHash: a file's hash of this run or the last is taken while its
 // size, modification time and change time are the same; past an edit with
 // the modification time set back, the file is hashed again.
