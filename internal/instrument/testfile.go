@@ -69,7 +69,9 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			osName = name
 		}
 	}
-	rt := generatedPrefix(f, nil) + "rt"
+	tt := testingTypesOf(f, testing)
+	pfx := generatedPrefix(f, nil) // once: it walks the whole file
+	rt := pfx + "rt"
 	decls := declsOf(src)
 	var ins []insertion
 	add := func(at int, text string) {
@@ -78,21 +80,14 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	// tParam returns the name of ft's *testing.T or *testing.F parameter
 	// for Enter, naming it when it has none or is _ (and the other
 	// parameters, which Go has all named or none): a test that recovers an
-	// os.Exit(0) is in a test all the same.
-	tParam := func(ft *ast.FuncType) string {
+	// os.Exit(0) is in a test all the same. A test or fuzz target (top) has
+	// one, however it is spelled.
+	tParam := func(ft *ast.FuncType, top bool) string {
 		for _, field := range ft.Params.List {
-			star, ok := field.Type.(*ast.StarExpr)
-			if !ok {
+			if k := tt.ptr(field.Type); !top && k != "T" && k != "F" {
 				continue
 			}
-			sel, ok := star.X.(*ast.SelectorExpr)
-			if !ok {
-				continue
-			}
-			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != testing || (sel.Sel.Name != "T" && sel.Sel.Name != "F") {
-				continue
-			}
-			name := generatedPrefix(f, nil) + "t"
+			name := pfx + "t"
 			if len(field.Names) == 0 {
 				for _, p := range ft.Params.List {
 					if p == field {
@@ -122,7 +117,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			support.Write([]byte(tokenHash(src[off(d.Pos()):off(d.End())])))
 			continue
 		}
-		kind := testKind(fd, testing)
+		kind := testKind(fd)
 		switch kind {
 		case "test", "fuzz", "example":
 			h := tokenHash(src[off(fd.Pos()):off(fd.End())])
@@ -147,7 +142,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			res.HasTestMain = true
 			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
-		ms := mParams(fd.Type, testing)
+		ms := mParams(fd.Type, tt)
 		// os.Exit of the import, m.Run of a *testing.M parameter: not of a
 		// declaration that hides the name.
 		osExit := func(call *ast.CallExpr) bool {
@@ -158,7 +153,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				return false
 			}
 			field, ok := decls[off(call.Fun.(*ast.SelectorExpr).X.Pos())].(*ast.Field)
-			return ok && isM(field.Type, testing)
+			return ok && tt.ptr(field.Type) == "M"
 		}
 		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -167,7 +162,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				if osExit(n.Call) {
 					// A deferred call's argument is evaluated at the defer:
 					// the records are written when the call runs.
-					code := generatedPrefix(f, nil) + "code"
+					code := pfx + "code"
 					ins = append(ins, insertion{at: off(n.Call.Pos()), end: off(n.Call.Lparen) + 1,
 						text: "func(" + code + " int) { " + osName + ".Exit(" + rt + ".Exiting(" + code + ")) }("})
 					deferred[n.Call] = true
@@ -188,11 +183,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
-				if name := tParam(n.Type); name != "" {
+				if name := tParam(n.Type, kind == "test" || kind == "fuzz"); name != "" {
 					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
 				}
 			case *ast.FuncLit:
-				if name := tParam(n.Type); name != "" {
+				if name := tParam(n.Type, false); name != "" {
 					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
 				}
 			case *ast.ExprStmt:
@@ -251,13 +246,13 @@ func declsOf(src []byte) map[int]any {
 }
 
 // mParams are the names of ft's *testing.M parameters.
-func mParams(ft *ast.FuncType, testing string) []string {
+func mParams(ft *ast.FuncType, tt testingTypes) []string {
 	var names []string
 	if ft.Params == nil {
 		return nil
 	}
 	for _, field := range ft.Params.List {
-		if isM(field.Type, testing) {
+		if tt.ptr(field.Type) == "M" {
 			for _, n := range field.Names {
 				names = append(names, n.Name)
 			}
@@ -277,17 +272,58 @@ func isCall(call *ast.CallExpr, xs []string, name string, n int) bool {
 	return ok && slices.Contains(xs, x.Name)
 }
 
-func isM(t ast.Expr, testing string) bool {
-	star, ok := t.(*ast.StarExpr)
-	if !ok {
-		return false
+// testingTypes are a file's spellings of the testing package's T, F, M and
+// B, without type information: x.T with x the testing import's name, T
+// where testing is imported with a dot, and an alias the file declares of
+// one (type T = testing.T).
+type testingTypes struct {
+	pkg     string            // the testing import's name: "." for a dot import, "" for none
+	aliases map[string]string // an alias -> T, F, M or B
+}
+
+func testingTypesOf(f *ast.File, pkg string) testingTypes {
+	tt := testingTypes{pkg: pkg, aliases: map[string]string{}}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			if ts := sp.(*ast.TypeSpec); ts.Assign.IsValid() {
+				if k := tt.name(ts.Type); k != "" {
+					tt.aliases[ts.Name.Name] = k
+				}
+			}
+		}
 	}
-	sel, ok := star.X.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "M" {
-		return false
+	return tt
+}
+
+// name returns which of testing's T, F, M and B t is, or "".
+func (tt testingTypes) name(t ast.Expr) string {
+	k := ""
+	switch x := t.(type) {
+	case *ast.SelectorExpr:
+		if id, ok := x.X.(*ast.Ident); ok && id.Name == tt.pkg {
+			k = x.Sel.Name
+		}
+	case *ast.Ident:
+		if k = tt.aliases[x.Name]; k == "" && tt.pkg == "." {
+			k = x.Name
+		}
 	}
-	x, ok := sel.X.(*ast.Ident)
-	return ok && x.Name == testing
+	if k != "T" && k != "F" && k != "M" && k != "B" {
+		return ""
+	}
+	return k
+}
+
+// ptr returns which of testing's T, F, M and B t points to, or "".
+func (tt testingTypes) ptr(t ast.Expr) string {
+	if star, ok := t.(*ast.StarExpr); ok {
+		return tt.name(star.X)
+	}
+	return ""
 }
 
 // exampleHash adds to an example's token hash h what go test compares its
@@ -328,7 +364,11 @@ func exampleOutput(body *ast.BlockStmt, comments []*ast.CommentGroup) (output st
 	return strings.TrimPrefix(text, "\n"), loc[2] >= 0, true
 }
 
-func testKind(fd *ast.FuncDecl, testing string) string {
+// testKind returns what go test takes fd for (cmd/go/internal/load's
+// isTestFunc and go/doc's Examples): it looks at the spelling only, *T or
+// *x.T, whatever x is (testing imported with a dot, under another name, an
+// alias T): in a package that builds, a test's parameter is a *testing.T.
+func testKind(fd *ast.FuncDecl) string {
 	if fd.Recv != nil {
 		return ""
 	}
@@ -342,12 +382,13 @@ func testKind(fd *ast.FuncDecl, testing string) string {
 		if !ok {
 			return false
 		}
-		sel, ok := star.X.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != typ {
-			return false
+		switch x := star.X.(type) {
+		case *ast.Ident:
+			return x.Name == typ
+		case *ast.SelectorExpr:
+			return x.Sel.Name == typ
 		}
-		x, ok := sel.X.(*ast.Ident)
-		return ok && x.Name == testing
+		return false
 	}
 	switch { // TestMain takes a *testing.M
 	case isTestName(name, "Test") && oneParam("T"):

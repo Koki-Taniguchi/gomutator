@@ -100,7 +100,7 @@ func E() {
 }
 
 // TestMParams: the names of a function's *testing.M parameters, under the
-// name testing is imported as.
+// name testing is imported as (. for a dot import), or an alias of the file.
 func TestMParams(t *testing.T) {
 	for _, c := range []struct{ params, testing, want string }{
 		{"m *testing.M", "testing", "[m]"},
@@ -110,15 +110,22 @@ func TestMParams(t *testing.T) {
 		{"m testing.M", "testing", "[]"},
 		{"m *testing.T", "testing", "[]"},
 		{"m *M", "testing", "[]"},
+		{"m *M", ".", "[m]"},
+		{"m *testing.M", ".", "[]"},
+		{"m *Main", "testing", "[m]"}, // type Main = testing.M
 		{"a, b *testing.M", "testing", "[a b]"},
 		{"n int, m *testing.M", "testing", "[m]"},
 		{"", "testing", "[]"},
 	} {
-		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\nfunc run("+c.params+") {}\n", 0)
+		alias := c.testing + ".M"
+		if c.testing == "." {
+			alias = "M"
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\ntype Main = "+alias+"\n\nfunc run("+c.params+") {}\n", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprint(mParams(f.Decls[0].(*ast.FuncDecl).Type, c.testing)); got != c.want {
+		if got := fmt.Sprint(mParams(f.Decls[1].(*ast.FuncDecl).Type, testingTypesOf(f, c.testing))); got != c.want {
 			t.Errorf("run(%s) with testing as %s: %s, want %s", c.params, c.testing, got, c.want)
 		}
 	}

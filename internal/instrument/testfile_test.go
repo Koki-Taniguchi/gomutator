@@ -5,44 +5,101 @@ import (
 	"go/doc"
 	"go/parser"
 	"go/token"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 // TestTestKind: which functions are tests, fuzz targets, benchmarks and
-// examples, the way go test finds them.
+// examples, the way go test finds them (cmd/go/internal/load's isTestFunc,
+// go/doc's Examples): by the spelling *T or *x.T, whatever x is.
 func TestTestKind(t *testing.T) {
-	for _, c := range []struct{ decl, testing, want string }{
-		{"func TestA(t *testing.T) {}", "testing", "test"},
-		{"func Test(t *testing.T) {}", "testing", "test"},
-		{"func Test_a(t *testing.T) {}", "testing", "test"},
-		{"func Testa(t *testing.T) {}", "testing", ""},
-		{"func TestA(t *tt.T) {}", "tt", "test"},
-		{"func TestA(t *tt.T) {}", "testing", ""},
-		{"func TestA(t *testing.B) {}", "testing", ""},
-		{"func TestA(t testing.T) {}", "testing", ""},
-		{"func TestA(t *T) {}", "testing", ""},
-		{"func TestA(t *testing.T) error { return nil }", "testing", ""},
-		{"func TestA(t *testing.T, x int) {}", "testing", ""},
-		{"func (s S) TestA(t *testing.T) {}", "testing", ""},
-		{"func TestMain(m *testing.M) {}", "testing", ""},
-		{"func FuzzA(f *testing.F) {}", "testing", "fuzz"},
-		{"func FuzzA(t *testing.T) {}", "testing", ""},
-		{"func BenchmarkA(b *testing.B) {}", "testing", "bench"},
-		{"func ExampleA() {}", "testing", "example"},
-		{"func Example() {}", "testing", "example"},
-		{"func Examplea() {}", "testing", ""},
-		{"func ExampleA() int { return 0 }", "testing", ""},
-		{"func ExampleA(x int) {}", "testing", ""},
-		{"func Helper() {}", "testing", ""},
+	for _, c := range []struct{ decl, want string }{
+		{"func TestA(t *testing.T) {}", "test"},
+		{"func Test(t *testing.T) {}", "test"},
+		{"func Test_a(t *testing.T) {}", "test"},
+		{"func Testa(t *testing.T) {}", ""},
+		{"func TestA(t *tt.T) {}", "test"},
+		{"func TestA(t *T) {}", "test"}, // testing imported with a dot, or type T = testing.T
+		{"func TestA(*T) {}", "test"},   // so
+		{"func TestA(_ *T) {}", "test"}, // so
+		{"func TestA(t *U) {}", ""},     // type U = testing.T: go test rejects it
+		{"func TestA(t, u *T) {}", ""},  // two parameters
+		{"func TestA(t *testing.B) {}", ""},
+		{"func TestA(t testing.T) {}", ""},
+		{"func TestA(t *testing.T) error { return nil }", ""},
+		{"func TestA(t *testing.T, x int) {}", ""},
+		{"func (s S) TestA(t *testing.T) {}", ""},
+		{"func TestMain(m *testing.M) {}", ""},
+		{"func FuzzA(f *testing.F) {}", "fuzz"},
+		{"func FuzzA(f *F) {}", "fuzz"},
+		{"func FuzzA(t *testing.T) {}", ""},
+		{"func BenchmarkA(b *testing.B) {}", "bench"},
+		{"func BenchmarkA(b *B) {}", "bench"},
+		{"func ExampleA() {}", "example"},
+		{"func Example() {}", "example"},
+		{"func Examplea() {}", ""},
+		{"func ExampleA() int { return 0 }", ""},
+		{"func ExampleA(x int) {}", ""},
+		{"func Helper() {}", ""},
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\n"+c.decl+"\n", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := testKind(f.Decls[0].(*ast.FuncDecl), c.testing); got != c.want {
-			t.Errorf("%s (testing as %s): %q, want %q", c.decl, c.testing, got, c.want)
+		if got := testKind(f.Decls[0].(*ast.FuncDecl)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.decl, got, c.want)
 		}
+	}
+}
+
+// TestTestingSpellings: the tests go test runs with testing imported with a
+// dot, or through an alias T, are tests, get Enter, and so do their
+// subtests and helpers, as with testing imported by name; TestMain's m.Run()
+// is wrapped in Ran.
+func TestTestingSpellings(t *testing.T) {
+	for _, src := range []string{
+		"package p\n\nimport . \"testing\"\n\nfunc TestA(t *T) { t.Run(\"x\", func(u *T) {}); help(t) }\n\nfunc help(*T) {}\n\nfunc FuzzB(f *F) {}\n\nfunc TestMain(m *M) { m.Run() }\n",
+		"package p\n\nimport \"testing\"\n\ntype T = testing.T\n\ntype (\n\tF = testing.F\n\tM = testing.M\n)\n\nfunc TestA(t *T) { t.Run(\"x\", func(u *T) {}); help(t) }\n\nfunc help(*T) {}\n\nfunc FuzzB(f *F) {}\n\nfunc TestMain(m *M) { m.Run() }\n",
+		"package p\n\nimport tt \"testing\"\n\nfunc TestA(t *tt.T) { t.Run(\"x\", func(u *tt.T) {}); help(t) }\n\nfunc help(*tt.T) {}\n\nfunc FuzzB(f *tt.F) {}\n\nfunc TestMain(m *tt.M) { m.Run() }\n",
+	} {
+		res := instrumentTest(t, src)
+		out := string(res.Out)
+		var names []string
+		for _, tf := range res.Tests {
+			names = append(names, tf.Name)
+		}
+		if strings.Join(names, ",") != "TestA,FuzzB" || strings.Count(out, "_gmrt.Enter(") != 4 || !strings.Contains(out, "_gmrt.Ran(m.Run())") {
+			t.Errorf("tests %v in:\n%s", names, out)
+		}
+	}
+}
+
+// TestTestFileLinear: instrumenting a test file takes time and memory in
+// proportion to it: the generated names' prefix is found once a file, not
+// once a test.
+func TestTestFileLinear(t *testing.T) {
+	allocs := func(n int) uint64 { // bytes
+		var b strings.Builder
+		b.WriteString("package p\n\nimport \"testing\"\n")
+		for i := range n {
+			b.WriteString("\nfunc TestX" + itoa(i) + "(t *testing.T) { _ = t }\n")
+		}
+		src := b.String()
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p/p_test.go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocs(100), allocs(800)
+	if large > 20*small { // 8 times the tests; 64 times when quadratic
+		t.Errorf("%d bytes allocated for 100 tests, %d for 800", small, large)
 	}
 }
 
@@ -149,8 +206,8 @@ func BenchmarkHelper(n int) {}
 }
 
 // TestTestFileWithoutTesting: under _ or . or without the testing import,
-// no parameter is taken for a *testing.T; a file without anything to add is
-// left as it is.
+// testing.T is no *testing.T (with a dot, T is); a file without anything to
+// add is left as it is.
 func TestTestFileWithoutTesting(t *testing.T) {
 	for _, imp := range []string{`import _ "testing"`, `import . "testing"`, ``} {
 		res := instrumentTest(t, "package p\n\n"+imp+"\n\nfunc helper(t *testing.T) {}\n")
