@@ -780,12 +780,21 @@ func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
 // after its client is gone, and the worker's next process can trip over it
 // (create what is still being created): a failure right after a kill is run
 // again.
+// withShort adds -test.short for --short.
+func (e *engine) withShort(args []string) []string {
+	if e.cfg.Short {
+		return append(slices.Clip(args), "-test.short")
+	}
+	return args
+}
+
 func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration) *procResult {
 	e.mu.Lock()
 	if e.noTwin[pkg] {
 		env = append(slices.Clip(env), "GOMUTATOR_NOTWIN=1")
 	}
 	e.mu.Unlock()
+	args = e.withShort(args)
 	run := func() *procResult { return runProcess(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout) }
 	r := run()
 	if e.killed[w] && !r.timedOut && r.exit != 0 && ctx.Err() == nil {

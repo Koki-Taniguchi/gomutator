@@ -106,6 +106,7 @@ func sameVerdicts(t *testing.T, got, want *Result) {
 }
 
 func TestShop(t *testing.T) {
+	slow(t)
 	dir := shop(t)
 	cold := run(t, dir, nil)
 
@@ -173,6 +174,7 @@ func TestShop(t *testing.T) {
 }
 
 func TestSinceThenFull(t *testing.T) {
+	slow(t)
 	dir := shop(t)
 	edit(t, filepath.Join(dir, "price", "price.go"), "if qty >= 10 {", "if qty >= 10 && qty > 0 {")
 	since := run(t, dir, func(c *Config) { c.Since = "HEAD" })
@@ -209,6 +211,7 @@ func TestSinceThenFull(t *testing.T) {
 // name, built at different times (the dry run of the changed test, then the
 // packages whose mutants run), keep their own binaries.
 func TestSameBinaryNames(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"a/foo/foo.go":      "package foo\n\nfunc Add(x, y int) int { return x + y }\n",
 		"a/foo/foo_test.go": "package foo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(Add(1, 2))\n\t}\n}\n",
@@ -229,6 +232,7 @@ func TestSameBinaryNames(t *testing.T) {
 // TestInitChangeCollectsAgain: a change in what initialization runs is seen
 // by every test of the binary.
 func TestInitChangeCollectsAgain(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nvar Ready bool\n\nfunc init() { setup() }\n\nfunc setup() { Ready = true }\n\nfunc plus(a, b int) int { return a + b }\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestReady(t *testing.T) {\n\tif !Ready {\n\t\tt.Fatal(\"not ready\")\n\t}\n}\n",
@@ -337,6 +341,7 @@ func (c *cancelOn) Write(p []byte) (int, error) {
 }
 
 func TestInterruptedRunKeepsNoFalseVerdicts(t *testing.T) {
+	slow(t)
 	dir := shop(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -385,6 +390,7 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 }
 
 func TestSlowTestNarrowedToSubtests(t *testing.T) {
+	slow(t)
 	setSlowTest(t, 0.25) // the fixture's tests sleep a quarter of a second
 	dir := fixture(t, "slow")
 	var log strings.Builder
@@ -402,6 +408,16 @@ func TestSlowTestNarrowedToSubtests(t *testing.T) {
 		if m := find(t, res, c.fn, c.mutator, c.replacement); m.Status != c.status {
 			t.Errorf("%s %s: %s, want %s", c.fn, c.replacement, m.Status, c.status)
 		}
+	}
+}
+
+// slow skips, under go test -short, a test that runs gomutator more than a
+// second (several runs, compared with a run without the cache): gomutator
+// --short on itself runs only the faster tests.
+func slow(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("several gomutator runs")
 	}
 }
 
@@ -515,6 +531,7 @@ func TestFailureAfterKillRunsAgain(t *testing.T) {
 // of the scope of a --since run, whose mutant a new test now reaches or
 // infects, is not kept for the next run's shortcut.
 func TestSinceKeepsNoDecidedVerdicts(t *testing.T) {
+	slow(t)
 	for _, c := range []struct{ name, src, test, added string }{
 		{
 			"not reached",
@@ -548,6 +565,7 @@ func TestSinceKeepsNoDecidedVerdicts(t *testing.T) {
 // mutants to a function whose hash does not change; its tests' coverage is
 // collected again.
 func TestIgnoreRemovedCollectsAgain(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b // gomutator:ignore\n}\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
@@ -593,6 +611,7 @@ func TestCompileErrorLeftOut(t *testing.T) {
 // built only for the mutant runs renumbers the mutants after it; each run
 // still activates its own mutant.
 func TestLateCompileErrorKeepsIndices(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
 		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
@@ -673,6 +692,7 @@ func TestInheritedRuntimeEnv(t *testing.T) {
 // coverage are out of date (an older coverageRev) has them made again, and
 // keeps the verdicts of mutant runs where they still hold.
 func TestOlderCoverageKeepsRunVerdicts(t *testing.T) {
+	slow(t)
 	dir := shop(t)
 	first := run(t, dir, nil)
 	path := filepath.Join(dir, ".gomutator", "snapshot.json")
@@ -770,6 +790,7 @@ func TestAcceptedMutants(t *testing.T) {
 // TestOutsideInputsRunAgain: a file outside testdata and an environment
 // variable that the tests read are part of their fingerprints.
 func TestOutsideInputsRunAgain(t *testing.T) {
+	slow(t)
 	t.Setenv("CALC_MODE", "a")
 	dir := module(t, map[string]string{
 		"fixtures/limit.txt": "5\n",
@@ -795,6 +816,7 @@ func TestOutsideInputsRunAgain(t *testing.T) {
 // TestModuleUpdateRunsItsBinaries: a changed dependency runs again only the
 // tests whose binaries link it; the others keep their verdicts.
 func TestModuleUpdateRunsItsBinaries(t *testing.T) {
+	slow(t)
 	dep := func(n string) string { return "package dep\n\nfunc Two() int { return " + n + " }\n" }
 	dir := module(t, map[string]string{
 		"dep1/go.mod": "module example.com/dep\n\ngo 1.27\n",
@@ -828,6 +850,7 @@ func TestModuleUpdateRunsItsBinaries(t *testing.T) {
 // TestAlternatingPackages: runs on some packages and on all of them keep
 // each other's verdicts.
 func TestAlternatingPackages(t *testing.T) {
+	slow(t)
 	dir := shop(t)
 	price := func(c *Config) { c.Patterns = []string{"./price"} }
 	run(t, dir, price)
@@ -890,6 +913,7 @@ func TestSurvivorReusedWithFewerTests(t *testing.T) {
 // TestChildProcessCoverage: a command the tests run with go run contains the
 // mutants, and what it reaches counts for the test that started it.
 func TestChildProcessCoverage(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"greet/greet.go":          "package greet\n\nfunc Hello(name string) string { return \"hello \" + name }\n",
 		"cmd/hello/main.go":       "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/m/greet\"\n)\n\nfunc main() { fmt.Print(greet.Hello(os.Args[1])) }\n",
@@ -941,6 +965,7 @@ func TestUnsavedCacheKeepsResults(t *testing.T) {
 // TestMissingOverlaysInstrumentAgain: an unchanged package whose
 // instrumented files are gone from the cache is instrumented again.
 func TestMissingOverlaysInstrumentAgain(t *testing.T) {
+	slow(t)
 	dir := module(t, map[string]string{
 		"a/a.go":      "package a\n\nfunc Add(x, y int) int { return x + y }\n",
 		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
@@ -1006,6 +1031,21 @@ func TestTagsAndDefaults(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gomutator", "snapshot.json")); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestShort: with --short the tests run as under go test -short, and the
+// verdicts of a run without it are not reused.
+func TestShort(t *testing.T) {
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip()\n\t}\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("without --short: %s", m.Status)
+	}
+	if m := find(t, run(t, dir, func(c *Config) { c.Short = true }), "Add", "ArithmeticOperator", "a - b"); m.Status != NoCoverage {
+		t.Errorf("with --short: %s, want not reached (the test skips)", m.Status)
 	}
 }
 

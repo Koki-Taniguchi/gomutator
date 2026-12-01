@@ -51,6 +51,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--serial-on pattern` | the same, only for runs whose tests call into these packages (see below) |
 | `--worker-env NAME=VALUE` | set a variable for test runs; `{worker}` in the value becomes the worker number (see below) |
 | `--tags tags` | build tags |
+| `--short` | run the tests with `-test.short`: slow tests that skip under `go test -short` kill no mutant, and the run is that much faster |
 | `--arid-callee pattern` | treat calls as logging (see below) |
 | `--exclude-mutator name` | skip a mutator |
 | `--no-cache` | ignore cached results |

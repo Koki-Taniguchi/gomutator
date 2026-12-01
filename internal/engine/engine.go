@@ -57,8 +57,11 @@ type Config struct {
 	// WorkerEnv: NAME=VALUE variables for every test binary run; {worker} in
 	// VALUE is replaced by the number of the worker (0..Jobs-1), so that runs
 	// at the same time can name their resources apart.
-	WorkerEnv       []string
-	Tags            string
+	WorkerEnv []string
+	Tags      string
+	// Short runs the tests with -test.short: what they skip under
+	// go test -short (slow, end-to-end tests) kills no mutant.
+	Short           bool
 	AridCallees     []string
 	ExcludeMutators []string
 	NoCache         bool
@@ -288,10 +291,17 @@ func (e *engine) discover(ctx context.Context) error {
 		return err
 	}
 	e.root = abs
-	gomod, err := e.goOutput(ctx, "env", "GOMOD")
+	// One go command for all: each costs tens of milliseconds.
+	out, err := e.goOutput(ctx, "env", "-json", "GOMOD", "GOVERSION", "GOROOT", "GOMODCACHE")
 	if err != nil {
 		return err
 	}
+	var goEnv struct{ GOMOD, GOVERSION, GOROOT, GOMODCACHE string }
+	if err := json.Unmarshal([]byte(out), &goEnv); err != nil {
+		return fmt.Errorf("go env: %v", err)
+	}
+	gomod := goEnv.GOMOD
+	e.goVersion, e.goroot, e.modCache = goEnv.GOVERSION, goEnv.GOROOT, goEnv.GOMODCACHE
 	if gomod == "" || gomod == os.DevNull {
 		return fmt.Errorf("%s is not inside a Go module", abs)
 	}
@@ -319,14 +329,6 @@ func (e *engine) discover(ctx context.Context) error {
 	if _, err := os.Stat(filepath.Join(e.root, rtsrc.PackageName)); err == nil {
 		return fmt.Errorf("%s already exists in the module; gomutator needs that directory name for its runtime", rtsrc.PackageName)
 	}
-	if e.goVersion, err = e.goOutput(ctx, "env", "GOVERSION"); err != nil {
-		return err
-	}
-	dirs, err := e.goOutput(ctx, "env", "GOROOT", "GOMODCACHE")
-	if err != nil {
-		return err
-	}
-	e.goroot, e.modCache, _ = strings.Cut(dirs, "\n")
 	e.cache = e.cfg.CacheDir
 	if e.cache == "" {
 		e.cache = filepath.Join(e.root, ".gomutator")
@@ -412,6 +414,9 @@ func (e *engine) discover(ctx context.Context) error {
 	for _, s := range []string{verdictRev, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
+	}
+	if e.cfg.Short {
+		h.Write([]byte("short")) // only then, so that the other caches stay
 	}
 	// Requirements count by binary (inputs.go), the rest of go.mod for all.
 	if b, err := os.ReadFile(filepath.Join(e.root, "go.mod")); err == nil {

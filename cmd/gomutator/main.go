@@ -54,6 +54,7 @@ func run(args []string) int {
 	fs.Var(&serialOn, "serial-on", "like -serial, but only for runs whose tests call into packages matching `pattern` (probed, not mutated); repeatable")
 	fs.Var(&workerEnv, "worker-env", "set `NAME=VALUE` for test runs, with {worker} in VALUE replaced by the worker number (e.g. TEST_DB_SUFFIX=_w{worker}); repeatable")
 	fs.StringVar(&cfg.Tags, "tags", "", "build tags")
+	fs.BoolVar(&cfg.Short, "short", false, "run the tests with -test.short: what they skip under go test -short kills no mutant")
 	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
 	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
 	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
