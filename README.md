@@ -48,7 +48,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it and the tests that reached it (through a command they run), even when the coverage would decide it, and past the cache and the accepted file |
 | `--reporter text\|json\|agent` | repeatable; `text` is the default |
 | `--report-dir dir` | where `mutation.json` goes (default `<cache-dir>/report`) |
-| `--cache-dir dir` | default `<module root>/.gomutator`; one run at a time uses it (another on it stops at once) |
+| `--cache-dir dir` | default `<module root>/.gomutator`; one run at a time uses it (another on it stops at once; on Unix) |
 | `--serial pattern` | never run one package's tests for two mutants at once (see below) |
 | `--serial-on pattern` | the same, only for runs whose tests call into these packages (see below) |
 | `--worker-env NAME=VALUE` | set a variable for test runs; `{worker}` in the value becomes the worker number (see below) |

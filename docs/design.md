@@ -57,7 +57,8 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   there and would kill every mutant it runs for. A kill's failing test is
   therefore run once without a mutant: if it fails with the copies and passes
   without them (`GOMUTATOR_NOTWIN`), its binary runs without the copies from
-  then on and the mutant is decided again.
+  then on and the mutant is decided again; so is a mutant whose runs had
+  the copies when another worker's check turned them off meanwhile.
 - The `/*line*/` directive also maps compiler errors in a copy back to the
   original lines, where they would disable a site of the instrumented body.
   A copy is the original's text with the same free identifiers, so it does

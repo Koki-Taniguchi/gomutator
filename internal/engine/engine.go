@@ -196,6 +196,7 @@ type engine struct {
 	reusedSet, ranSet, decidedSet map[string]bool
 	serialAll                     map[string]bool // binaries whose mutants never overlap
 	mu                            sync.Mutex
+	hashMu                        sync.Mutex                 // next.Hashes and hashesChanged (fileHash)
 	scopeKillers                  map[string]map[string]bool // scope key -> tests that killed its mutants
 	sharedDirs                    map[string]bool            // package dirs of SerialOn packages
 	hashesChanged                 bool
@@ -712,6 +713,9 @@ func (e *engine) fileHash(path string) (string, error) {
 		return "", err
 	}
 	rel := e.rel(path)
+	// The workers hash what their mutant runs read at once (runJob).
+	e.hashMu.Lock()
+	defer e.hashMu.Unlock()
 	if old, ok := e.snap.Hashes[rel]; ok && old.Size == st.Size() && old.ModTime == st.ModTime().UnixNano() {
 		e.next.Hashes[rel] = old
 		return old.Hash, nil
