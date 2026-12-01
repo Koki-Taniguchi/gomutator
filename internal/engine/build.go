@@ -128,25 +128,12 @@ func batches(pkgs []string) [][]string {
 func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	touched := map[string]*pkgData{}
 	found := false
-	for line := range strings.SplitSeq(output, "\n") {
-		m := errLine.FindStringSubmatch(strings.TrimSpace(line))
-		if m == nil {
-			continue
-		}
-		file := m[1]
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(e.root, file)
-		}
-		rel := e.rel(file)
-		// The compiler names an overlaid file by its replacement.
-		if r, ok := strings.CutPrefix(file, filepath.Join(e.cache, "overlay")+string(filepath.Separator)); ok {
-			rel = filepath.ToSlash(r)
-		}
-		fs := e.fileByRel[rel]
+	for _, at := range e.compileErrors(output) {
+		fs := e.fileByRel[at.rel]
 		if fs == nil {
 			continue
 		}
-		d := e.pkgOfFile(rel)
+		d := e.pkgOfFile(at.rel)
 		if fs.result == nil {
 			// Instrumented in an earlier run: instrument again to map the error.
 			if err := e.typecheck(ctx, []*pkgData{d}); err != nil {
@@ -156,14 +143,12 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 				return err
 			}
 			e.indexScopes()
-			fs = e.fileByRel[rel]
+			fs = e.fileByRel[at.rel]
 			if fs == nil || fs.result == nil {
 				continue
 			}
 		}
-		ln, _ := strconv.Atoi(m[2])
-		col, _ := strconv.Atoi(m[3])
-		keys := fs.result.SitesAt(ln, col)
+		keys := fs.result.SitesAt(at.line, at.col)
 		for _, k := range keys {
 			if !e.disabled[k] {
 				e.disabled[k] = true
@@ -185,6 +170,38 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	}
 	e.indexScopes()
 	return e.writeOverlay()
+}
+
+// errorAt is where a compiler error is: a file relative to the module root,
+// a line and a column.
+type errorAt struct {
+	rel       string
+	line, col int
+}
+
+// compileErrors returns where the errors in the output of go test -c are.
+// The compiler names a file relative to the module root, or absolute, and an
+// overlaid file by its replacement in the cache's overlay directory.
+func (e *engine) compileErrors(output string) []errorAt {
+	var out []errorAt
+	for line := range strings.SplitSeq(output, "\n") {
+		m := errLine.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			continue
+		}
+		file := m[1]
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(e.root, file)
+		}
+		rel := e.rel(file)
+		if r, ok := strings.CutPrefix(file, filepath.Join(e.cache, "overlay")+string(filepath.Separator)); ok {
+			rel = filepath.ToSlash(r)
+		}
+		ln, _ := strconv.Atoi(m[2])
+		col, _ := strconv.Atoi(m[3])
+		out = append(out, errorAt{rel, ln, col})
+	}
+	return out
 }
 
 func (e *engine) pkgOfFile(rel string) *pkgData {
