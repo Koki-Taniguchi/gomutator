@@ -500,16 +500,16 @@ func TestEntered(t *testing.T) {
 // GOMUTATOR_ENTERED, so that no verdict of its tests was reused.
 func TestNoInit(t *testing.T) {
 	if os.Getenv("RTSRC_NOINIT") != "" {
+		// This package's state: under gomutator, the binary has the copy too.
+		if enteredOut != nil || enteredPath != "" {
+			t.Error("the package set itself up")
+		}
 		return
 	}
-	path := filepath.Join(t.TempDir(), "entered")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestNoInit$")
-	cmd.Env = append(os.Environ(), "RTSRC_NOINIT=1", "GOMUTATOR_MODE=", "GOMUTATOR_ENTERED="+path, "GOMUTATOR_CHILD=1")
+	cmd.Env = append(os.Environ(), "RTSRC_NOINIT=1", "GOMUTATOR_MODE=", "GOMUTATOR_ENTERED="+filepath.Join(t.TempDir(), "entered"), "GOMUTATOR_CHILD=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
-	}
-	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the package set itself up: %v", err)
 	}
 	if !strings.HasSuffix(Source(), "\nfunc init() { configure() }\n") {
 		t.Error("the copy does not set itself up")
