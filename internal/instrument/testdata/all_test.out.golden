@@ -1,0 +1,63 @@
+TestMain true, support bf585cc54f3b1c1b
+TestPlain p/all_test.go:27 5712cbe3560ec6b0
+TestParallel p/all_test.go:31 409076cafa3bd340
+TestUnnamed p/all_test.go:40 323e500e5d2bd655
+FuzzF p/all_test.go:42 4f159a97ddc7f096
+ExampleHello p/all_test.go:51 3fce2fab972de12e
+
+package p; import _gmrt "example.com/m/gomutatorrt"
+
+import (
+	"fmt"
+	tt "testing"
+)
+
+type fixture struct{ n int }
+
+var shared = fixture{n: 1}
+
+func helper(t *tt.T, want int) {_gmrt.Enter(t); 
+	t.Helper()
+	if shared.n != want {
+		t.Fatal("bad")
+	}
+}
+
+func TestMain(m *tt.M) {
+	setup()
+	code := _gmrt.Run(m)
+	_ = code
+}
+
+func setup() {}
+
+func TestPlain(t *tt.T) {_gmrt.Enter(t); 
+	helper(t, 1)
+}
+
+func TestParallel(t *tt.T) {_gmrt.Enter(t); 
+	_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)
+	t.Run("sub", func(st *tt.T) {_gmrt.Enter(st); 
+		_gmrt.Pause(st); st.Parallel(); _gmrt.Enter(st)
+		helper(st, 1)
+	})
+	t.Run("anon", func(_ *tt.T) {})
+}
+
+func TestUnnamed(*tt.T) {}
+
+func FuzzF(f *tt.F) {_gmrt.Enter(f); 
+	f.Fuzz(func(t *tt.T, s string) {_gmrt.Enter(t);  _ = s })
+}
+
+func BenchmarkB(b *tt.B) {
+	for b.Loop() {
+	}
+}
+
+func ExampleHello() {_gmrt.EnterName("ExampleHello"); 
+	fmt.Println("hello")
+	// Output: hello
+}
+
+func (fixture) TestMethod(t *tt.T) {_gmrt.Enter(t); }
