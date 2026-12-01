@@ -37,8 +37,9 @@ var hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 // untracked files.
 func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 	// No context, no hunks joined over context lines (diff.interHunkContext),
-	// and the lines of the files themselves, not of a textconv filter.
-	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-prefix", "-M", "-U0", "--inter-hunk-context=0", ref, "--")
+	// the lines of the files themselves, not of a textconv filter, and lines
+	// of a file marked binary too.
+	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-prefix", "-M", "-U0", "--inter-hunk-context=0", ref, "--")
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -47,6 +48,25 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 		return nil, fmt.Errorf("git diff %s: %v\n%s", ref, err, stderr.String())
 	}
 	c := Parse(out)
+	// A clean filter can change the lines git compares (one that drops the
+	// first): a changed file with one counts as changed all over.
+	var paths strings.Builder
+	for f := range c.Ranges {
+		paths.WriteString(f + "\x00")
+	}
+	cmd = exec.CommandContext(ctx, "git", "check-attr", "-z", "--stdin", "filter")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(paths.String())
+	out, err = cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git check-attr: %v", err)
+	}
+	f := strings.Split(string(out), "\x00") // path, attribute, value
+	for i := 0; i+2 < len(f); i += 3 {
+		if f[i+2] != "unspecified" && f[i+2] != "unset" {
+			c.Whole[f[i]] = true
+		}
+	}
 	// -z: the names as they are, not quoted.
 	cmd = exec.CommandContext(ctx, "git", "ls-files", "-z", "--others", "--exclude-standard")
 	cmd.Dir = dir
