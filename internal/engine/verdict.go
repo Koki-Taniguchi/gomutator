@@ -97,10 +97,11 @@ type mutantFacts struct {
 	only     bool // given to --only: run even if accepted or reusable
 	accepted bool // in the accepted file
 	old      *MutantState
-	// reached and infected are the tests that reach and infect it now.
-	reached, infected []string
-	scopeHash         string
-	hits              int64
+	// reached and infected are the tests that reach and infect it now;
+	// linking, for --only, all the tests of the binaries that link it.
+	reached, infected, linking []string
+	scopeHash                  string
+	hits                       int64
 	// reusable reports whether old holds for the tests cands (reusable).
 	reusable func(old *MutantState, cands []string) bool
 }
@@ -120,13 +121,17 @@ const (
 // infects (both decided from the coverage), one whose earlier verdict
 // holds, one out of scope (its earlier verdict kept unless it was decided
 // from a coverage that may have changed since), or else a job that runs it,
-// with its earlier killer first. tests gives the tests' dry-run durations,
-// the job's cost.
+// with its earlier killer first. A mutant given to --only runs with all the
+// tests of the binaries that link it, which audits what the coverage
+// decides too. tests gives the tests' dry-run durations, the job's cost.
 func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (*MutantState, action, *job) {
 	ranVerdict := f.old != nil && f.old.Status != NoCoverage && f.old.Reason != ReasonNotInfected
 	cands := f.reached
 	if m.Weak {
 		cands = f.infected
+	}
+	if f.only {
+		cands = f.linking
 	}
 	switch {
 	case m.CompileError:
@@ -137,9 +142,9 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 			return f.old, recorded, nil
 		}
 		return nil, recorded, nil
-	case len(f.reached) == 0:
+	case len(f.reached) == 0 && len(cands) == 0, !f.only && len(f.reached) == 0:
 		return &MutantState{Status: NoCoverage, ScopeHash: f.scopeHash}, decided, nil
-	case m.Weak && len(f.infected) == 0:
+	case !f.only && m.Weak && len(f.infected) == 0:
 		return &MutantState{Status: Survived, Reason: ReasonNotInfected, ScopeHash: f.scopeHash, Hits: f.hits}, decided, nil
 	case !f.only && f.reusable(f.old, cands):
 		c := *f.old

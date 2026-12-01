@@ -81,9 +81,9 @@ func TestCachedRuns(t *testing.T) {
 	}
 }
 
-// TestOnlyRuns: --only runs the mutants it names (by a unique key prefix)
-// and reports only them in scope; a key that names none, or several, is an
-// error.
+// TestOnlyRuns: --only runs the mutants it names (by a unique key prefix),
+// with every test of the binaries that link them, and reports only them in
+// scope; a key that names none, or several, is an error.
 func TestOnlyRuns(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.fails = killAdd
@@ -95,7 +95,8 @@ func TestOnlyRuns(t *testing.T) {
 		}
 	}
 	res := f.mustRun(func(c *Config) { c.Only = []string{key[:10]} })
-	if got := f.ran("run "); len(got) != 1 || !strings.HasPrefix(got[0], "run calc Pos EqualityOperator a >= 0 ") {
+	// With every test of the binary: TestAdd too, which does not reach it.
+	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ^(TestAdd|TestPos)$]" {
 		t.Errorf("--only ran %v", got)
 	}
 	for _, m := range res.Mutants {

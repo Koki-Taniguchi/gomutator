@@ -306,6 +306,9 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 			reached: cov.reached[k], infected: cov.infected[k], scopeHash: sh, hits: e.hits[k],
 			reusable: func(old *MutantState, cands []string) bool { return e.reusable(old, sh, cands) },
 		}
+		if f.only {
+			f.linking = e.linkingTests(m.File)
+		}
 		st, act, j := classify(m, f, e.next.Tests)
 		if st != nil {
 			e.next.Mutants[k] = st
@@ -929,6 +932,19 @@ func (e *engine) enteredBeyond(entered map[string]bool, st *MutantState) map[str
 			out[s] = e.scopeHash[s]
 		}
 	}
+	return out
+}
+
+// linkingTests returns the tests of the binaries that link the instrumented
+// file rel, sorted.
+func (e *engine) linkingTests(rel string) []string {
+	var out []string
+	for id, t := range e.next.Tests {
+		if b := e.next.Binaries[t.Pkg]; b != nil && slices.Contains(b.Files, rel) {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 
