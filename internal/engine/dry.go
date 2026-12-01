@@ -271,7 +271,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 func (e *engine) parseDry(path string) (*dryResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("dry run wrote no records (does a TestMain exit before m.Run returns?): %v", err)
+		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit other than by TestMain's return or os.Exit, such as with log.Fatal?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
 	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -348,35 +349,45 @@ func TestExamples(t *testing.T) {
 	}
 }
 
-type fakeM int
-
-func (m fakeM) Run() int { return int(m) }
-
-// TestRun: Run runs the tests and, in the dry run, writes the records; a
-// run whose records cannot be written fails.
-func TestRun(t *testing.T) {
+// TestExitingAndFlush: in the dry run, Exiting and Flush write the records
+// once, and Exiting returns the code to exit with; a run whose records
+// cannot be written fails. Outside the dry run, Exiting only returns its
+// code.
+func TestExitingAndFlush(t *testing.T) {
 	reset(t)
-	dry(t)
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	t.Setenv("GOMUTATOR_OUT", out)
-	if code := Run(fakeM(0)); code != 0 {
-		t.Errorf("exit %d", code)
+	var codes []int
+	exit = func(c int) { codes = append(codes, c) }
+	start := func(out string) {
+		t.Helper()
+		dry(t)
+		flushOnce, flushErr = new(sync.Once), nil
+		t.Setenv("GOMUTATOR_OUT", out)
 	}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	start(out)
+	codes = append(codes, Exiting(3))
 	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "E\n") {
 		t.Errorf("records %q, %v", b, err)
 	}
-	if code := Run(fakeM(3)); code != 3 {
-		t.Errorf("failing tests: exit %d", code)
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("GOMUTATOR_OUT", "")
-	if code := Run(fakeM(0)); code != 1 {
-		t.Errorf("no GOMUTATOR_OUT: exit %d", code)
+	Flush()
+	codes = append(codes, Exiting(0))
+	if _, err := os.Stat(out); err == nil {
+		t.Error("records written twice")
 	}
-	if code := Run(fakeM(2)); code != 2 {
-		t.Errorf("no GOMUTATOR_OUT, failing tests: exit %d", code)
-	}
+
+	start("")
+	Flush()
+	codes = append(codes, Exiting(0))
+	start("")
+	codes = append(codes, Exiting(2))
+	start(filepath.Join(t.TempDir(), "flushed.txt"))
+	Flush()
 	Dry = false
-	if code := Run(fakeM(0)); code != 0 {
-		t.Errorf("a mutant run: exit %d", code)
+	codes = append(codes, Exiting(0))
+	if fmt.Sprint(codes) != "[3 0 1 1 2 0]" {
+		t.Errorf("exit codes %v", codes)
 	}
 }

@@ -23,9 +23,9 @@ func helper(t *tt.T, want int) {_gmrt.Enter(t);
 	}
 }
 
-func TestMain(m *tt.M) {
+func TestMain(m *tt.M) {defer _gmrt.Flush(); 
 	setup()
-	code := _gmrt.Run(m)
+	code := m.Run()
 	_ = code
 }
 

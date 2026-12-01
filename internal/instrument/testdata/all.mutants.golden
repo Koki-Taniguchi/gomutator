@@ -144,7 +144,7 @@
 143 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
 
 declarations 04a9ad03ba145b89
-scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local true readers [p/p.go#Text] vars [errBad]
+scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
 scope p/p.go#(*T).Inc (*T).Inc c7917e30e4abcabc probe 0 lines 14-14 local false readers [] vars []
 scope p/p.go#(*T).Reset (*T).Reset e9c5824e1d6d1935 probe 1 lines 16-18 local false readers [] vars []
 scope p/p.go#record record b80a497bdd905ead probe 2 lines 20-20 local false readers [] vars []

@@ -691,3 +691,24 @@ func TestLocalReplaceRunsAgain(t *testing.T) {
 		t.Error("tests that fail without mutants: no error")
 	}
 }
+
+// TestTestMainAndInitializers: a mutant that only TestMain's code after
+// m.Run() checks is reached and killed; so is one in an initializer that
+// hands its value to a call, which a test observes elsewhere.
+func TestTestMainAndInitializers(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n\nvar Seen int\n\n" +
+			"func record(n int) int {\n\tSeen = n\n\treturn n\n}\n\nvar registered = record(42)\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func TestMain(m *testing.M) {\n\tcode := m.Run()\n\tif Pos(0) {\n\t\tcode = 1\n\t}\n\tos.Exit(code)\n}\n\n" +
+			"func TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos(1)\")\n\t}\n}\n\n" +
+			"func TestSeen(t *testing.T) {\n\tif Seen != 42 {\n\t\tt.Fatal(Seen)\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, c := range [][3]string{{"Pos", "EqualityOperator", "x >= 0"}, {"var:registered", "NumberLiteral", "43"}} {
+		if m := find(t, res, c[0], c[1], c[2]); m.Status != Killed {
+			t.Errorf("%s %s: %s/%s, want Killed", c[0], c[2], m.Status, m.Reason)
+		}
+	}
+}

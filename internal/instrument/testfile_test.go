@@ -57,11 +57,15 @@ func instrumentTest(t *testing.T, src string) *TestFileResult {
 
 // TestTestFileOutput: the whole rewritten file: Enter at the start of each
 // function taking a *testing.T (named), Pause and Enter around t.Parallel(),
-// EnterName in examples, Run(m) for m.Run() in TestMain.
+// EnterName in examples, Flush deferred in TestMain, and the code of os.Exit
+// wrapped in the runtime's Exiting in the functions given a *testing.M.
 func TestTestFileOutput(t *testing.T) {
 	res := instrumentTest(t, `package p
 
-import tt "testing"
+import (
+	sys "os"
+	tt "testing"
+)
 
 func TestA(t *tt.T) {
 	t.Parallel()
@@ -72,10 +76,14 @@ func TestA(t *tt.T) {
 
 func ExampleA() {}
 
-func TestMain(m *tt.M) { m.Run(); m.Run(1) }
+func TestMain(m *tt.M) { sys.Exit(run(1, m)) }
+
+func run(n int, m *tt.M) int { if n == 0 { sys.Exit(2) }; return m.Run() }
+
+func other() { sys.Exit(1) }
 `)
 	want := "package p; import _gmrt \"example.com/m/gomutatorrt\"\n\n" +
-		"import tt \"testing\"\n\n" +
+		"import (\n\tsys \"os\"\n\ttt \"testing\"\n)\n\n" +
 		"func TestA(t *tt.T) {_gmrt.Enter(t); \n" +
 		"\t_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)\n" +
 		"\tt.Run(\"x\", func(u *tt.T) {_gmrt.Enter(u); })\n" +
@@ -83,7 +91,9 @@ func TestMain(m *tt.M) { m.Run(); m.Run(1) }
 		"\tt.Cleanup(func() {})\n" +
 		"}\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
-		"func TestMain(m *tt.M) { _gmrt.Run(m); m.Run(1) }\n"
+		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
+		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return m.Run() }\n\n" +
+		"func other() { sys.Exit(1) }\n"
 	if string(res.Out) != want {
 		t.Errorf("output:\n%s\nwant:\n%s", res.Out, want)
 	}
@@ -91,7 +101,7 @@ func TestMain(m *tt.M) { m.Run(); m.Run(1) }
 	for _, tf := range res.Tests {
 		names = append(names, tf.Name+":"+tf.File+":"+itoa(tf.Line))
 	}
-	if strings.Join(names, ",") != "TestA:p/p_test.go:5,ExampleA:p/p_test.go:12" || !res.HasTestMain {
+	if strings.Join(names, ",") != "TestA:p/p_test.go:8,ExampleA:p/p_test.go:15" || !res.HasTestMain {
 		t.Errorf("tests %v, TestMain %v", names, res.HasTestMain)
 	}
 }

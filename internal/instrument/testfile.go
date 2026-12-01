@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"go/ast"
 	"go/token"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,20 +41,28 @@ type insertion struct {
 
 // InstrumentTestFile makes the file's tests report to the runtime which test
 // is running: Enter(t) at the start of every function taking a *testing.T or
-// *testing.F, again after t.Parallel(), EnterName at the start of examples,
-// and m.Run() in TestMain replaced by the runtime's Run(m), which writes the
-// dry run's records. It needs no type information.
+// *testing.F, again after t.Parallel(), EnterName at the start of examples.
+// The dry run's records are written when TestMain ends, so that they hold
+// what its code after m.Run() reached: a deferred Flush for a TestMain that
+// returns, and the code of os.Exit wrapped in the runtime's Exiting, which
+// writes them, in the functions given a *testing.M (TestMain, and a helper it
+// runs the tests with). It needs no type information.
 func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
 	res := &TestFileResult{Rel: rel}
-	testing := ""
+	testing, osName := "", ""
 	for _, spec := range f.Imports {
-		if p, _ := strconv.Unquote(spec.Path.Value); p == "testing" {
-			testing = "testing"
-			if spec.Name != nil {
-				testing = spec.Name.Name
-			}
+		p, _ := strconv.Unquote(spec.Path.Value)
+		name := path.Base(p)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch p {
+		case "testing":
+			testing = name
+		case "os":
+			osName = name
 		}
 	}
 	rt := generatedPrefix(f, nil) + "rt"
@@ -112,22 +121,24 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" {
 			res.HasTestMain = true
-			if m := mParam(fd.Type, testing); m != "" {
-				ast.Inspect(fd.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok || len(call.Args) != 0 {
-						return true
-					}
-					sel, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "Run" {
-						return true
-					}
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == m {
-						add(off(call.Pos()), off(call.End()), rt+".Run("+m+")")
-					}
-					return true
-				})
+			if mParam(fd.Type, testing) != "" {
+				add(off(fd.Body.Lbrace)+1, 0, "defer "+rt+".Flush(); ")
 			}
+		}
+		if osName != "" && osName != "_" && osName != "." && takesM(fd.Type, testing) {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Exit" {
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == osName {
+						add(off(call.Args[0].Pos()), 0, rt+".Exiting(")
+						add(off(call.Args[0].End()), 0, ")")
+					}
+				}
+				return true
+			})
 		}
 		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -180,20 +191,38 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	return res
 }
 
+// takesM reports whether a parameter of ft is a *testing.M.
+func takesM(ft *ast.FuncType, testing string) bool {
+	if ft.Params == nil {
+		return false
+	}
+	for _, field := range ft.Params.List {
+		if isM(field.Type, testing) {
+			return true
+		}
+	}
+	return false
+}
+
+func isM(t ast.Expr, testing string) bool {
+	star, ok := t.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "M" {
+		return false
+	}
+	x, ok := sel.X.(*ast.Ident)
+	return ok && x.Name == testing
+}
+
 func mParam(ft *ast.FuncType, testing string) string {
 	if ft.Params == nil || len(ft.Params.List) != 1 {
 		return ""
 	}
 	field := ft.Params.List[0]
-	star, ok := field.Type.(*ast.StarExpr)
-	if !ok {
-		return ""
-	}
-	sel, ok := star.X.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "M" {
-		return ""
-	}
-	if x, ok := sel.X.(*ast.Ident); !ok || x.Name != testing || len(field.Names) != 1 {
+	if !isM(field.Type, testing) || len(field.Names) != 1 {
 		return ""
 	}
 	return field.Names[0].Name
@@ -257,5 +286,5 @@ func isTestName(name, prefix string) bool {
 // one. It exits with Run's code, so that failing to write the records fails
 // the run.
 func GeneratedTestMain(pkg, rtImport string) []byte {
-	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Run(m)) }\n")
+	return []byte("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(_gmrt.Exiting(m.Run())) }\n")
 }

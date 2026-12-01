@@ -369,7 +369,7 @@ func checkSwitching(t *testing.T, seed uint64) bool {
 		fmt.Fprintf(&mb, "\t\tdefault:\n\t\t\tfmt.Println(show(func() any { return ref.%s(%s) }))\n\t\t}\n", f.name, args)
 	}
 	mb.WriteString("\t}\n}\n\ntype all struct{}\n\nfunc (all) Run() int { inst(); return 0 }\n\n")
-	mb.WriteString("func main() {\n\tswitch os.Args[1] {\n\tcase \"inst\":\n\t\tinst()\n\tcase \"ref\":\n\t\tk, _ := strconv.Atoi(os.Args[2])\n\t\tsource(k)\n\tcase \"dry\":\n\t\tos.Exit(rt.Run(all{}))\n\t}\n}\n")
+	mb.WriteString("func main() {\n\tswitch os.Args[1] {\n\tcase \"inst\":\n\t\tinst()\n\tcase \"ref\":\n\t\tk, _ := strconv.Atoi(os.Args[2])\n\t\tsource(k)\n\tcase \"dry\":\n\t\tos.Exit(rt.Exiting(all{}.Run()))\n\t}\n}\n")
 
 	dir := t.TempDir()
 	for name, text := range map[string]string{

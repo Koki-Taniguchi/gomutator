@@ -426,7 +426,7 @@ func TestMain(m *testing.M) { m.Run() }
 	}
 	res := InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
 	out := string(res.Out)
-	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "_gmrt.Run(m)"} {
+	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "{defer _gmrt.Flush();  m.Run() }"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
@@ -520,6 +520,9 @@ func F(_gmk, _gmrt int) int { return _gmk + _gmrt }
 	}
 }
 
+// TestVariableReaders: a package-level variable that only its package reads,
+// through variables whose initializers only make their values, is local to
+// the functions that read them.
 func TestVariableReaders(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
@@ -533,19 +536,39 @@ var hidden = "h"
 
 var Shown = hidden
 
-var get = func(k string) int { return table[k] }
+var get = func(k string) int { return record(table[k]) }
+
+var idx = table["a"]
+
+var conv = int64(size)
+
+var limit = 42
+
+var registered = record(limit)
+
+var list = []int{1}
+
+var first = list[0]
 
 func Get(k string) int { return get(k) }
 
 func Size() int { return size }
+
+func record(n int) int { return n }
 `, nil)
 	scopes := map[string]Scope{}
 	for _, s := range res.Scopes {
 		scopes[s.Name] = s
 	}
 	tbl := scopes["var:table"]
-	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Get,p/p.go#Size" || strings.Join(tbl.Vars, ",") != "get,size,table" {
+	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Get,p/p.go#Size" || strings.Join(tbl.Vars, ",") != "conv,get,idx,size,table" {
 		t.Errorf("table: %+v", tbl)
+	}
+	// What a call is given, it can keep; an index of a slice can panic.
+	for _, name := range []string{"var:limit", "var:registered", "var:list", "var:first"} {
+		if sc, ok := scopes[name]; !ok || sc.Local {
+			t.Errorf("%s: %+v, found %v", name, sc, ok)
+		}
 	}
 	if u := scopes["var:unused"]; !u.Local || len(u.Readers) != 0 {
 		t.Errorf("unused: %+v", u)

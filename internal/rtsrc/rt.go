@@ -416,18 +416,43 @@ func recompute() {
 	_ = os.Setenv("GOMUTATOR_CREDIT", strings.Join(c, creditSep))
 }
 
-// Run replaces m.Run() in TestMain: it runs the tests and writes the dry run's records.
-func Run(m interface{ Run() int }) int {
-	code := m.Run()
-	if Dry && child == nil {
-		if err := flush(os.Getenv("GOMUTATOR_OUT")); err != nil {
-			_, _ = os.Stderr.WriteString("gomutator: " + err.Error() + "\n") // the exit code tells the same
-			if code == 0 {
-				code = 1
-			}
-		}
+// Flush is deferred at the start of TestMain: when TestMain returns, it
+// writes the dry run's records, with what its code after m.Run() reached.
+// A run whose records cannot be written fails.
+func Flush() {
+	if records() != nil {
+		exit(1)
+	}
+}
+
+// Exiting wraps the code of os.Exit in TestMain and in the functions TestMain
+// hands its *testing.M: it writes the dry run's records, and returns the code
+// to exit with (1 if they cannot be written and code is 0).
+func Exiting(code int) int {
+	if records() != nil && code == 0 {
+		return 1
 	}
 	return code
+}
+
+// flushOnce makes records write once: a TestMain that exits returns no more,
+// one that returns has its Flush deferred.
+var flushOnce = new(sync.Once)
+
+var flushErr error
+
+// records writes the dry run's records, once; an error is also reported on
+// stderr.
+func records() error {
+	if !Dry || child != nil {
+		return nil
+	}
+	flushOnce.Do(func() {
+		if flushErr = flush(os.Getenv("GOMUTATOR_OUT")); flushErr != nil {
+			_, _ = os.Stderr.WriteString("gomutator: " + flushErr.Error() + "\n") // the exit code tells the same
+		}
+	})
+	return flushErr
 }
 
 func flush(path string) error {

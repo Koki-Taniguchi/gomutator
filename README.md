@@ -195,11 +195,14 @@ is reported, so that the new mutant is looked at again. `--only` runs an accepte
 Hits are credited to every test that is running at the time (between entering
 the test and its cleanup, excluding the time a parallel test waits) and to
 tests that left goroutines behind; hits outside any test (package
-initialization, `TestMain`) are credited to all tests of the binary. The
-exception is the initializer of an unexported package-level variable: its
-mutants are credited to the tests that ran a function reading the variable
-(or a variable initialized from it), as long as no such function runs during
-initialization and no test file names the variable.
+initialization, `TestMain` before and after `m.Run()`) are credited to all
+tests of the binary. The exception is the initializer of an unexported
+package-level variable: its mutants are credited to the tests that ran a
+function reading the variable (or a variable initialized from it), as long as
+no such function runs during initialization, no test file names the variable,
+and the initializers only make their values (no call but a conversion, `len`
+and `cap`, nothing that can panic): a call can keep the value elsewhere, and
+a panic stops every test.
 
 ### Tests that share state
 

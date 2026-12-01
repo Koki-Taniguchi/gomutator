@@ -78,9 +78,14 @@ imports it, so all packages of one test binary share one state.
 
 Test files are instrumented too (syntactically): `Enter(t)` at the start of
 every function taking a `*testing.T` or `*testing.F`, `Pause(t)` before and
-`Enter(t)` after `t.Parallel()`, `EnterName` in examples, and `m.Run()` in
-`TestMain` replaced by `Run(m)`, which writes the records after the tests.
-A package without `TestMain` gets one through the overlay.
+`Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
+written when `TestMain` ends, so that they hold what its code after `m.Run()`
+reaches (a teardown that checks a result): `defer Flush()` at the start of
+`TestMain`, for one that returns, and the code of `os.Exit` wrapped in the
+runtime's `Exiting`, which writes them, in the functions given a `*testing.M`
+(`TestMain`, and a helper it runs the tests with). What runs outside any test, before or after them, is
+credited to every test of the binary. A package without `TestMain` gets one
+through the overlay.
 
 Processes the tests start: every test run gets the overlay in `GOFLAGS`, so
 a command a test builds with `go build` or `go run` contains the mutants and
