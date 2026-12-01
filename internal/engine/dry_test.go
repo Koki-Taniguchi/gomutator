@@ -72,6 +72,8 @@ func TestParseDry(t *testing.T) {
 		"S 0 1 1",
 		"H 5 0 1",
 		"H 0 0",
+		"H 0 -1 1", // indices are never negative
+		"I 0 -1 1",
 	)
 	dr, err := e.parseDry(path)
 	if err != nil {
@@ -97,8 +99,10 @@ func TestParseDry(t *testing.T) {
 			}
 		}
 	}
-	if len(dr.counts) != 1 || dr.counts["k1"] != 7 {
-		t.Errorf("counts %v, want k1: 7", dr.counts)
+	// Counted at the first mutant of a site, for all its mutants: H 0 1 2
+	// makes k1's count k2's too, H 0 3 9 the count of 3 k4's.
+	if fmt.Sprint(dr.counts) != "map[k1:7 k2:7 k4:1]" {
+		t.Errorf("counts %v", dr.counts)
 	}
 
 	write(path, "F 0 p/a.go", "T TestA", "H 0 0 1")

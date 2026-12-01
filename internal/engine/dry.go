@@ -275,6 +275,10 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
+	// The runtime counts a site's evaluations at its first mutant (C), and
+	// reaches the site's n mutants at once (H): width maps the first to n,
+	// so that every mutant of the site gets the count.
+	var width []map[int]int
 	cur := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
 	dr.tests[""] = cur
 	ended := false
@@ -293,6 +297,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			ks, ss := e.localKeys(rel)
 			keys = append(keys, ks)
 			scopes = append(scopes, ss)
+			width = append(width, map[int]int{})
 		case 'T':
 			name := strings.TrimPrefix(strings.TrimPrefix(line, "T"), " ")
 			if dr.tests[name] == nil {
@@ -324,6 +329,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 						cur.reached[k] = true
 					}
 				}
+				width[fi][l] = max(width[fi][l], int(n))
 			case 'I':
 				if k := key(l); k != "" {
 					cur.infected[k] = true
@@ -333,8 +339,10 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 					cur.scopes[scopes[fi][l]] = true
 				}
 			case 'C':
-				if k := key(l); k != "" {
-					dr.counts[k] += n
+				for i := l; i < l+max(width[fi][l], 1); i++ {
+					if k := key(i); k != "" {
+						dr.counts[k] += n
+					}
 				}
 			}
 		case 'E':
@@ -428,13 +436,13 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 			for _, dt := range cur {
 				switch kind {
 				case "H":
-					for i := l; i < l+n && i < len(keys[fi]); i++ {
+					for i := max(l, 0); i < l+n && i < len(keys[fi]); i++ {
 						if k := keys[fi][i]; k != "" {
 							dt.reached[k] = true
 						}
 					}
 				case "I":
-					if l < len(keys[fi]) && keys[fi][l] != "" {
+					if 0 <= l && l < len(keys[fi]) && keys[fi][l] != "" {
 						dt.infected[keys[fi][l]] = true
 					}
 				case "S":

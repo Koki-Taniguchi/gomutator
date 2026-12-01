@@ -646,3 +646,20 @@ func TestWorkspaceWritesOnlyTheCache(t *testing.T) {
 		t.Errorf("Double: %s", m.Status)
 	}
 }
+
+// TestHotSiteNotTimedOut: every mutant of a site evaluated more than the
+// least hit limit gets a limit from the site's count, not only the first.
+func TestHotSiteNotTimedOut(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\n" +
+			"func TestPos(t *testing.T) {\n\tfor i := range 1_000_010 {\n\t\t_ = Pos(i%2*2 - 1)\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, m := range res.Mutants {
+		if m.Func == "Pos" && m.Status == Timeout {
+			t.Errorf("%s %s: Timeout", m.Mutator, m.Replacement)
+		}
+	}
+}

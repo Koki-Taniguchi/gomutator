@@ -53,11 +53,13 @@ type fakeModule struct {
 	// first test run once, then passes.
 	noStart, flaky string
 	// onRun is called before each mutant run, with how many came before.
-	onRun   func(n int)
-	ctx     context.Context   // of the runs; Background if nil
-	env     map[string]string // what go env reports, besides GOMOD and the others
-	listErr string            // a package error go list reports for the packages given
-	changes *gitdiff.Changes  // what git diff reports; an error if nil
+	onRun func(n int)
+	// evaluations is how many times the dry run evaluates each site reached.
+	evaluations int
+	ctx         context.Context   // of the runs; Background if nil
+	env         map[string]string // what go env reports, besides GOMOD and the others
+	listErr     string            // a package error go list reports for the packages given
+	changes     *gitdiff.Changes  // what git diff reports; an error if nil
 
 	mu         sync.Mutex
 	e          *engine
@@ -85,7 +87,7 @@ const fakeModPath = "example.com/m"
 
 func newFake(t *testing.T, pkgs map[string]*fakePkg) *fakeModule {
 	t.Helper()
-	f := &fakeModule{t: t, root: t.TempDir(), pkgs: pkgs}
+	f := &fakeModule{t: t, root: t.TempDir(), pkgs: pkgs, evaluations: 1}
 	f.write("go.mod", "module "+fakeModPath+"\n\ngo 1.27\n")
 	for dir, p := range pkgs {
 		for name, src := range p.src {
@@ -393,6 +395,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 			}
 		}
 		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, full))
+		f.record(fmt.Sprintf("limit %s %s %s %s", m.Func, m.Mutator, m.Replacement, getenv("GOMUTATOR_HITLIMIT")))
 		f.mu.Lock()
 		n := f.mutantRuns
 		f.mutantRuns++
@@ -468,9 +471,13 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	}
 	calls := func(fns []string) {
 		for i, fs := range files {
-			for _, m := range fs.Mutants {
-				if m.Local >= 0 && slices.Contains(fns, m.Func) {
-					fmt.Fprintf(&b, "H %d %d 1\n", i, m.Local)
+			for _, st := range fakeSites(fs.Mutants) {
+				if !slices.Contains(fns, st[0].Func) {
+					continue
+				}
+				// As the runtime does: the site's mutants reached at once.
+				fmt.Fprintf(&b, "H %d %d %d\n", i, st[0].Local, len(st))
+				for _, m := range st {
 					if m.Weak {
 						fmt.Fprintf(&b, "I %d %d 1\n", i, m.Local)
 					}
@@ -502,11 +509,10 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 			}
 		}
 	}
+	// As the runtime does: a site's evaluations counted at its first mutant.
 	for i, fs := range files {
-		for _, m := range fs.Mutants {
-			if m.Local >= 0 {
-				fmt.Fprintf(&b, "C %d %d 1\n", i, m.Local)
-			}
+		for _, st := range fakeSites(fs.Mutants) {
+			fmt.Fprintf(&b, "C %d %d %d\n", i, st[0].Local, f.evaluations)
 		}
 	}
 	b.WriteString("E\n")
@@ -520,6 +526,30 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 		return err
 	}
 	return w.Close()
+}
+
+// fakeSites groups the mutants of a file that are left in by site: mutants
+// of one site have consecutive indices and the same position.
+func fakeSites(ms []instrument.Mutant) [][]instrument.Mutant {
+	var live []instrument.Mutant
+	for _, m := range ms {
+		if m.Local >= 0 {
+			live = append(live, m)
+		}
+	}
+	slices.SortFunc(live, func(a, b instrument.Mutant) int { return a.Local - b.Local })
+	var out [][]instrument.Mutant
+	for _, m := range live {
+		if n := len(out); n > 0 {
+			last := out[n-1][len(out[n-1])-1]
+			if last.Local+1 == m.Local && last.Line == m.Line && last.Col == m.Col && last.EndLine == m.EndLine && last.EndCol == m.EndCol {
+				out[n-1] = append(out[n-1], m)
+				continue
+			}
+		}
+		out = append(out, []instrument.Mutant{m})
+	}
+	return out
 }
 
 // calc is a package Add and Pos with tests that call both.

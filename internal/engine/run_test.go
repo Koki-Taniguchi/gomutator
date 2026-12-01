@@ -594,3 +594,19 @@ func TestLinkedPackagesRun(t *testing.T) {
 		t.Errorf("dry runs after util's edit: %v", f.ran("dry"))
 	}
 }
+
+// TestHitLimitsBySite: every mutant of a site gets the hit limit of the
+// site's evaluations in the dry run, which the runtime counts at the site's
+// first mutant.
+func TestHitLimitsBySite(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.evaluations = 50_000
+	f.mustRun(nil)
+	got := map[string]bool{}
+	for _, r := range f.ran("limit Pos ") {
+		got[r[strings.LastIndexByte(r, ' ')+1:]] = true
+	}
+	if fmt.Sprint(got) != "map[5000000:true]" {
+		t.Errorf("limits of Pos's mutants: %v", f.ran("limit Pos "))
+	}
+}
