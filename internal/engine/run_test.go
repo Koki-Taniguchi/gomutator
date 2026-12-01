@@ -327,3 +327,145 @@ func TestUnsavedCacheRun(t *testing.T) {
 		t.Errorf("warnings %q", again.Warnings)
 	}
 }
+
+// TestNarrowedRun: a slow test is first narrowed down to the subtests that
+// reach a mutant, after they pass on their own without it; a failure of a
+// subtest kills the mutant there.
+func TestNarrowedRun(t *testing.T) {
+	setSlowTest(t, 1)
+	p := calc()
+	p.src["calc_test.go"] += "\nfunc TestSlow(t *testing.T) {}\n"
+	p.durations["TestSlow"] = 2
+	p.subs = map[string][]fakeSub{"TestSlow": {
+		{name: "add", calls: []string{"Add"}, dur: 0.4},
+		{name: "pos", calls: []string{"Pos"}, dur: 0.3},
+		{name: "pos2", calls: []string{"Pos"}, dur: 0.3},
+		{name: "rest", dur: 0.9},
+	}}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		if m.Func == "Add" && m.Mutator == "ArithmeticOperator" {
+			return []string{"TestSlow"}
+		}
+		return nil
+	}
+	res := f.mustRun(func(c *Config) { c.Jobs = 1 })
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("a - b: %s", s)
+	}
+	runs := strings.Join(f.ran("run calc Add ArithmeticOperator a - b "), "; ")
+	if !strings.Contains(runs, "^TestSlow$/^(add)$") || strings.Contains(runs, "^(TestAdd|TestSlow)$") {
+		t.Errorf("a - b: %s", runs)
+	}
+	if base := strings.Join(f.ran("base"), "; "); !strings.Contains(base, "base calc ^TestSlow$/^(add)$ twins true") || !strings.Contains(base, "base calc ^TestSlow$/^(pos|pos2)$ twins true") {
+		t.Errorf("subtests run without a mutant: %s", base)
+	}
+	// A survivor is decided by the whole test after the narrowed run; the
+	// selection with the first subtest would take over half the test's time.
+	runs = strings.Join(f.ran("run calc Pos EqualityOperator a >= 0 "), "; ")
+	if !strings.Contains(runs, "^TestSlow$/^(pos|pos2)$") || !strings.Contains(runs, "^(TestSlow)$") || strings.Contains(runs, "add|pos") {
+		t.Errorf("a >= 0: %s", runs)
+	}
+	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
+		t.Errorf("a >= 0: %s", s)
+	}
+}
+
+// TestRunOptions: what the configuration passes to the instrumentation and
+// to the test binaries.
+func TestRunOptions(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	res := f.mustRun(func(c *Config) {
+		c.Short = true
+		c.ExcludeMutators = []string{"FnValue"}
+		c.Tags = "integration"
+	})
+	if len(f.ran("short calc")) == 0 || len(f.ran("short calc")) != len(f.ran("dry"))+len(f.ran("run ")) {
+		t.Errorf("-test.short in %d of %d runs", len(f.ran("short calc")), len(f.ran("dry"))+len(f.ran("run ")))
+	}
+	for _, m := range res.Mutants {
+		if m.Mutator == "FnValue" {
+			t.Errorf("an excluded mutator: %s %s", m.Func, m.Replacement)
+		}
+	}
+}
+
+// TestMissingOverlaysRun: instrumentation reused from the cache whose
+// overlay files are gone is done again.
+func TestMissingOverlaysRun(t *testing.T) {
+	p := calc()
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.fails = killAdd
+	f.mustRun(nil)
+	if err := os.RemoveAll(filepath.Join(f.root, ".gomutator", "overlay")); err != nil {
+		t.Fatal(err)
+	}
+	f.write("calc/calc_test.go", p.src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	res := f.mustRun(nil)
+	if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "overlay", "calc", "calc.go")); err != nil {
+		t.Error(err)
+	}
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("a - b: %s", s)
+	}
+}
+
+// TestLateCompileError: a site that stops compiling in a run that reuses
+// the cached instrumentation of its package is mapped by instrumenting the
+// package again.
+func TestLateCompileError(t *testing.T) {
+	other := &fakePkg{
+		src:   map[string]string{"other.go": "package other\n\nfunc Neg(x int) int { return -x }\n", "other_test.go": "package other\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	f.fails = killAdd
+	f.mustRun(nil)
+	// Only the other package changes; calc's instrumentation comes from the
+	// cache, then its binary is rebuilt (a changed test) and rejects a site.
+	f.write("other/other.go", "package other\n\nfunc Neg(x int) int { return 0 - x }\n")
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	f.compileError = "Pos EqualityOperator a >= 0"
+	res := f.mustRun(nil)
+	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != CompileError+"/" {
+		t.Errorf("the rejected site: %s", s)
+	}
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("another site: %s", s)
+	}
+}
+
+// TestGoFails: a go command that fails, or answers what cannot be read,
+// stops the run with what it said.
+func TestGoFails(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(args ...string) ([]byte, []byte, error)
+		err  string
+	}{
+		{"go env", func(args ...string) ([]byte, []byte, error) { return nil, []byte("no go"), errors.New("exit status 1") }, "go env -json GOMOD GOVERSION GOROOT GOMODCACHE: exit status 1\nno go"},
+		{"go env output", func(args ...string) ([]byte, []byte, error) { return []byte("{"), nil, nil }, "go env: unexpected end of JSON input"},
+		{"go list", nil, "go list: exit status 1\nbroken"},
+		{"go list output", nil, "go list output: "},
+	} {
+		f := newFake(t, map[string]*fakePkg{"calc": calc()})
+		cfg := Config{Dir: f.root, CacheDir: filepath.Join(f.root, ".gomutator"), Jobs: 1}
+		e := newEngine(cfg)
+		e.goRun = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+			if c.run != nil {
+				return c.run(args...)
+			}
+			if args[0] == "list" {
+				if c.name == "go list" {
+					return nil, []byte("broken"), errors.New("exit status 1")
+				}
+				return []byte("{\"ImportPath\": 1}"), nil, nil
+			}
+			return f.goRun(ctx, args...)
+		}
+		e.runBin = f.runBin
+		if _, err := e.run(context.Background()); err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}

@@ -59,11 +59,19 @@ type fakeModule struct {
 }
 
 type fakePkg struct {
-	src       map[string]string   // file name -> source, test files too
-	calls     map[string][]string // test -> functions it calls
-	init      []string            // functions the package initialization calls
-	links     []string            // other packages (directories) its test binary links
-	durations map[string]float64  // dry-run seconds by test
+	src       map[string]string    // file name -> source, test files too
+	calls     map[string][]string  // test -> functions it calls
+	init      []string             // functions the package initialization calls
+	links     []string             // other packages (directories) its test binary links
+	durations map[string]float64   // dry-run seconds by test
+	subs      map[string][]fakeSub // subtests by test
+}
+
+// fakeSub is a subtest: the functions it calls, its dry-run seconds.
+type fakeSub struct {
+	name  string
+	calls []string
+	dur   float64
 }
 
 const fakeModPath = "example.com/m"
@@ -310,14 +318,19 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		f.t.Error(err)
 	}
 	rel = filepath.ToSlash(rel)
-	filter := ".*"
+	filter, full, short := ".*", "", false
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
+			full = v
 			filter, _, _ = strings.Cut(v, "$/") // the top-level part of a subtest filter
 			if !strings.HasSuffix(filter, "$") {
 				filter += "$"
 			}
 		}
+		short = short || a == "-test.short"
+	}
+	if short {
+		f.record("short " + rel)
 	}
 	re := regexp.MustCompile(filter)
 	var run []string
@@ -348,6 +361,9 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 				res.exit = 1
 				continue
 			}
+			for _, sub := range f.pkgs[rel].subs[t] {
+				_, _ = fmt.Fprintf(w, "    --- PASS: %s/%s (%.2fs)\n", t, sub.name, sub.dur)
+			}
 			_, _ = fmt.Fprintf(w, "--- PASS: %s (%.2fs)\n", t, f.pkgs[rel].durations[t])
 		}
 	case getenv("GOMUTATOR_ACTIVE") != "":
@@ -359,7 +375,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 				m = x
 			}
 		}
-		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, filter))
+		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, full))
 		f.mu.Lock()
 		n := f.mutantRuns
 		f.mutantRuns++
@@ -382,6 +398,9 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		}
 		for _, t := range run {
 			if slices.Contains(failing, t) {
+				if subs := f.pkgs[rel].subs[t]; len(subs) > 0 {
+					_, _ = fmt.Fprintf(w, "    --- FAIL: %s/%s (0.00s)\n", t, subs[0].name)
+				}
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
 				res.exit = 1
 				break // -test.failfast
@@ -390,7 +409,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		}
 	default:
 		twins := getenv("GOMUTATOR_NOTWIN") == ""
-		f.record(fmt.Sprintf("base %s %s twins %v", rel, filter, twins))
+		f.record(fmt.Sprintf("base %s %s twins %v", rel, full, twins))
 		for _, t := range run {
 			if t == f.twinBreaks && twins {
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
@@ -435,8 +454,22 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	}
 	calls(p.init)
 	for _, t := range run {
+		// As the runtime credits them: the test with everything its
+		// subtests did, "t/" with its own code, each subtest.
+		all := slices.Clone(p.calls[t])
+		for _, sub := range p.subs[t] {
+			all = append(all, sub.calls...)
+		}
 		fmt.Fprintf(&b, "T %s\n", t)
-		calls(p.calls[t])
+		calls(all)
+		if subs := p.subs[t]; len(subs) > 0 {
+			fmt.Fprintf(&b, "T %s/\n", t)
+			calls(p.calls[t])
+			for _, sub := range subs {
+				fmt.Fprintf(&b, "T %s/%s\n", t, sub.name)
+				calls(sub.calls)
+			}
+		}
 	}
 	for i, fs := range files {
 		for _, m := range fs.Mutants {
