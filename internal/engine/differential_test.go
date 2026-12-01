@@ -11,19 +11,22 @@ import (
 	"time"
 )
 
-// TestCacheAgreesWithNoCache: after any sequence of edits that leave the
+// TestCacheAgreesWithNoCache: after a sequence of edits that leave the
 // tests passing, a run on the cache gives every mutant the verdict a run
 // without it gives. Each edit changes what some mutant's tests see only
 // through a channel the cache has to follow: a function only a mutant runs,
-// a file the tests read, which variable embeds which file, an example's
-// expected output; some set the modification time back. PBT_SEED picks
+// a file the tests read (not in testdata, which the test hash holds), one
+// only a mutant's run reads (and then panics),
+// which variable embeds which file, an example's expected output; some set
+// the modification time back. PBT_SEED picks
 // another sequence.
 func TestCacheAgreesWithNoCache(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
-		"calc/one.txt": "one",
-		"calc/two.txt": "two",
-		"calc/testdata/mode.txt": "a\n",
+		"calc/one.txt":  "one",
+		"calc/two.txt":  "two",
+		"calc/mode.txt": "a\n",
+		"calc/p.txt":    "a",
 		"calc/calc.go": `package calc
 
 import (
@@ -62,8 +65,20 @@ func G(x int) int {
 }
 
 func Mode() string {
-	b, _ := os.ReadFile("testdata/mode.txt")
+	b, _ := os.ReadFile("mode.txt")
 	return strings.TrimSpace(string(b))
+}
+
+// P reads p.txt only under a mutant (x == 0 -> x != 0), and then
+// panics on "a": the run ends before its test log is written.
+func P(x int) int {
+	if x == 0 {
+		if b, _ := os.ReadFile("p.txt"); string(b) == "a" {
+			panic("p.txt is a")
+		}
+		return 1
+	}
+	return 1
 }
 
 func Lines(up bool) string {
@@ -106,6 +121,12 @@ func TestTemp(t *testing.T) {
 	}
 }
 
+func TestP(t *testing.T) {
+	if P(1) != 1 {
+		t.Fatal("P(1)")
+	}
+}
+
 func TestG(t *testing.T) {
 	if G(1) != 1 {
 		t.Fatal("G(1)")
@@ -133,7 +154,8 @@ func ExampleLines() {
 	type toggle struct{ file, a, b string }
 	edits := []toggle{
 		{"calc/calc.go", "func hidden() int { return 2 }", "func hidden() int { return 1 }"},
-		{"calc/testdata/mode.txt", "a\n", "b\n"},
+		{"calc/mode.txt", "a\n", "b\n"},
+		{"calc/p.txt", "a", "b"},
 		{"calc/calc.go", "//go:embed one.txt\nvar A string\n\n//go:embed two.txt\nvar B string", "//go:embed two.txt\nvar A string\n\n//go:embed one.txt\nvar B string"},
 		{"calc/calc_test.go", "// Output:", "// Unordered output:"},
 	}
@@ -156,12 +178,17 @@ func ExampleLines() {
 			t.Fatal(err)
 		}
 	}
-	// Nothing changed: nothing runs again (no verdict here is Blind).
-	if res := run(t, dir, nil); res.Processes != 0 {
-		t.Errorf("a run with nothing changed started %d processes", res.Processes)
+	// Nothing changed: nothing runs again but P's mutants whose run panicked
+	// (Blind: its test log was not written).
+	for _, m := range run(t, dir, nil).Mutants {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && m.Func != "P" {
+			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
+		}
 	}
-	for step := range 8 {
-		e := edits[r.IntN(len(edits))]
+	// Every edit twice (there and back), in an order the seed picks.
+	order := append(r.Perm(len(edits)), r.Perm(len(edits))...)
+	for step, i := range order {
+		e := edits[i]
 		path := filepath.Join(dir, filepath.FromSlash(e.file))
 		st, err := os.Stat(path)
 		if err != nil {
