@@ -102,8 +102,10 @@ imports it, so all packages of one test binary share one state.
 Test files are instrumented too (syntactically): `Enter(t)` at the start of
 every function taking a `*testing.T` or `*testing.F` (spelled `*x.T` with x
 the testing import, `*T` under a dot import or for an alias the file
-declares; a test or fuzz target, which go test finds by `*T` or `*x.T`
-alone, always), `Pause(t)` before and
+declares, but where a declaration in a function hides the name, as the
+parser's resolution of the file shows: `type T = Other` in a test; a test
+or fuzz target, which go test finds by `*T` or `*x.T` alone, always),
+`Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of
@@ -121,7 +123,9 @@ runs `m.Run()` at the defer and `os.Exit` at the return; `defer m.Run()`
 runs it at the return). A `*testing.M` is what the file shows to be one,
 without type information: a parameter of that type (of a function or a
 literal), a variable declared with the type or with such a value
-(`m2 := m`), and `(*testing.M).Run`. A `TestMain` that ends another way (a
+(`m2 := m`), and `(*testing.M).Run`; the type of the package's `TestMain`
+parameter is one, whatever alias of another file it spells (`*M`): go test
+calls it with a `*testing.M`. A `TestMain` that ends another way (a
 helper of another package calling `os.Exit`), or that calls `m.Run()` where
 the file does not show it (a struct field, an interface, a helper of
 another package) and exits, which leaves the last example running for

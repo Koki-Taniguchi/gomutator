@@ -69,10 +69,10 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			osName = name
 		}
 	}
-	tt := testingTypesOf(f, testing)
+	decls := declsOf(f, src, off)
+	tt := testingTypesOf(f, testing, decls, off)
 	pfx := generatedPrefix(f, nil) // once: it walks the whole file
 	rt := pfx + "rt"
-	decls := declsOf(src)
 	var ins []insertion
 	add := func(at int, text string) {
 		ins = append(ins, insertion{at: at, end: at, text: text})
@@ -196,7 +196,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				called[sel] = true
 				add(off(n.Args[0].Pos()), rt+".Exiting(")
 				add(off(n.Args[0].End()), ")")
-			case mRun(sel, decls, tt, off) != "":
+			case mRun(sel, tt) != "":
 				called[sel] = true
 				add(off(n.Pos()), rt+".Ran(")
 				add(off(n.End()), ")")
@@ -210,7 +210,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				add(off(n.End()), ")")
 				break
 			}
-			switch k := mRun(n, decls, tt, off); k {
+			switch k := mRun(n, tt); k {
 			case "":
 			case "value":
 				add(off(n.Pos()), "func("+fn+" func() int) func() int { return func() int { return "+rt+".Ran("+fn+"()) } }(")
@@ -243,36 +243,71 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	return res
 }
 
-// declsOf returns, by their offset, the declarations (an *ast.Field for a
-// parameter) the identifiers of the file src (which parses) refer to among
-// the file's own, by the parser's resolution: go/types would need the
-// package. An import's name refers to none.
-func declsOf(src []byte) map[int]any {
-	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, "", src, 0)
-	out := map[int]any{}
+// declsOf returns, by their offset, the declarations of f (an *ast.Field
+// for a parameter, an *ast.AssignStmt for :=, an *ast.TypeSpec, ...) that its
+// identifiers refer to among the file's own, by the parser's resolution in a
+// parse of src of its own (f has none; go/types would need the package):
+// otherDecl for one f does not show so (a label, a range variable). An
+// import's name refers to none, nor does a name of another file.
+func declsOf(f *ast.File, src []byte, off func(token.Pos) int) map[int]any {
+	byName := map[int]ast.Node{} // f's declarations by the offsets of their names
 	ast.Inspect(f, func(n ast.Node) bool {
+		var names []*ast.Ident
+		switch d := n.(type) {
+		case *ast.Field:
+			names = d.Names
+		case *ast.ValueSpec:
+			names = d.Names
+		case *ast.TypeSpec:
+			names = []*ast.Ident{d.Name}
+		case *ast.FuncDecl:
+			names = []*ast.Ident{d.Name}
+		case *ast.AssignStmt:
+			if d.Tok == token.DEFINE {
+				for _, l := range d.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						names = append(names, id)
+					}
+				}
+			}
+		}
+		for _, id := range names {
+			byName[off(id.Pos())] = n
+		}
+		return true
+	})
+	fset := token.NewFileSet()
+	rf, _ := parser.ParseFile(fset, "", src, 0)
+	out := map[int]any{}
+	ast.Inspect(rf, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok && id.Obj != nil { //nolint:staticcheck // see above
-			out[fset.Position(id.Pos()).Offset] = id.Obj.Decl //nolint:staticcheck // see above
+			var d any = otherDecl{}
+			if n := byName[fset.Position(id.Obj.Pos()).Offset]; n != nil { //nolint:staticcheck // see above
+				d = n
+			}
+			out[fset.Position(id.Pos()).Offset] = d
 		}
 		return true
 	})
 	return out
 }
 
+// otherDecl is a declaration declsOf does not show.
+type otherDecl struct{}
+
 // mRun returns what sel is if it is the Run method of a *testing.M: "value"
 // for x.Run with x a *testing.M (isM), the type as the file spells it for
 // (*testing.M).Run, which takes one; "" for anything else, and for what the
 // file does not show to be one (a struct field, an interface, a variable of
 // another file).
-func mRun(sel *ast.SelectorExpr, decls map[int]any, tt testingTypes, off func(token.Pos) int) string {
+func mRun(sel *ast.SelectorExpr, tt testingTypes) string {
 	if sel.Sel.Name != "Run" {
 		return ""
 	}
 	if p, ok := sel.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "M" {
 		return types.ExprString(p.X)
 	}
-	if isM(sel.X, decls, tt, off, map[*ast.Ident]bool{}) {
+	if isM(sel.X, tt, map[*ast.Ident]bool{}) {
 		return "value"
 	}
 	return ""
@@ -282,13 +317,13 @@ func mRun(sel *ast.SelectorExpr, decls map[int]any, tt testingTypes, off func(to
 // information: a parameter of that type, a variable declared with it or
 // with such a value (m2 := m, var m3 = m2), in parentheses. seen holds the
 // names looked at, against a cycle in a file that does not compile.
-func isM(x ast.Expr, decls map[int]any, tt testingTypes, off func(token.Pos) int, seen map[*ast.Ident]bool) bool {
+func isM(x ast.Expr, tt testingTypes, seen map[*ast.Ident]bool) bool {
 	switch x := x.(type) {
 	case *ast.ParenExpr:
-		return isM(x.X, decls, tt, off, seen)
+		return isM(x.X, tt, seen)
 	case *ast.Ident:
 		var names, values []ast.Expr
-		switch d := decls[off(x.Pos())].(type) {
+		switch d := tt.decls[tt.off(x.Pos())].(type) {
 		case *ast.Field:
 			return tt.ptr(d.Type) == "M"
 		case *ast.ValueSpec:
@@ -308,7 +343,7 @@ func isM(x ast.Expr, decls map[int]any, tt testingTypes, off func(token.Pos) int
 		for i, n := range names {
 			if n, ok := n.(*ast.Ident); ok && n.Name == x.Name && !seen[n] {
 				seen[n] = true
-				return isM(values[i], decls, tt, off, seen)
+				return isM(values[i], tt, seen)
 			}
 		}
 	}
@@ -317,15 +352,21 @@ func isM(x ast.Expr, decls map[int]any, tt testingTypes, off func(token.Pos) int
 
 // testingTypes are a file's spellings of the testing package's T, F, M and
 // B, without type information: x.T with x the testing import's name, T
-// where testing is imported with a dot, and an alias the file declares of
-// one (type T = testing.T).
+// where testing is imported with a dot, an alias the file declares of one
+// (type T = testing.T), and the type of the package's TestMain parameter
+// (*M, *x.M), which go test calls with a *testing.M: an alias another file
+// declares. A name declared in a function (type T = Other) hides them, as the
+// parser's resolution shows (decls).
 type testingTypes struct {
-	pkg     string            // the testing import's name: "." for a dot import, "" for none
-	aliases map[string]string // an alias -> T, F, M or B
+	pkg       string                   // the testing import's name: "." for a dot import, "" for none
+	top       map[*ast.TypeSpec]string // the file's aliases -> T, F, M or B
+	elsewhere map[string]string        // M or x.M of TestMain, declared in another file -> M
+	decls     map[int]any              // declsOf
+	off       func(token.Pos) int      // the offsets of f's positions
 }
 
-func testingTypesOf(f *ast.File, pkg string) testingTypes {
-	tt := testingTypes{pkg: pkg, aliases: map[string]string{}}
+func testingTypesOf(f *ast.File, pkg string, decls map[int]any, off func(token.Pos) int) testingTypes {
+	tt := testingTypes{pkg: pkg, top: map[*ast.TypeSpec]string{}, elsewhere: map[string]string{}, decls: decls, off: off}
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)
 		if !ok || gd.Tok != token.TYPE {
@@ -334,8 +375,29 @@ func testingTypesOf(f *ast.File, pkg string) testingTypes {
 		for _, sp := range gd.Specs {
 			if ts := sp.(*ast.TypeSpec); ts.Assign.IsValid() {
 				if k := tt.name(ts.Type); k != "" {
-					tt.aliases[ts.Name.Name] = k
+					tt.top[ts] = k
 				}
+			}
+		}
+	}
+	for _, d := range f.Decls {
+		// The package's TestMain, as go test finds it (cmd/go/internal/load:
+		// TestMain taking *M or *x.M, not *T or *x.T).
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil || fd.Name.Name != "TestMain" || !oneStar(fd, "M") {
+			continue
+		}
+		switch x := fd.Type.Params.List[0].Type.(*ast.StarExpr).X.(type) {
+		case *ast.Ident:
+			switch d := decls[off(x.Pos())].(type) {
+			case nil:
+				tt.elsewhere[x.Name] = "M"
+			case *ast.TypeSpec:
+				tt.top[d] = "M"
+			}
+		case *ast.SelectorExpr:
+			if id, ok := x.X.(*ast.Ident); ok && id.Name != pkg {
+				tt.elsewhere[id.Name+"."+x.Sel.Name] = "M"
 			}
 		}
 	}
@@ -347,12 +409,21 @@ func (tt testingTypes) name(t ast.Expr) string {
 	k := ""
 	switch x := t.(type) {
 	case *ast.SelectorExpr:
-		if id, ok := x.X.(*ast.Ident); ok && id.Name == tt.pkg {
-			k = x.Sel.Name
+		if id, ok := x.X.(*ast.Ident); ok {
+			if id.Name == tt.pkg {
+				k = x.Sel.Name
+			} else {
+				k = tt.elsewhere[id.Name+"."+x.Sel.Name]
+			}
 		}
 	case *ast.Ident:
-		if k = tt.aliases[x.Name]; k == "" && tt.pkg == "." {
-			k = x.Name
+		switch d := tt.decls[tt.off(x.Pos())].(type) {
+		case nil: // of another file, or of the dot import
+			if k = tt.elsewhere[x.Name]; k == "" && tt.pkg == "." {
+				k = x.Name
+			}
+		case *ast.TypeSpec:
+			k = tt.top[d] // "" for one declared in a function
 		}
 	}
 	if k != "T" && k != "F" && k != "M" && k != "B" {

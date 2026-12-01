@@ -515,6 +515,47 @@ func goTest(t *testing.T, files map[string]string, dry bool) (out, entered, reco
 	return string(b), string(e), string(r), err
 }
 
+// TestRanWithAliasElsewhere: TestMain's *M, where M is an alias of
+// testing.M that another file of the package declares, or this one after
+// its use: m.Run() is noted each time, the method value's too, and the dry
+// run says it ran twice (R). The package's TestMain takes a *testing.M,
+// however the file spells it: go test calls it with one.
+func TestRanWithAliasElsewhere(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	main := "func TestMain(m *M) {\n\tr := m.Run\n\t_ = r()\n\tos.Exit(m.Run())\n}\n\nfunc TestA(t *testing.T) {}\n"
+	for name, files := range map[string]map[string]string{
+		"in another file": {
+			"p/main_test.go": "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" + main,
+			"p/m_test.go":    "package p\n\nimport \"testing\"\n\ntype M = testing.M\n",
+		},
+		"after its use": {
+			"p/main_test.go": "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" + main + "\ntype M = testing.M\n",
+		},
+	} {
+		for f, src := range files {
+			if out := instrumentTest(t, src).Out; out != nil {
+				files[f] = string(out)
+			}
+		}
+		out, notes, _, err := goTest(t, files, false)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if n := strings.Count(notes, rtsrc.RanMark+" 0\n"); n != 2 {
+			t.Errorf("%s: m.Run() noted %d times, want 2:\n%s", name, n, files["p/main_test.go"])
+		}
+		out, _, records, err := goTest(t, files, true)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if !strings.Contains("\n"+records, "\nR\n") {
+			t.Errorf("%s: the dry run's records do not say m.Run() ran twice:\n%s", name, records)
+		}
+	}
+}
+
 // TestMainTakingT: TestMain(t *testing.T), or of an alias of testing.T, is
 // a test for go test (cmd/go/internal/load: a TestMain that takes *T or
 // *x.T), not the package's TestMain: it gets Enter, not Flush, which wrote
@@ -552,5 +593,51 @@ func TestMainTakingT(t *testing.T) {
 		if _, z, _ := strings.Cut(records, "T TestZ\n"); !strings.HasPrefix(z, "S ") {
 			t.Errorf("TestZ reached nothing:\n%s", records)
 		}
+	}
+}
+
+// TestHiddenAlias: a declaration in a function hides the file's alias of
+// testing.T (type TT = Other), or the T of a dot import (type T = Other):
+// a parameter of that type is no *testing.T, and gets no Enter, which would
+// call its Name.
+func TestHiddenAlias(t *testing.T) {
+	other := "type Other int\n\nvar calls int\n\nfunc (*Other) Name() string { calls++; return \"\" }\n\n"
+	for _, src := range []string{
+		"package p\n\nimport \"testing\"\n\ntype TT = testing.T\n\n" + other + "func helper(t *TT) {}\n\n" +
+			"func TestZ(t *testing.T) {\n\thelper(t)\n\ttype TT = Other\n\tf := func(v *TT) {}\n\tf(new(TT))\n\tif calls != 0 {\n\t\tt.Fatal(\"Name called\", calls)\n\t}\n}\n",
+		"package p\n\nimport . \"testing\"\n\n" + other +
+			"func TestZ(t *T) {\n\ttype T = Other\n\tf := func(v *T) {}\n\tf(new(T))\n\tif calls != 0 {\n\t\tt.Fatal(\"Name called\", calls)\n\t}\n}\n",
+	} {
+		out := string(instrumentTest(t, src).Out)
+		if strings.Contains(out, ".Enter(v)") || !strings.Contains(out, ".Enter(t)") {
+			t.Errorf("Enter:\n%s", out)
+		}
+		if testing.Short() {
+			continue
+		}
+		got, _, _, err := goTest(t, map[string]string{"p/p_test.go": out, "p/zz_main_test.go": string(GeneratedTestMain("p", rtImport))}, true)
+		if err != nil {
+			t.Errorf("%v\n%s", err, got)
+		}
+	}
+}
+
+// TestTestFileNotFirst: a test file the engine parses after others, into
+// the same file set (its positions do not start at 1), is read as one that
+// comes first: the declarations a name refers to are those of the file
+// given, at its own offsets (m2 := m, then m2.Run()).
+func TestTestFileNotFirst(t *testing.T) {
+	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tm2 := m\n\tos.Exit(m2.Run())\n}\n"
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "p/a_test.go", "package p\n\nvar padding = 1\n", 0); err != nil {
+		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(fset, "p/p_test.go", src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport).Out)
+	if !strings.Contains(out, "_gmrt.Ran(m2.Run())") {
+		t.Errorf("m2.Run() not wrapped:\n%s", out)
 	}
 }
