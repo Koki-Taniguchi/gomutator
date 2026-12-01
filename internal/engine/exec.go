@@ -804,7 +804,8 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
-	if lock != nil && e.needsLock(pkg, names) {
+	held := lock != nil && e.needsLock(pkg, names)
+	if held {
 		lock.Lock()
 		defer lock.Unlock()
 	}
@@ -826,17 +827,49 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		e.unconfirmed.Add(1)
 	case v.passed != nil:
 		e.observe(pkg, secs, v.passed.elapsed)
-	case v.status == Killed && v.killer != "" && e.twinCaused(ctx, pkg, v.killer, worker, v.timeout):
-		// The copies failed the test, not the mutant: decide again without
-		// them (the lock, if any, is held).
-		return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
+	case v.status == Killed && v.killer != "":
+		caused, alone := e.twinCaused(ctx, pkg, v.killer, worker, v.timeout)
+		if caused {
+			// The copies failed the test, not the mutant: decide again
+			// without them (the lock, if any, is held).
+			return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
+		}
+		if !alone {
+			break
+		}
+		if all, allSecs := e.binaryTests(pkg); filter != runFilter(all) {
+			// The test fails on its own without the mutant: leaving out the
+			// tests that do not reach the mutant broke it (one prepares
+			// what it uses). All the binary's tests, which passed the dry
+			// run, decide; the lock is taken for them unless it is held.
+			if held {
+				lock = nil
+			}
+			return e.runMutant(ctx, j, pkg, all, runFilter(all), allSecs, worker, lock)
+		}
 	}
 	return v.status, v.killer, v.own
+}
+
+// binaryTests returns the top-level tests of pkg's binary and their dry-run
+// seconds.
+func (e *engine) binaryTests(pkg string) ([]string, float64) {
+	var names []string
+	secs := 0.0
+	for _, t := range e.next.Tests {
+		if t.Pkg == pkg {
+			names = append(names, t.Name)
+			secs += t.Duration
+		}
+	}
+	sort.Strings(names)
+	return names, secs
 }
 
 type twinCheck struct {
 	once   sync.Once
 	caused bool
+	alone  bool
 }
 
 // twinCaused reports whether test fails in pkg's binary without a mutant
@@ -844,15 +877,13 @@ type twinCheck struct {
 // a frame of its own with a name of its own, which a test can see (the
 // function of a log record's source, a caller a fixed number of frames up).
 // The dry run has no copies, so such a test passes there and fails in every
-// mutant run. The binary then runs without the copies from now on. Each test
+// mutant run. The binary then runs without the copies from now on. alone
+// reports that the test fails on its own without the copies too. Each test
 // is tried once per run.
-func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, timeout time.Duration) bool {
+func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, timeout time.Duration) (caused, alone bool) {
 	key := pkg + "\x00" + test
 	e.mu.Lock()
-	if e.noTwin[pkg] {
-		e.mu.Unlock()
-		return false
-	}
+	noTwin := e.noTwin[pkg] // the runs are already without copies
 	c := e.twinChecks[key]
 	if c == nil {
 		c = &twinCheck{}
@@ -865,14 +896,18 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 			return
 		}
 		r := e.runOn(ctx, worker, pkg, args, append(e.workerEnv(worker), "GOMUTATOR_NOTWIN=1"), timeout)
-		c.caused = r.err == nil && !r.timedOut && r.exit == 0
+		passed := r.err == nil && !r.timedOut && r.exit == 0
+		c.caused, c.alone = passed, !passed && r.err == nil
 	})
+	if noTwin {
+		return false, c.alone
+	}
 	if c.caused {
 		e.mu.Lock()
 		e.noTwin[pkg] = true
 		e.mu.Unlock()
 	}
-	return c.caused
+	return c.caused, c.alone
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.

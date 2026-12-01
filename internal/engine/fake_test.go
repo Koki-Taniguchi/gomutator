@@ -44,7 +44,10 @@ type fakeModule struct {
 	// twinBreaks is a test that fails while the uninstrumented copies of
 	// the functions (twins) run, with a mutant or without.
 	twinBreaks string
-	dryFails   []string // tests that fail in the dry run
+	// needs maps a test to one that must run before it (it prepares what
+	// the test uses): without it, the test fails, with a mutant or not.
+	needs    map[string]string
+	dryFails []string // tests that fail in the dry run
 	// compileError names a mutant ("Func Mutator Replacement") whose site
 	// the compiler rejects, until it is left out.
 	compileError string
@@ -430,6 +433,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		if getenv("GOMUTATOR_NOTWIN") == "" {
 			failing = append(failing, f.twinBreaks)
 		}
+		failing = append(failing, f.unprepared(run)...)
 		for _, t := range run {
 			if slices.Contains(failing, t) {
 				if subs := f.pkgs[rel].subs[t]; len(subs) > 0 {
@@ -445,7 +449,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		twins := getenv("GOMUTATOR_NOTWIN") == ""
 		f.record(fmt.Sprintf("base %s %s twins %v", rel, full, twins))
 		for _, t := range run {
-			if t == f.twinBreaks && twins {
+			if t == f.twinBreaks && twins || slices.Contains(f.unprepared(run), t) {
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
 				res.exit = 1
 				break
@@ -454,6 +458,18 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		}
 	}
 	return res
+}
+
+// unprepared returns the tests of run that fail for want of the test they
+// need before them.
+func (f *fakeModule) unprepared(run []string) []string {
+	var out []string
+	for i, t := range run {
+		if n, ok := f.needs[t]; ok && !slices.Contains(run[:i], n) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // dry writes the records of a dry run of the tests run of package rel to

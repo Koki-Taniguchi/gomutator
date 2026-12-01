@@ -245,7 +245,11 @@ kill, and the verdict would be cached. A failure that passes the second time
 is reported as a warning. When no test failed either time (the binary failed
 on its own), the same tests run without the mutant; if they fail too, the
 environment broke after the dry run, and the run stops instead of killing
-every mutant.
+every mutant. A test that failed is also run alone without the mutant, once
+per test and run (the same run tells whether the uninstrumented copies broke
+it); if it fails there too, leaving out the tests that do not reach the
+mutant broke it (an earlier test prepares what it uses), and all the
+binary's tests, which passed the dry run, decide the mutant.
 
 `--serial` packages never run two mutants at once (tests that share a fixed
 database name); `GOMUTATOR_WORKER` names the worker for tests that can use

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -639,5 +640,41 @@ func TestOptionsAfterCachedRun(t *testing.T) {
 	})
 	if len(f.ran("run ")) == 0 {
 		t.Error("another --worker-env ran no mutant")
+	}
+}
+
+// TestSelectionBreaksKiller: a test that fails on its own, without the
+// mutant, for want of a test that does not reach the mutant (one that
+// prepares what it uses) does not kill the mutant: all the binary's tests
+// decide.
+func TestSelectionBreaksKiller(t *testing.T) {
+	p := calc()
+	p.src["use_test.go"] = "package calc\n\nimport \"testing\"\n\nfunc TestPrep(t *testing.T) {}\n\nfunc TestUse(t *testing.T) {}\n"
+	p.calls["TestUse"] = []string{"Add"}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.needs = map[string]string{"TestUse": "TestPrep"}
+	res := f.mustRun(nil)
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Survived+"/" {
+		t.Errorf("a - b, which no test checks: %s", s)
+	}
+	if got := f.ran("run calc Add ArithmeticOperator a - b "); fmt.Sprint(got) != "[run calc Add ArithmeticOperator a - b ^(TestAdd|TestPos|TestPrep|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestAdd|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestAdd|TestUse)$]" {
+		t.Errorf("runs %q", got)
+	}
+
+	// TestUse, prepared, checks the sum.
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		if m.Func == "Add" && m.Mutator == "ArithmeticOperator" && slices.Contains(run, "TestPrep") {
+			return []string{"TestUse"}
+		}
+		return nil
+	}
+	res = f.mustRun(func(c *Config) { c.NoCache = true })
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("a - b, which TestUse checks: %s", s)
+	}
+	for _, m := range res.Mutants {
+		if m.Status == Killed && fmt.Sprint(m.KilledBy) != "["+fakeModPath+"/calc#TestUse]" {
+			t.Errorf("%s %s killed by %v", m.Func, m.Replacement, m.KilledBy)
+		}
 	}
 }

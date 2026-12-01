@@ -227,7 +227,9 @@ reach a mutant, alone or with a few others. A fixture computed once for the
 whole package (`sync.Once`) is credited to whichever test ran first; the
 others reach nothing, and a mutant only they would kill survives. State a
 test leaves behind for the next one makes its verdict depend on which tests
-ran before it. Set each test up on its own.
+ran before it: when a selected test fails on its own for want of it,
+gomutator falls back to all the binary's tests, which a surviving mutant
+pays for. Set each test up on its own.
 
 ### 10. Deterministic tests
 
