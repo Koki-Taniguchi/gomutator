@@ -75,6 +75,48 @@ func Int() S { return S{N: 0} }
 	}
 }
 
+// TestZeroBeforeWrites: x += y right after var x int is x = y only when
+// nothing writes x in between: not when y does, nor a later initializer of
+// the same var group.
+func TestZeroBeforeWrites(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func Rhs() int {
+	var x int
+	x += func() int { x = 10; return 2 }()
+	return x
+}
+
+func Group(y int) int {
+	var (
+		x int
+		_ = func() int { x = 10; return 0 }()
+	)
+	x += y
+	return x
+}
+
+func Pure(y int) int {
+	var (
+		x int
+		z = 1
+	)
+	x += y
+	return x + z
+}
+`, nil))
+	var assigned []string
+	for k := range got {
+		if strings.Contains(k, "|AssignmentOperator|") && strings.Contains(k, "|x = ") {
+			assigned = append(assigned, strings.Split(k, "|")[0])
+		}
+	}
+	slices.Sort(assigned)
+	if fmt.Sprint(assigned) != "[Group Rhs]" {
+		t.Errorf("x = y variants in %v, want Group Rhs", assigned)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.

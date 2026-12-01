@@ -525,7 +525,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		// count is of another type, and where it is the same: x &= 0 and
 		// x *= 0 of integers, x += y right after var x int (or string).
 		same := isInteger(lt) && (s.Tok == token.AND_ASSIGN || s.Tok == token.MUL_ASSIGN) && isZero(c.info.Types[s.Rhs[0]]) ||
-			(isInteger(lt) || allBasic(lt, types.IsString)) && (s.Tok == token.ADD_ASSIGN || s.Tok == token.OR_ASSIGN || s.Tok == token.XOR_ASSIGN) && c.zeroBefore(s, s.Lhs[0])
+			(isInteger(lt) || allBasic(lt, types.IsString)) && (s.Tok == token.ADD_ASSIGN || s.Tok == token.OR_ASSIGN || s.Tok == token.XOR_ASSIGN) && c.zeroBefore(s)
 		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN && !same {
 			add(token.ASSIGN)
 		}
@@ -748,12 +748,14 @@ func isZero(tv types.TypeAndValue) bool {
 	return tv.Value != nil && tv.Value.Kind() != constant.Unknown && constant.Sign(tv.Value) == 0
 }
 
-// zeroBefore reports whether the statement before s, in its list, declares
-// the variable x with its zero value: var x int, x := 0, x := "".
-func (c *collector) zeroBefore(s ast.Stmt, x ast.Expr) bool {
-	id, ok := x.(*ast.Ident)
+// zeroBefore reports whether x op= y (s) holds x's zero value as it adds y:
+// the statement before s, in its list, declares x with its zero value (var
+// x int, x := 0, x := ""), and nothing writes x since: y has no side
+// effects, nor has a later initializer of the same var declaration.
+func (c *collector) zeroBefore(s *ast.AssignStmt) bool {
+	id, ok := s.Lhs[0].(*ast.Ident)
 	obj := c.info.Uses[id]
-	if !ok || obj == nil {
+	if !ok || obj == nil || !c.sideEffectFree(s.Rhs[0]) {
 		return false
 	}
 	var list []ast.Stmt
@@ -765,7 +767,7 @@ func (c *collector) zeroBefore(s ast.Stmt, x ast.Expr) bool {
 	case *ast.CommClause:
 		list = p.Body
 	}
-	i := slices.Index(list, s)
+	i := slices.Index(list, ast.Stmt(s))
 	if i < 1 {
 		return false
 	}
@@ -779,10 +781,15 @@ func (c *collector) zeroBefore(s ast.Stmt, x ast.Expr) bool {
 	switch prev := list[i-1].(type) {
 	case *ast.DeclStmt:
 		if gd, ok := prev.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
-			for _, sp := range gd.Specs {
+			for k, sp := range gd.Specs {
 				vs := sp.(*ast.ValueSpec)
 				for j, n := range vs.Names {
 					if c.info.Defs[n] == obj {
+						for _, later := range gd.Specs[k+1:] {
+							if slices.ContainsFunc(later.(*ast.ValueSpec).Values, func(e ast.Expr) bool { return !c.sideEffectFree(e) }) {
+								return false
+							}
+						}
 						return len(vs.Values) == 0 || len(vs.Values) == len(vs.Names) && zero(vs.Values[j])
 					}
 				}
