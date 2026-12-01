@@ -77,8 +77,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   is variadic, so their calls have no `...`; each takes one argument at
   least, and each function left out one or two; `min` and `max` are predeclared (Go 1.21), so looking one
   up finds it or a declaration that hides it; and a qualified function's
-  package is the one its package name imports. In `fnValue`: a function
-  declaration's name defines a function (`_` too), and a function whose one
+  package is the one its package name imports. In `fnValue` and
+  `setReaders`: a function declaration's name defines a function, and each
+  name of a var declaration a variable (`_` too); a function whose one
   return is a constant has one result; the zero value of an error is `nil`.
   In `finalize`: an operand of `&&` or `||` has the type of the result (an
   untyped one takes it); an untyped operand of a shift is a constant

@@ -713,14 +713,41 @@ func Get(k string) int { return get(k) }
 func Size() int { return size }
 
 func record(n int) int { return n }
+
+func Zed() int { return table["z"] + table["y"] }
+
+func Abc() int { return table["a"] }
+
+var d1 = table["d"]
+
+var d2 = d1 + 1
+
+var d3 = d1 + 2
+
+var d4 = d2 + d3
+
+var _ = table["b"]
+
+var base = 1
+
+var loud = record(base)
+
+var calm = base + 1
 `, nil)
 	scopes := map[string]Scope{}
 	for _, s := range res.Scopes {
 		scopes[s.Name] = s
 	}
+	// Each reader and variable once (d4 is reached twice), sorted; _ is not
+	// a variable that is read.
 	tbl := scopes["var:table"]
-	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Get,p/p.go#Size" || strings.Join(tbl.Vars, ",") != "conv,get,idx,size,table" {
+	if !tbl.Local || strings.Join(tbl.Readers, ",") != "p/p.go#Abc,p/p.go#Get,p/p.go#Size,p/p.go#Zed" ||
+		strings.Join(tbl.Vars, ",") != "conv,d1,d2,d3,d4,get,idx,size,table" {
 		t.Errorf("table: %+v", tbl)
+	}
+	// One initializer that is not quiet is enough, before a quiet one.
+	if b := scopes["var:base"]; b.Local {
+		t.Errorf("base: %+v", b)
 	}
 	// What a call is given, it can keep; an index of a slice can panic, and
 	// so can 2 / zero, a mutant of 2 * zero.

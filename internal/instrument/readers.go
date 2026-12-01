@@ -19,22 +19,16 @@ import (
 // initializer of one of them does more than make its value (quiet): a call
 // can store the value elsewhere, and a panic stops every test.
 func setReaders(pkg *Package, cs []*collector) {
-	top := pkg.Types.Scope()
 	keyOf := map[ast.Node]string{}
-	refs := map[*types.Var][]ast.Node{} // variable -> declarations referring to it
+	// What each identifier refers to -> the declarations referring to it,
+	// once for each reference; only package-level variables are looked up.
+	refs := map[types.Object][]ast.Node{}
 	for _, c := range cs {
 		for i, d := range c.decls {
 			keyOf[d] = c.scopes[i].Key
-			seen := map[*types.Var]bool{}
 			ast.Inspect(d, func(n ast.Node) bool {
-				id, ok := n.(*ast.Ident)
-				if !ok {
-					return true
-				}
-				if v, ok := pkg.Info.Uses[id].(*types.Var); ok && v.Parent() == top && !seen[v] {
-					seen[v] = true
-					refs[v] = append(refs[v], d)
-				}
+				id, _ := n.(*ast.Ident)
+				refs[pkg.Info.Uses[id]] = append(refs[pkg.Info.Uses[id]], d)
 				return true
 			})
 		}
@@ -45,14 +39,13 @@ func setReaders(pkg *Package, cs []*collector) {
 			if !ok {
 				continue
 			}
+			// Each name of a var declaration defines a variable, _ too.
 			var queue []*types.Var
 			for _, id := range vs.Names {
-				if v, ok := pkg.Info.Defs[id].(*types.Var); ok {
-					queue = append(queue, v)
-				}
+				queue = append(queue, pkg.Info.Defs[id].(*types.Var))
 			}
 			local := quiet(pkg.Info, vs.Values)
-			readers := map[string]bool{}
+			var readers []string
 			seen := map[*types.Var]bool{}
 			var vars []string
 			for len(queue) > 0 {
@@ -72,13 +65,13 @@ func setReaders(pkg *Package, cs []*collector) {
 				for _, r := range refs[v] {
 					switch r := r.(type) {
 					case *ast.FuncDecl:
-						readers[keyOf[r]] = true
+						if k := keyOf[r]; !slices.Contains(readers, k) {
+							readers = append(readers, k)
+						}
 					case *ast.ValueSpec:
 						local = local && quiet(pkg.Info, r.Values)
 						for _, id := range r.Names {
-							if w, ok := pkg.Info.Defs[id].(*types.Var); ok {
-								queue = append(queue, w)
-							}
+							queue = append(queue, pkg.Info.Defs[id].(*types.Var))
 						}
 					}
 				}
@@ -88,9 +81,7 @@ func setReaders(pkg *Package, cs []*collector) {
 			}
 			sc := &c.scopes[i]
 			sc.Local = true
-			for k := range readers {
-				sc.Readers = append(sc.Readers, k)
-			}
+			sc.Readers = readers
 			sort.Strings(sc.Readers)
 			sort.Strings(vars)
 			sc.Vars = vars
