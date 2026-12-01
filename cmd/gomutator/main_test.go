@@ -200,7 +200,9 @@ func TestGate(t *testing.T) {
 		{report.Counts{Killed: 2499, NotInfected: 1, Score: 100}, options{minScore: 100}, exitGate, "score 100.0% (2499 of 2500 detected) is below -min-score 100.0%"},
 		{report.Counts{Killed: 2500}, options{minScore: 100}, exitOK, ""},
 		{report.Counts{NotReached: 1}, options{minScore: 0.01}, exitGate, "score 0.0% (0 of 1 detected) is below -min-score 0.0%"},
-		{report.Counts{CompileError: 1, Pending: 1, Ignored: 1}, options{minScore: 100}, exitOK, ""}, // no valid mutant
+		{report.Counts{CompileError: 1, Pending: 1, Ignored: 1}, options{minScore: 100}, exitOK, ""},    // no valid mutant
+		{report.Counts{Killed: 161, NotDetected: 89, Score: 64.4}, options{minScore: 64.4}, exitOK, ""}, // exactly 64.4%
+		{report.Counts{Killed: 160, NotDetected: 90, Score: 64}, options{minScore: 64.4}, exitGate, "score 64.0% (160 of 250 detected) is below -min-score 64.4%"},
 	} {
 		if code, msg := gate(c.counts, c.opts); code != c.code || msg != c.msg {
 			t.Errorf("%+v %+v: %d %q", c.counts, c.opts, code, msg)

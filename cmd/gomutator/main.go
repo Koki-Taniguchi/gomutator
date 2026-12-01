@@ -11,10 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -193,7 +195,10 @@ func gate(c report.Counts, opts options) (int, string) {
 		return exitGate, ""
 	}
 	detected := c.Killed + c.Timeout
-	if valid := detected + survived; valid > 0 && float64(detected)*100 < opts.minScore*float64(valid) {
+	// The threshold as the decimal written (64.4 is 644/10, not the float
+	// a little above it), against the exact ratio.
+	threshold, _ := new(big.Rat).SetString(strconv.FormatFloat(opts.minScore, 'g', -1, 64))
+	if valid := detected + survived; valid > 0 && big.NewRat(int64(detected)*100, int64(valid)).Cmp(threshold) < 0 {
 		return exitGate, fmt.Sprintf("score %.1f%% (%d of %d detected) is below -min-score %.1f%%", c.Score, detected, valid, opts.minScore)
 	}
 	return exitOK, ""
