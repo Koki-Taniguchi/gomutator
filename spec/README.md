@@ -166,7 +166,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   it: the records of a binary whose `TestMain` ends without reaching the
   runtime's final write (an `os.Exit` in a test file, or its return: a
   helper elsewhere calls `os.Exit`, or a test or example recovered an
-  `os.Exit(0)` and m.Run() was called outside the test files) stop where
+  `os.Exit(0)` and m.Run() was called outside the test files; or an
+  `os.Exit` in a test file after an `m.Run()` the test files do not show: a
+  struct field, an interface, a helper of another package, which leaves the
+  last example running) stop where
   they were last written (`Partial`), so the mutants its tests link are run.
   Nor does it carry over the coverage of a binary whose tests started
   instrumented processes, or whose `TestMain` called `m.Run()` twice

@@ -5,9 +5,14 @@ import (
 	"go/doc"
 	"go/parser"
 	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 // TestTestKind: which functions are tests, fuzz targets, benchmarks and
@@ -183,7 +188,7 @@ func BenchmarkHelper(n int) {}
 		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
-		"func deferred(m *tt.M) { defer func(_gmcode int) { sys.Exit(_gmrt.Exiting(_gmcode)) }(_gmrt.Ran(m.Run())); teardown() }\n\n" +
+		"func deferred(m *tt.M) { defer func(_gmf func(int)) func(int) { return func(_gmcode int) { _gmf(_gmrt.Exiting(_gmcode)) } }(sys.Exit)(_gmrt.Ran(m.Run())); teardown() }\n\n" +
 		"func direct(m *tt.M) { sys.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n\n" +
 		"func TestHelperProcess(t *tt.T) {_gmrt.Enter(t);  if sys.Getenv(\"X\") != \"\" { sys.Exit(_gmrt.Exiting(0)) } }\n\n" +
 		"func helper(w *strings.Builder, n int, t *tt.T) {_gmrt.Enter(t); }\n\n" +
@@ -389,5 +394,108 @@ func BenchmarkA(b *testing.B) {}
 		if instrumentTest(t, change).SupportHash == eh {
 			t.Errorf("same hash after:\n%s", change)
 		}
+	}
+}
+
+// TestRanEveryWay: the records are written as m.Run() returns and as the
+// test files call os.Exit however they call them: at once, through a
+// function value (r := m.Run, e := os.Exit), the call of a defer or go
+// statement (when it runs, not at the statement), a *testing.M the file
+// shows (a parameter of a function or a literal, a variable declared with
+// the type or with such a value), (*testing.M).Run, in a package variable's
+// function literal. The file is built and run: m.Run() is noted each time it
+// returns, and a deferred m.Run runs as TestMain returns.
+func TestRanEveryWay(t *testing.T) {
+	src := `package p
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+var run = func(m *testing.M) int { return m.Run() }
+
+var exit = func(code int) { os.Exit(code) }
+
+var gm *testing.M
+
+func TestMain(m *testing.M) {
+	defer m.Run()
+	fmt.Println("main")
+	r := m.Run
+	r()
+	m2 := m
+	m2.Run()
+	var m3 = (m2)
+	m3.Run()
+	var m4 *testing.M = m
+	m4.Run()
+	gm = m
+	gm.Run()
+	(m.Run)()
+	run(m)
+	(*testing.M).Run(m)
+	f := (*testing.M).Run
+	f(m)
+	func(mm *testing.M) { mm.Run() }(m)
+	if len(os.Args) < 0 {
+		go m.Run()
+		e := os.Exit
+		e(1)
+		defer os.Exit(2)
+		go os.Exit(3)
+		exit(4)
+	}
+}
+
+func Example() {
+	fmt.Println("a")
+	// Output: a
+}
+`
+	res := instrumentTest(t, src)
+	out := string(res.Out)
+	if n := strings.Count(out, ".Ran("); n != 12 {
+		t.Errorf("%d m.Run wrapped, want 12:\n%s", n, out)
+	}
+	if n := strings.Count(out, ".Exiting("); n != 4 {
+		t.Errorf("%d os.Exit wrapped, want 4:\n%s", n, out)
+	}
+	if testing.Short() {
+		t.Skip("builds a test")
+	}
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod":            "module example.com/m\n\ngo 1.27\n",
+		"p/p.go":            "package p\n",
+		"p/p_test.go":       out,
+		"gomutatorrt/rt.go": rtsrc.Source(),
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entered := filepath.Join(dir, "entered")
+	cmd := exec.Command("go", "test", "-v", "-count=1", "./p")
+	cmd.Dir = dir
+	cmd.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=", "GOMUTATOR_ENTERED="+entered)
+	got, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, got, out)
+	}
+	if !strings.HasPrefix(string(got), "main\n") {
+		t.Errorf("the deferred m.Run ran at the defer:\n%s", got)
+	}
+	notes, err := os.ReadFile(entered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(notes), rtsrc.RanMark+" 0\n"); n != 11 {
+		t.Errorf("m.Run() noted %d times, want 11:\n%s\n%s", n, notes, out)
 	}
 }

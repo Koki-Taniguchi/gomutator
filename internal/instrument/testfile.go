@@ -6,9 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,9 +48,9 @@ type insertion struct {
 // The dry run's records are written when TestMain ends, so that they hold
 // what its code after m.Run() reached: a deferred Flush for a TestMain that
 // returns, and the code of every os.Exit wrapped in the runtime's Exiting,
-// which writes them (when a deferred os.Exit runs, not at its defer). m.Run()
-// is wrapped in Ran, which writes the records so far, for a TestMain that
-// ends another way. It needs no type information.
+// which writes them. m.Run() is wrapped in Ran, which writes the records so
+// far, for a TestMain that ends another way (exits). It needs no type
+// information.
 func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
@@ -142,44 +142,6 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			res.HasTestMain = true
 			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
-		ms := mParams(fd.Type, tt)
-		// os.Exit of the import, m.Run of a *testing.M parameter: not of a
-		// declaration that hides the name.
-		osExit := func(call *ast.CallExpr) bool {
-			return isCall(call, []string{osName}, "Exit", 1) && decls[off(call.Fun.(*ast.SelectorExpr).X.Pos())] == nil
-		}
-		mRun := func(call *ast.CallExpr) bool {
-			if !isCall(call, ms, "Run", 0) {
-				return false
-			}
-			field, ok := decls[off(call.Fun.(*ast.SelectorExpr).X.Pos())].(*ast.Field)
-			return ok && tt.ptr(field.Type) == "M"
-		}
-		deferred := map[*ast.CallExpr]bool{}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.DeferStmt:
-				if osExit(n.Call) {
-					// A deferred call's argument is evaluated at the defer:
-					// the records are written when the call runs.
-					code := pfx + "code"
-					ins = append(ins, insertion{at: off(n.Call.Pos()), end: off(n.Call.Lparen) + 1,
-						text: "func(" + code + " int) { " + osName + ".Exit(" + rt + ".Exiting(" + code + ")) }("})
-					deferred[n.Call] = true
-				}
-			case *ast.CallExpr:
-				switch {
-				case deferred[n]:
-				case osExit(n):
-					add(off(n.Args[0].Pos()), rt+".Exiting(")
-					add(off(n.Args[0].End()), ")")
-				case mRun(n):
-					add(off(n.Pos()), rt+".Ran(")
-					add(off(n.End()), ")")
-				}
-			}
-			return true
-		})
 		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
@@ -207,6 +169,59 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			return true
 		})
 	}
+	// os.Exit and the Run method of a *testing.M (mRun), after the Enter and
+	// Flush at the start of a body, which go first where they meet. Called
+	// at once, the code is wrapped (os.Exit(Exiting(c)), Ran(m.Run()));
+	// anywhere else the function is, so that the wrapper runs as the call
+	// does: a function value (r := m.Run; r()), the call of a defer or go
+	// statement, which runs later than the statement.
+	osExit := func(sel *ast.SelectorExpr) bool {
+		x, ok := sel.X.(*ast.Ident)
+		return ok && x.Name == osName && sel.Sel.Name == "Exit" && decls[off(x.Pos())] == nil
+	}
+	later := map[*ast.CallExpr]bool{}
+	called := map[*ast.SelectorExpr]bool{}
+	fn, code, mv := pfx+"f", pfx+"code", pfx+"m"
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.DeferStmt:
+			later[n.Call] = true
+		case *ast.GoStmt:
+			later[n.Call] = true
+		case *ast.CallExpr:
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			switch {
+			case !ok || later[n]:
+			case osExit(sel) && len(n.Args) == 1:
+				called[sel] = true
+				add(off(n.Args[0].Pos()), rt+".Exiting(")
+				add(off(n.Args[0].End()), ")")
+			case mRun(sel, decls, tt, off) != "":
+				called[sel] = true
+				add(off(n.Pos()), rt+".Ran(")
+				add(off(n.End()), ")")
+			}
+		case *ast.SelectorExpr:
+			if called[n] {
+				break
+			}
+			if osExit(n) {
+				add(off(n.Pos()), "func("+fn+" func(int)) func(int) { return func("+code+" int) { "+fn+"("+rt+".Exiting("+code+")) } }(")
+				add(off(n.End()), ")")
+				break
+			}
+			switch k := mRun(n, decls, tt, off); k {
+			case "":
+			case "value":
+				add(off(n.Pos()), "func("+fn+" func() int) func() int { return func() int { return "+rt+".Ran("+fn+"()) } }(")
+				add(off(n.End()), ")")
+			default: // (*testing.M).Run, k the type as the file spells it
+				add(off(n.Pos()), "func("+fn+" func("+k+") int) func("+k+") int { return func("+mv+" "+k+") int { return "+rt+".Ran("+fn+"("+mv+")) } }(")
+				add(off(n.End()), ")")
+			}
+		}
+		return true
+	})
 	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
 	if len(ins) == 0 {
 		return res
@@ -245,31 +260,59 @@ func declsOf(src []byte) map[int]any {
 	return out
 }
 
-// mParams are the names of ft's *testing.M parameters.
-func mParams(ft *ast.FuncType, tt testingTypes) []string {
-	var names []string
-	if ft.Params == nil {
-		return nil
+// mRun returns what sel is if it is the Run method of a *testing.M: "value"
+// for x.Run with x a *testing.M (isM), the type as the file spells it for
+// (*testing.M).Run, which takes one; "" for anything else, and for what the
+// file does not show to be one (a struct field, an interface, a variable of
+// another file).
+func mRun(sel *ast.SelectorExpr, decls map[int]any, tt testingTypes, off func(token.Pos) int) string {
+	if sel.Sel.Name != "Run" {
+		return ""
 	}
-	for _, field := range ft.Params.List {
-		if tt.ptr(field.Type) == "M" {
-			for _, n := range field.Names {
-				names = append(names, n.Name)
+	if p, ok := sel.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "M" {
+		return types.ExprString(p.X)
+	}
+	if isM(sel.X, decls, tt, off, map[*ast.Ident]bool{}) {
+		return "value"
+	}
+	return ""
+}
+
+// isM reports whether the file shows x to be a *testing.M, without type
+// information: a parameter of that type, a variable declared with it or
+// with such a value (m2 := m, var m3 = m2), in parentheses. seen holds the
+// names looked at, against a cycle in a file that does not compile.
+func isM(x ast.Expr, decls map[int]any, tt testingTypes, off func(token.Pos) int, seen map[*ast.Ident]bool) bool {
+	switch x := x.(type) {
+	case *ast.ParenExpr:
+		return isM(x.X, decls, tt, off, seen)
+	case *ast.Ident:
+		var names, values []ast.Expr
+		switch d := decls[off(x.Pos())].(type) {
+		case *ast.Field:
+			return tt.ptr(d.Type) == "M"
+		case *ast.ValueSpec:
+			if d.Type != nil {
+				return tt.ptr(d.Type) == "M"
+			}
+			for _, n := range d.Names {
+				names = append(names, n)
+			}
+			values = d.Values
+		case *ast.AssignStmt: // :=
+			names, values = d.Lhs, d.Rhs
+		}
+		if len(names) != len(values) {
+			return false
+		}
+		for i, n := range names {
+			if n, ok := n.(*ast.Ident); ok && n.Name == x.Name && !seen[n] {
+				seen[n] = true
+				return isM(values[i], decls, tt, off, seen)
 			}
 		}
 	}
-	return names
-}
-
-// isCall reports whether call is x.name(...) with n arguments, x one of xs
-// (an import named _ or . is not used so).
-func isCall(call *ast.CallExpr, xs []string, name string, n int) bool {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != name || len(call.Args) != n {
-		return false
-	}
-	x, ok := sel.X.(*ast.Ident)
-	return ok && slices.Contains(xs, x.Name)
+	return false
 }
 
 // testingTypes are a file's spellings of the testing package's T, F, M and

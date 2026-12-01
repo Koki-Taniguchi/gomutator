@@ -99,34 +99,51 @@ func E() {
 	}
 }
 
-// TestMParams: the names of a function's *testing.M parameters, under the
-// name testing is imported as (. for a dot import), or an alias of the file.
-func TestMParams(t *testing.T) {
-	for _, c := range []struct{ params, testing, want string }{
-		{"m *testing.M", "testing", "[m]"},
-		{"mm *tt.M", "tt", "[mm]"},
-		{"m *testing.M", "tt", "[]"},
-		{"*testing.M", "testing", "[]"},
-		{"m testing.M", "testing", "[]"},
-		{"m *testing.T", "testing", "[]"},
-		{"m *M", "testing", "[]"},
-		{"m *M", ".", "[m]"},
-		{"m *testing.M", ".", "[]"},
-		{"m *Main", "testing", "[m]"}, // type Main = testing.M
-		{"a, b *testing.M", "testing", "[a b]"},
-		{"n int, m *testing.M", "testing", "[m]"},
-		{"", "testing", "[]"},
+// TestIsM: which names the file shows to be a *testing.M: parameters, under
+// the name testing is imported as (. for a dot import), or an alias of the
+// file; variables declared with the type, or with such a value. Not what it
+// does not show: a struct field, an interface, a name of another file.
+func TestIsM(t *testing.T) {
+	for _, c := range []struct{ params, body, testing, want string }{
+		{"m *testing.M", "", "testing", "[m]"},
+		{"mm *tt.M", "", "tt", "[mm]"},
+		{"m *testing.M", "", "tt", "[]"},
+		{"*testing.M", "", "testing", "[]"},
+		{"m testing.M", "", "testing", "[]"},
+		{"m *testing.T", "", "testing", "[]"},
+		{"m *M", "", "testing", "[]"},
+		{"m *M", "", ".", "[m]"},
+		{"m *testing.M", "", ".", "[]"},
+		{"m *Main", "", "testing", "[m]"}, // type Main = testing.M
+		{"a, b *testing.M", "", "testing", "[a b]"},
+		{"n int, m *testing.M", "", "testing", "[m]"},
+		{"", "", "testing", "[]"},
+		{"m *testing.M", "m2 := m; var m3 = (m2); var m4 *testing.M; n, m5 := 1, m", "testing", "[m m2 m3 m4 m5]"},
+		{"m *testing.M", "m2, ok := any(m).(*testing.M); _ = ok", "testing", "[m]"},
+		{"m *testing.M", "var i interface{ Run() int } = m; s := struct{ m *testing.M }{m}; m2 := s.m; m3 := other", "testing", "[m]"},
+		{"m *testing.M", "m2 := *m; m3 := &m2", "testing", "[m]"},
 	} {
 		alias := c.testing + ".M"
 		if c.testing == "." {
 			alias = "M"
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\ntype Main = "+alias+"\n\nfunc run("+c.params+") {}\n", 0)
+		src := "package p\n\ntype Main = " + alias + "\n\nfunc run(" + c.params + ") { " + c.body + " }\n"
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "x_test.go", src, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprint(mParams(f.Decls[1].(*ast.FuncDecl).Type, testingTypesOf(f, c.testing))); got != c.want {
-			t.Errorf("run(%s) with testing as %s: %s, want %s", c.params, c.testing, got, c.want)
+		tt, decls := testingTypesOf(f, c.testing), declsOf([]byte(src))
+		off := func(p token.Pos) int { return fset.Position(p).Offset }
+		var got []string
+		ast.Inspect(f.Decls[1], func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && decls[off(id.Pos())] != nil && !slices.Contains(got, id.Name) && isM(id, decls, tt, off, map[*ast.Ident]bool{}) {
+				got = append(got, id.Name)
+			}
+			return true
+		})
+		if fmt.Sprint(got) != c.want {
+			t.Errorf("run(%s) { %s } with testing as %s: %v, want %s", c.params, c.body, c.testing, got, c.want)
 		}
 	}
 }

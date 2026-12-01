@@ -101,12 +101,22 @@ written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of
 `TestMain`, for one that returns, and the code of every `os.Exit` of the test
 files (the `os` import's, not a local name that hides it) wrapped in the
-runtime's `Exiting`, which writes them (a deferred
-`os.Exit(m.Run())` becomes a deferred function that does so when it runs:
-the argument of a deferred call is evaluated at the defer). `m.Run()` is
-wrapped in `Ran`, which writes the records so far marked provisional, for a
-`TestMain` that ends another way (a helper of another package calling
-`os.Exit`): its binary collects coverage again on every run, the verdicts
+runtime's `Exiting`, which writes them. `m.Run()` is wrapped in `Ran`,
+which writes the records so far marked provisional. Called at once, the
+code is wrapped (`os.Exit(Exiting(c))`, `Ran(m.Run())`); anywhere else the
+function is, so that the wrapper runs when the call does: a function value
+(`r := m.Run; os.Exit(r())`, `e := os.Exit`), the call of a defer or go
+statement, which runs later than the statement (`defer os.Exit(m.Run())`
+runs `m.Run()` at the defer and `os.Exit` at the return; `defer m.Run()`
+runs it at the return). A `*testing.M` is what the file shows to be one,
+without type information: a parameter of that type (of a function or a
+literal), a variable declared with the type or with such a value
+(`m2 := m`), and `(*testing.M).Run`. A `TestMain` that ends another way (a
+helper of another package calling `os.Exit`), or that calls `m.Run()` where
+the file does not show it (a struct field, an interface, a helper of
+another package) and exits, which leaves the last example running for
+`Exiting`, leaves the records provisional: its binary collects coverage
+again on every run, the verdicts
 of mutants its tests cover are not reused, with a warning, and its mutants
 are run with its tests rather than decided "not reached" or "not infected"
 from a coverage that may stop short (nor does an unchanged run skip it). An
