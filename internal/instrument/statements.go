@@ -256,12 +256,16 @@ func (c *collector) besideError(e ast.Expr) bool {
 		return false
 	}
 	sig := c.enclosingSig()
-	if sig == nil || sig.Results().Len() != len(ret.Results) {
+	if sig == nil || sig.Results().Len() != len(ret.Results) || sig == c.fnSig && ioCount[c.scopeName[strings.LastIndexByte(c.scopeName, '.')+1:]] {
 		return false
 	}
 	last := ret.Results[len(ret.Results)-1]
 	return last != e && isError(sig.Results().At(sig.Results().Len()-1).Type()) && c.notNilError(last)
 }
+
+// ioCount are the functions of the io interfaces whose count holds with the
+// error (io.Reader: n bytes read, then io.EOF).
+var ioCount = map[string]bool{"Read": true, "ReadAt": true, "Write": true, "WriteAt": true, "WriteString": true, "ReadFrom": true, "WriteTo": true}
 
 func isError(t types.Type) bool {
 	return types.Identical(t, types.Universe.Lookup("error").Type())

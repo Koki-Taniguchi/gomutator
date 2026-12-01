@@ -383,7 +383,8 @@ func Init(f func() error) error {
 // TestLiteralsBesideErrors: a literal returned with an error that is not nil
 // (a new one, a package-level variable, any inside if err != nil) is not
 // mutated: a caller that checks the error does not look at it. Beside an
-// error that may be nil, a nil error or a bool, it is.
+// error that may be nil, a nil error or a bool, it is; so is the count of an
+// io method (Read), which holds with the error.
 func TestLiteralsBesideErrors(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
@@ -432,6 +433,15 @@ type E struct{}
 func (*E) Error() string { return "" }
 
 func wrap(err error) error { return err }
+
+type R struct{}
+
+func (R) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 1, errEmpty
+	}
+	return 0, nil
+}
 `, nil)
 	byLine := map[int]int{}
 	for _, m := range res.Mutants {
@@ -440,7 +450,7 @@ func wrap(err error) error { return err }
 			byLine[m.Line]++
 		}
 	}
-	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true} {
+	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true, 53: true} {
 		if (byLine[line] > 0) != want {
 			t.Errorf("line %d: %d literal mutants, want some: %v", line, byLine[line], want)
 		}

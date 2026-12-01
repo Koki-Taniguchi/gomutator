@@ -112,7 +112,9 @@ Literals returned beside an error that is not nil are not mutated: a caller
 that checks the error never looks at them. The error is known not to be nil
 when it is new (`errors.New`, `fmt.Errorf`, a composite literal), a
 package-level variable (`io.EOF`), or returned inside `if err != nil`;
-`return 0, err` after `err := f()` alone may return the 0, and is mutated. Constant
+`return 0, err` after `err := f()` alone may return the 0, and is mutated.
+So is the count of an io method (`Read`, `Write`, …), which holds with the
+error (`return n, io.EOF`). Constant
 expressions are not mutated (a constant context cannot hold a switch), nor
 are the calls of `defer` and `go` statements themselves (their arguments are
 evaluated where the statement runs). Bodies that must end a
