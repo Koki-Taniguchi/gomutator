@@ -248,6 +248,40 @@ func I() float64 { return 1000000000000000000000 }
 	}
 }
 
+// TestNotNilOfOtherReceiver: inside if a.Err != nil, b.Err is another error
+// (the same field of another variable): what is returned beside it is
+// mutated; beside a.Err it is not.
+func TestNotNilOfOtherReceiver(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type Box struct{ Err error }
+
+func Other(a, b Box) (int, error) {
+	if a.Err != nil {
+		return 7, b.Err
+	}
+	return 0, nil
+}
+
+func Same(a Box) (int, error) {
+	if a.Err != nil {
+		return 7, a.Err
+	}
+	return 0, nil
+}
+`, nil))
+	var ms []string
+	for k := range got {
+		if strings.Contains(k, "|NumberLiteral|7|") {
+			ms = append(ms, k)
+		}
+	}
+	slices.Sort(ms)
+	if fmt.Sprint(ms) != "[Other|NumberLiteral|7|6 Other|NumberLiteral|7|8]" {
+		t.Errorf("variants of 7 %v", ms)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.

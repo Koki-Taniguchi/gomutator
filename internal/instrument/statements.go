@@ -320,7 +320,7 @@ func (c *collector) notNilError(x ast.Expr) bool {
 		case nil, *ast.FuncDecl, *ast.FuncLit:
 			return false
 		case *ast.IfStmt:
-			if c.parent(up-1) == p.Body && slices.ContainsFunc(c.notNilChecked(p.Cond), func(v types.Object) bool { return c.mentions(x, v) }) {
+			if c.parent(up-1) == p.Body && slices.ContainsFunc(c.notNilChecked(p.Cond), func(v ast.Expr) bool { return c.mentions(x, v) }) {
 				return true
 			}
 		}
@@ -358,8 +358,8 @@ func (c *collector) packageVar(id *ast.Ident) bool {
 }
 
 // notNilChecked returns the errors that cond holds only where they are not
-// nil (err != nil, or a && with it).
-func (c *collector) notNilChecked(cond ast.Expr) []types.Object {
+// nil (err != nil, a.Err != nil, or a && with it).
+func (c *collector) notNilChecked(cond ast.Expr) []ast.Expr {
 	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
 	if !ok {
 		return nil
@@ -376,26 +376,38 @@ func (c *collector) notNilChecked(cond ast.Expr) []types.Object {
 			return nil
 		}
 		switch x := ast.Unparen(x).(type) {
-		case *ast.Ident:
-			return []types.Object{c.info.Uses[x]}
-		case *ast.SelectorExpr:
-			return []types.Object{c.info.Uses[x.Sel]}
+		case *ast.Ident, *ast.SelectorExpr:
+			return []ast.Expr{x}
 		}
 	}
 	return nil
 }
 
-// mentions reports whether e refers to v (not nil).
-func (c *collector) mentions(e ast.Expr, v types.Object) bool {
+// mentions reports whether e refers to the error v (an operand
+// notNilChecked returns).
+func (c *collector) mentions(e ast.Expr, v ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		id, _ := n.(*ast.Ident)
-		if c.info.Uses[id] == v {
+		if x, ok := n.(ast.Expr); ok && c.sameVar(x, v) {
 			found = true
 		}
 		return true
 	})
 	return found
+}
+
+// sameVar reports whether x and y name the same variable, or the same field
+// of one: a.Err is a.Err, not b.Err.
+func (c *collector) sameVar(x, y ast.Expr) bool {
+	switch x := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		y, ok := ast.Unparen(y).(*ast.Ident)
+		return ok && c.info.Uses[x] != nil && c.info.Uses[x] == c.info.Uses[y]
+	case *ast.SelectorExpr:
+		y, ok := ast.Unparen(y).(*ast.SelectorExpr)
+		return ok && c.info.Uses[x.Sel] == c.info.Uses[y.Sel] && c.sameVar(x.X, y.X)
+	}
+	return false
 }
 
 // notOtherCase drops the variants of a literal in a switch's case list that
