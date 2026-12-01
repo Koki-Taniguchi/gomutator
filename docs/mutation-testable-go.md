@@ -250,3 +250,7 @@ code that only does I/O is a sign the decision is still inside it
 - In CI, `--since` the merge base: only the changed lines' mutants run.
 - Day to day, `--short` with the cache: the fast tests decide.
 - Now and then, a full run, and the accepted file reviewed.
+- Keep working while a long run goes on in a copy (`git worktree add`): the
+  test binaries are built at the start, but they read `testdata` as it is
+  when they run. A golden file rewritten mid-run fails a test without any
+  mutant, and gomutator stops (exit 4) rather than kill every mutant after.
