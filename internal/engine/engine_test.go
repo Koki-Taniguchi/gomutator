@@ -385,6 +385,7 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 }
 
 func TestSlowTestNarrowedToSubtests(t *testing.T) {
+	setSlowTest(t, 0.25) // the fixture's tests sleep a quarter of a second
 	dir := fixture(t, "slow")
 	var log strings.Builder
 	res := run(t, dir, func(c *Config) { c.Log = &log })
@@ -402,6 +403,13 @@ func TestSlowTestNarrowedToSubtests(t *testing.T) {
 			t.Errorf("%s %s: %s, want %s", c.fn, c.replacement, m.Status, c.status)
 		}
 	}
+}
+
+// setSlowTest lowers the duration from which a test is slow, for the test.
+func setSlowTest(t *testing.T, secs float64) {
+	old := slowTest
+	slowTest = secs
+	t.Cleanup(func() { slowTest = old })
 }
 
 func TestResultLines(t *testing.T) {
@@ -464,13 +472,16 @@ func TestPipeHeldByAnotherGroup(t *testing.T) {
 	if _, err := exec.LookPath("perl"); err != nil {
 		t.Skip("needs perl to leave a process in another group")
 	}
+	old := waitDelay
+	waitDelay = 100 * time.Millisecond
+	t.Cleanup(func() { waitDelay = old })
 	bin := filepath.Join(t.TempDir(), "p.test")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 10' &\necho ok\n"), 0o755); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 3' &\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
 	r := runProcess(context.Background(), bin, nil, filepath.Dir(bin), nil, 10*time.Second)
-	if took := time.Since(start); took > 8*time.Second || r.exit != 0 || r.err != nil {
+	if took := time.Since(start); took > 2*time.Second || r.exit != 0 || r.err != nil {
 		t.Errorf("took %s, exit %d, err %v", took, r.exit, r.err)
 	}
 }

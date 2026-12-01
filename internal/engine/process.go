@@ -76,6 +76,10 @@ func (w *lineWriter) line(s string) {
 	}
 }
 
+// waitDelay is how long the output pipes of an exited test binary are waited
+// for; a variable for the tests.
+var waitDelay = 2 * time.Second
+
 // runProcess runs a test binary. A timeout of 0 means none. On timeout the
 // whole process group is killed, so that processes the tests started go too.
 func runProcess(ctx context.Context, bin string, args []string, dir string, env []string, timeout time.Duration) *procResult {
@@ -89,7 +93,7 @@ func runProcess(ctx context.Context, bin string, args []string, dir string, env 
 	setProcessGroup(cmd)
 	// A process the tests started in another process group can keep the
 	// output pipes open after the binary is gone; do not wait for it.
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = waitDelay
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		res.err = err
