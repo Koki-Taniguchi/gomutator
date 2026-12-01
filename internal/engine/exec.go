@@ -16,7 +16,6 @@ import (
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
-	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 type coverage struct {
@@ -818,39 +817,30 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		lock.Lock()
 		defer lock.Unlock()
 	}
-	for range 2 {
-		r := e.runOn(ctx, worker, pkg, args, env, timeout)
-		switch {
-		case r.err != nil && ctx.Err() != nil:
-			return Pending, "", false
-		case r.err != nil:
-			// The binary did not start or could not be waited for: that says
-			// nothing about the mutant, and the run stops with the error.
-			e.mu.Lock()
-			if e.procErr == nil {
-				e.procErr = fmt.Errorf("running %s: %w", e.bins[pkg], r.err)
-			}
-			e.mu.Unlock()
-			return Pending, "", false
-		case r.timedOut:
-			timeout *= 3
-			continue
-		case r.exit == rtsrc.HitLimitExit:
-			return Timeout, "", false
-		case r.exit == 0:
-			e.observe(pkg, secs, r.elapsed)
-			return Survived, "", false
-		default:
-			status, killer, own := e.confirmKill(ctx, r, pkg, args, env, timeout, worker)
-			if status == Killed && killer != "" && e.twinCaused(ctx, pkg, killer, worker, timeout) {
-				// The copies failed the test, not the mutant: decide again
-				// without them (the lock, if any, is held).
-				return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
-			}
-			return status, killer, own
+	run := func(mutant bool, timeout time.Duration) *procResult {
+		if !mutant {
+			return e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
 		}
+		return e.runOn(ctx, worker, pkg, args, env, timeout)
 	}
-	return Timeout, "", false
+	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
+	switch {
+	case v.stop != nil:
+		e.mu.Lock()
+		if e.procErr == nil {
+			e.procErr = v.stop
+		}
+		e.mu.Unlock()
+	case v.unconfirmed:
+		e.unconfirmed.Add(1)
+	case v.passed != nil:
+		e.observe(pkg, secs, v.passed.elapsed)
+	case v.status == Killed && v.killer != "" && e.twinCaused(ctx, pkg, v.killer, worker, v.timeout):
+		// The copies failed the test, not the mutant: decide again without
+		// them (the lock, if any, is held).
+		return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
+	}
+	return v.status, v.killer, v.own
 }
 
 type twinCheck struct {
@@ -892,49 +882,6 @@ func (e *engine) twinCaused(ctx context.Context, pkg, test string, worker int, t
 		e.mu.Unlock()
 	}
 	return c.caused
-}
-
-// confirmKill decides a run of a mutant that failed. A failure can come from
-// outside the mutant: a flaky test, a port or a database connection another
-// worker holds, a TestMain that could not set up. So the run is repeated, and
-// only a failure that happens again kills the mutant. When no test failed
-// either time, the binary failed on its own; the tests then run without the
-// mutant, and if they fail too, the environment broke: the run stops instead
-// of killing every mutant.
-func (e *engine) confirmKill(ctx context.Context, r *procResult, pkg string, args, env []string, timeout time.Duration, worker int) (status, killer string, own bool) {
-	stop := func(err error) (string, string, bool) {
-		e.mu.Lock()
-		if e.procErr == nil {
-			e.procErr = err
-		}
-		e.mu.Unlock()
-		return Pending, "", false
-	}
-	again := e.runOn(ctx, worker, pkg, args, env, timeout)
-	switch {
-	case again.err != nil && ctx.Err() != nil:
-		return Pending, "", false
-	case again.err != nil:
-		return stop(fmt.Errorf("running %s: %w", e.bins[pkg], again.err))
-	case !again.timedOut && again.exit == 0:
-		e.unconfirmed.Add(1)
-		return Survived, "", false
-	}
-	failed := r
-	if len(failed.failed) == 0 {
-		failed = again
-	}
-	if len(failed.failed) == 0 {
-		base := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
-		if ctx.Err() != nil {
-			return Pending, "", false
-		}
-		if base.err != nil || base.timedOut || base.exit != 0 {
-			return stop(fmt.Errorf("%s: %w now, outside any test (exit %d)\n%s", pkg, ErrBaseline, base.exit, base.tail()))
-		}
-		return Killed, "", false
-	}
-	return Killed, failed.failed[0], len(failed.subFailed) == 0
 }
 
 // restoreFromSnapshot sets up the packages from the cached instrumentation.
