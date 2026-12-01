@@ -206,13 +206,16 @@ Mutants run cheapest first on `-j` workers. Each run selects its tests with
 and `-test.failfast`. Since `-test.run` keeps the declaration order, the tests
 are split into processes by the chance of an early kill: the previous killer
 alone, then the tests that killed other mutants of the same function (known
-from the snapshot or found earlier in this run), then the tests under 0.1
-second together, then those under a second, then each slower test alone,
-shortest first (but together for a binary whose startup, such as a
-`TestMain` that sets a database up, takes as long as the shortest of them: a
-process per test would cost more than the order saves). Within a step, each
-binary's tests run in one process, the cheapest binary first (not in the
-order of the package names). The text report gives how many processes a run
+from the snapshot or found earlier in this run), then the others cheapest
+first in batches that double: a batch takes the next tests while their
+dry-run time stays within what the batches before it cost (their tests and
+their processes' startup), or within a process's startup, whichever is more
+(gomagi runs its tests in batches that double too). A kill by a cheap test
+comes after little work, a survivor starts a process per doubling rather than
+per test, and tests that cost less than a process's startup (unit tests, or
+any behind a `TestMain` that sets a database up) run together. Within a
+batch, each binary's tests run in one process, the cheapest binary first (not
+in the order of the package names). The text report gives how many processes a run
 started. One 40-second
 test in a package no longer runs for a mutant that a 0.1-second test kills,
 nor do a binary's half-second end-to-end tests, declared first, for a mutant

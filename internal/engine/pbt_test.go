@@ -7,6 +7,8 @@ import (
 	mrand "math/rand"
 	"math/rand/v2"
 	"os"
+	"slices"
+	"sort"
 	"strconv"
 	"testing"
 	"testing/quick"
@@ -176,4 +178,67 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 	}
 	c.Rand = mrand.New(mrand.NewSource(seed))
 	return &c
+}
+
+// TestDoublingBatches: the batches take the tests cheapest first, each test
+// once; a batch takes as many as fit within what the batches before it cost
+// (their tests and their processes' startup) or a process's startup, and at
+// least one.
+func TestDoublingBatches(t *testing.T) {
+	f := func(seed uint64) bool {
+		r := rand.New(rand.NewPCG(seed, 0))
+		tests := map[string]*TestState{}
+		bins := map[string]*BinaryState{}
+		var ids []string
+		for i := range r.IntN(20) {
+			pkg := fmt.Sprintf("p%d", r.IntN(3))
+			id := testID(pkg, fmt.Sprintf("Test%d", i))
+			tests[id] = &TestState{Pkg: pkg, Duration: float64(r.IntN(50)) / 10}
+			ids = append(ids, id)
+			if r.IntN(2) == 0 {
+				bins[pkg] = &BinaryState{Startup: float64(r.IntN(30)) / 10}
+			}
+		}
+		startup := func(id string) float64 {
+			if b := bins[tests[id].Pkg]; b != nil {
+				return max(b.Startup, processStart)
+			}
+			return processStart
+		}
+		var flat []string
+		spent := 0.0
+		batches := doubling(ids, tests, bins)
+		for k, b := range batches {
+			limit := max(spent, startup(b[0]))
+			secs := 0.0
+			started := map[string]bool{}
+			for _, id := range b {
+				secs += tests[id].Duration
+				if !started[tests[id].Pkg] {
+					started[tests[id].Pkg] = true
+					spent += startup(id)
+				}
+			}
+			if len(b) == 0 || len(b) > 1 && secs > limit {
+				t.Logf("seed %d: batch %d %v takes %.1fs, limit %.1fs", seed, k, b, secs, limit)
+				return false
+			}
+			if k+1 < len(batches) && secs+tests[batches[k+1][0]].Duration <= limit {
+				t.Logf("seed %d: batch %d %v left out %s, which fits", seed, k, b, batches[k+1][0])
+				return false
+			}
+			spent += secs
+			flat = append(flat, b...)
+		}
+		want := slices.Clone(ids)
+		sort.SliceStable(want, func(a, b int) bool { return tests[want[a]].Duration < tests[want[b]].Duration })
+		if !slices.Equal(flat, want) {
+			t.Logf("seed %d: batches %v, want the tests in order %v", seed, batches, want)
+			return false
+		}
+		return true
+	}
+	if err := quick.Check(f, quickConfig(t, quick.Config{MaxCount: 500})); err != nil {
+		t.Error(err)
+	}
 }

@@ -321,10 +321,11 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 	for _, r := range e.plan(j) {
 		got = append(got, r.pkg+":"+strings.Join(r.names, ","))
 	}
-	// The quick test first, alone; then the fast tests, the cheaper binary
-	// first; then the slow tests one by one, but for those of a binary whose
-	// startup takes as long as the shortest of them, together.
-	want := "m/p:TestKiller m/p:TestSib m/p:TestUnit m/q:TestQ m/p:TestA,TestB m/p:TestMid m/r:TestR1,TestR2 m/p:TestSlow"
+	// After the killer and the siblings, the tests that together take less
+	// than m/p's startup in one process each binary, the cheaper binary
+	// first; then batches that double, each costing about what the ones
+	// before did: one test each here, cheapest first.
+	want := "m/p:TestKiller m/p:TestSib m/q:TestQ m/p:TestUnit,TestA,TestB m/p:TestMid m/r:TestR1 m/p:TestSlow m/r:TestR2"
 	if strings.Join(got, " ") != want {
 		t.Errorf("plan = %s\nwant   %s", strings.Join(got, " "), want)
 	}

@@ -676,7 +676,7 @@ func TestSelectionBreaksKiller(t *testing.T) {
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Survived+"/" {
 		t.Errorf("a - b, which no test checks: %s", s)
 	}
-	if got := f.ran("run calc Add ArithmeticOperator a - b "); fmt.Sprint(got) != "[run calc Add ArithmeticOperator a - b ^(TestAdd|TestPos|TestPrep|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestAdd|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestAdd|TestUse)$]" {
+	if got := f.ran("run calc Add ArithmeticOperator a - b "); fmt.Sprint(got) != "[run calc Add ArithmeticOperator a - b ^(TestAdd|TestPos|TestPrep|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$ run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$]" {
 		t.Errorf("runs %q", got)
 	}
 

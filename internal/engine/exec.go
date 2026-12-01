@@ -522,15 +522,11 @@ func (e *engine) plan(j *job) []testRun {
 // planRuns orders the runs of a mutant's tests cands so that a likely killer
 // runs first and an expensive test runs only when the cheaper ones did not
 // kill it: the previous killer, the siblings (tests that killed other
-// mutants of the same function), the quick tests (under a tenth of a slow
-// test), the other fast tests, then the slow tests one by one, shortest
-// first. The tests of one binary in a step run together in one process, the
-// cheapest binary first: a process runs its tests in the order of the
+// mutants of the same function), then the others in batches that double
+// (doubling). The tests of one binary in a step run together in one process,
+// the cheapest binary first: a process runs its tests in the order of the
 // source, so a unit test that kills the mutant at once must not wait behind
-// slower tests, of its own binary or of another. A binary whose startup
-// (TestMain, a database to set up) takes as long as the shortest of its slow
-// tests runs them together: a process per test would cost more than the
-// order saves.
+// slower tests, of its own binary or of another.
 func planRuns(cands []string, killer string, siblings []string, tests map[string]*TestState, bins map[string]*BinaryState) []testRun {
 	done := map[string]bool{}
 	var runs []testRun
@@ -564,35 +560,59 @@ func planRuns(cands []string, killer string, siblings []string, tests map[string
 		add([]string{killer})
 	}
 	add(siblings)
-	var quick, fast, slow []string
+	var rest []string
 	for _, id := range cands {
-		switch d := tests[id].Duration; {
-		case d < slowTest/10:
-			quick = append(quick, id)
-		case d < slowTest:
-			fast = append(fast, id)
-		default:
-			slow = append(slow, id)
+		if !done[id] {
+			rest = append(rest, id)
 		}
 	}
-	add(quick)
-	add(fast)
-	sort.SliceStable(slow, func(a, b int) bool { return tests[slow[a]].Duration < tests[slow[b]].Duration })
-	for _, id := range slow {
-		t := tests[id]
-		if b := bins[t.Pkg]; b != nil && b.Startup >= t.Duration {
-			var same []string
-			for _, o := range slow {
-				if tests[o].Pkg == t.Pkg {
-					same = append(same, o)
-				}
-			}
-			add(same)
-			continue
-		}
-		add([]string{id})
+	for _, batch := range doubling(rest, tests, bins) {
+		add(batch)
 	}
 	return runs
+}
+
+// processStart is what starting a test binary costs at least, when the dry
+// run measured less.
+const processStart = 0.05
+
+// doubling splits tests into batches that double, cheapest first: a batch
+// takes the next tests while their dry-run time stays within what the
+// batches before it cost together (their tests and their processes'
+// startup), or within the startup of a process, whichever is more. A kill by
+// a cheap test then comes after little work, a survivor starts a process per
+// doubling rather than per test, and tests that cost less than a process's
+// startup (unit tests, or any behind a TestMain that sets a database up) run
+// together.
+func doubling(ids []string, tests map[string]*TestState, bins map[string]*BinaryState) [][]string {
+	ids = slices.Clone(ids)
+	sort.SliceStable(ids, func(a, b int) bool { return tests[ids[a]].Duration < tests[ids[b]].Duration })
+	startup := func(id string) float64 {
+		if b := bins[tests[id].Pkg]; b != nil {
+			return max(b.Startup, processStart)
+		}
+		return processStart
+	}
+	var out [][]string
+	spent := 0.0
+	for i := 0; i < len(ids); {
+		limit := max(spent, startup(ids[i]))
+		var batch []string
+		secs := 0.0
+		started := map[string]bool{}
+		for i < len(ids) && (len(batch) == 0 || secs+tests[ids[i]].Duration <= limit) {
+			if p := tests[ids[i]].Pkg; !started[p] {
+				started[p] = true
+				spent += startup(ids[i])
+			}
+			secs += tests[ids[i]].Duration
+			batch = append(batch, ids[i])
+			i++
+		}
+		spent += secs
+		out = append(out, batch)
+	}
+	return out
 }
 
 func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[string]*sync.Mutex) *MutantState {
