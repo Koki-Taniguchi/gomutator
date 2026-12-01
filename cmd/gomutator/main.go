@@ -107,6 +107,8 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	fs.IntVar(&cfg.Jobs, "j", 0, "parallel mutant runs (default GOMAXPROCS)")
 	fs.IntVar(&cfg.TestCPU, "test-cpu", 0, "CPUs (GOMAXPROCS, -test.cpu) of each test process of a mutant run (default all): with -j, at most j × `n` busy")
 	fs.StringVar(&cfg.Since, "since", "", "run and report only the mutants in git diff `ref`")
+	var shard string
+	fs.StringVar(&shard, "shard", "", "run and report only part `k/n` of the mutants (1 <= k <= n; split by mutant id), as one of n CI jobs")
 	fs.Var(&only, "only", "run and report only this mutant `id` (repeatable; a unique prefix is enough)")
 	fs.Var(&reporters, "reporter", "text, json (mutation.json, mutation-testing-elements schema v2) or agent (JSON on stdout); repeatable")
 	fs.StringVar(&opts.reportDir, "report-dir", "", "directory for mutation.json (default <cache-dir>/report)")
@@ -135,6 +137,12 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 		return cfg, opts, exitError, false
 	}
 	cfg.Patterns = fs.Args()
+	if shard != "" {
+		if _, err := fmt.Sscanf(shard, "%d/%d", &cfg.Shard, &cfg.Shards); err != nil || cfg.Shard < 1 || cfg.Shard > cfg.Shards || fmt.Sprintf("%d/%d", cfg.Shard, cfg.Shards) != shard {
+			_, _ = fmt.Fprintf(stderr, "gomutator: -shard %q: want k/n with 1 <= k <= n\n", shard)
+			return cfg, opts, exitError, false
+		}
+	}
 	cfg.Only, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.AridCallees, cfg.ExcludeMutators = only, serial, serialOn, workerEnv, arid, exclude
 	for _, m := range exclude {
 		if !slices.Contains(instrument.Mutators, m) {

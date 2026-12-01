@@ -275,3 +275,18 @@ func TestRunErrors(t *testing.T) {
 		t.Errorf("baseline: exit %d", code)
 	}
 }
+
+// TestShardFlag: -shard k/n with 1 <= k <= n, nothing else.
+func TestShardFlag(t *testing.T) {
+	var stderr strings.Builder
+	cfg, _, _, ok := parseArgs([]string{"-shard", "2/3"}, &stderr)
+	if !ok || cfg.Shard != 2 || cfg.Shards != 3 {
+		t.Errorf("2/3: ok %v, shard %d/%d, %s", ok, cfg.Shard, cfg.Shards, stderr.String())
+	}
+	for _, bad := range []string{"0/2", "3/2", "a/b", "1/2x", "1", "-1/2"} {
+		stderr.Reset()
+		if _, _, code, ok := parseArgs([]string{"-shard", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "want k/n") {
+			t.Errorf("%q: ok %v, code %d, %q", bad, ok, code, stderr.String())
+		}
+	}
+}

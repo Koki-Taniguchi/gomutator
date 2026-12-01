@@ -750,3 +750,38 @@ func TestSinceRunsLess(t *testing.T) {
 		t.Errorf("dry runs after: %v", f.ran("dry"))
 	}
 }
+
+// TestShardRuns: the shards of a run split its mutants by id: each is in
+// scope in exactly one, which runs only its own.
+func TestShardRuns(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.mustRun(func(c *Config) { c.NoCache = true })
+	all := len(f.ran("run "))
+	inScope := map[string]int{}
+	ran := 0
+	for k := 1; k <= 2; k++ {
+		res := f.mustRun(func(c *Config) { c.NoCache, c.Shard, c.Shards = true, k, 2 })
+		if res.Shard != fmt.Sprintf("%d/2", k) {
+			t.Errorf("shard %q", res.Shard)
+		}
+		n := 0
+		for _, m := range res.Mutants {
+			if m.InScope {
+				inScope[m.Key]++
+				n++
+			}
+		}
+		if n == 0 || n == len(res.Mutants) {
+			t.Errorf("shard %d/2: %d of %d mutants", k, n, len(res.Mutants))
+		}
+		ran += len(f.ran("run "))
+	}
+	for k, n := range inScope {
+		if n != 1 {
+			t.Errorf("%s in %d shards", k, n)
+		}
+	}
+	if ran != all {
+		t.Errorf("the shards ran %d mutant runs, the whole run %d", ran, all)
+	}
+}

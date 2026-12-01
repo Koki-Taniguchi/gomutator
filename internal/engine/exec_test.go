@@ -376,3 +376,21 @@ func TestNarrowings(t *testing.T) {
 		}
 	}
 }
+
+// TestInShard: every key is in exactly one shard of n; all are without
+// shards.
+func TestInShard(t *testing.T) {
+	for _, key := range []string{"0000000000000000", "ffffffffffffffff", "3b8e90fa25604366", "12345678"} {
+		for _, n := range []int{2, 3, 7} {
+			in := 0
+			for k := 1; k <= n; k++ {
+				if inShard(key, k, n) {
+					in++
+				}
+			}
+			if in != 1 || !inShard(key, 1, 1) || !inShard(key, 0, 0) {
+				t.Errorf("%s in %d of %d shards", key, in, n)
+			}
+		}
+	}
+}

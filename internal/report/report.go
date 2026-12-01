@@ -112,6 +112,9 @@ func Text(out io.Writer, r *engine.Result) error {
 	case r.Since != "":
 		scope = fmt.Sprintf(" (in git diff %s)", r.Since)
 	}
+	if r.Shard != "" && !r.Only {
+		scope += fmt.Sprintf(" (shard %s)", r.Shard)
+	}
 	fmt.Fprintf(w, "gomutator %s: %d mutants%s\n", engine.Version, c.Mutants, scope)
 	fmt.Fprintf(w, "  killed %d, timeout %d, not detected %d, not infected %d, not reached %d, compile error %d",
 		c.Killed, c.Timeout, c.NotDetected, c.NotInfected, c.NotReached, c.CompileError)

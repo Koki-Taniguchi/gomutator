@@ -231,6 +231,14 @@ func TestTextWhole(t *testing.T) {
 	if first, _, _ := strings.Cut(b.String(), "\n"); first != "gomutator "+engine.Version+": 4 mutants" {
 		t.Errorf("first line %q", first)
 	}
+	r.Since, r.Shard = "main", "2/4"
+	b.Reset()
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(b.String(), "\n"); first != "gomutator "+engine.Version+": 4 mutants (in git diff main) (shard 2/4)" {
+		t.Errorf("first line with a shard %q", first)
+	}
 }
 
 // TestCountWithoutMutants: no percentage without mutants to divide by.

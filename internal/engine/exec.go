@@ -155,14 +155,27 @@ func (e *engine) resolveOnly() (map[string]bool, error) {
 	return only, nil
 }
 
-func inScope(m *instrument.Mutant, changes *gitdiff.Changes, only map[string]bool) bool {
+func (e *engine) inScope(m *instrument.Mutant, changes *gitdiff.Changes, only map[string]bool) bool {
 	if only != nil {
 		return only[m.Key]
+	}
+	if !inShard(m.Key, e.cfg.Shard, e.cfg.Shards) {
+		return false
 	}
 	if changes != nil {
 		return changes.Touches(m.File, m.Line, m.EndLine)
 	}
 	return true
+}
+
+// inShard reports whether the mutant with key falls in shard k of n (k from
+// 1): every mutant does without shards.
+func inShard(key string, k, n int) bool {
+	if n <= 1 {
+		return true
+	}
+	v, _ := strconv.ParseUint(key[:min(len(key), 8)], 16, 32)
+	return int(v%uint64(n)) == k-1
 }
 
 func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bool {
@@ -242,7 +255,7 @@ func (e *engine) cachedVerdicts(changes *gitdiff.Changes) bool {
 	e.fingerprint()
 	cov := e.coverageIndex()
 	for _, m := range e.allMutants() {
-		if _, ok := e.accepted[m.Key]; ok || m.CompileError || !inScope(&m, changes, nil) {
+		if _, ok := e.accepted[m.Key]; ok || m.CompileError || !e.inScope(&m, changes, nil) {
 			continue
 		}
 		st := e.next.Mutants[m.Key]
@@ -304,7 +317,7 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 		_, accepted := e.accepted[k]
 		sh := e.scopeHash[m.Scope]
 		f := mutantFacts{
-			inScope: inScope(&m, changes, only), only: only[k], accepted: accepted, old: e.snap.Mutants[k],
+			inScope: e.inScope(&m, changes, only), only: only[k], accepted: accepted, old: e.snap.Mutants[k],
 			reached: cov.reached[k], infected: cov.infected[k], scopeHash: sh, hits: e.hits[k],
 			reusable: func(old *MutantState, cands []string) bool { return e.reusable(old, sh, cands) },
 		}
@@ -1099,7 +1112,7 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 	present := map[string]bool{}
 	for _, m := range e.allMutants() {
 		present[m.Key] = true
-		mr := &MutantResult{Mutant: m, InScope: inScope(&m, changes, only), CoveredBy: cov.reached[m.Key]}
+		mr := &MutantResult{Mutant: m, InScope: e.inScope(&m, changes, only), CoveredBy: cov.reached[m.Key]}
 		st := e.next.Mutants[m.Key]
 		reason, accepted := e.accepted[m.Key]
 		switch {

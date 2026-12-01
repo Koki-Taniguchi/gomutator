@@ -51,11 +51,14 @@ type Config struct {
 	Jobs     int      // parallel mutant runs (default: GOMAXPROCS)
 	// TestCPU is the GOMAXPROCS of each test process of a mutant run
 	// (-test.cpu), 0 for all CPUs: with Jobs, at most Jobs × TestCPU busy.
-	TestCPU  int
-	Since    string   // git ref: run and report only mutants in git diff <ref>
-	Only     []string // mutant ids (or unique prefixes) to run and report
-	CacheDir string   // default: <module root>/.gomutator
-	Serial   []string // test binaries (import path patterns, "all") never run twice at once
+	TestCPU int
+	Since   string // git ref: run and report only mutants in git diff <ref>
+	// Shard and Shards split the mutants into Shards parts by their key, to
+	// run and report part Shard (1..Shards) only: one CI job each.
+	Shard, Shards int
+	Only          []string // mutant ids (or unique prefixes) to run and report
+	CacheDir      string   // default: <module root>/.gomutator
+	Serial        []string // test binaries (import path patterns, "all") never run twice at once
 	// SerialOn: packages (import path patterns) whose callers share a
 	// resource. They are not mutated, only probed; a test binary never runs
 	// two mutants at once whose tests called into them.
@@ -113,9 +116,10 @@ type Result struct {
 	Scopes  map[string]instrument.Scope
 	Since   string
 	Only    bool
-	Reused  int // in-scope verdicts reused from the cache
-	Ran     int // mutants executed
-	Decided int // mutants decided from coverage without running
+	Shard   string // "k/n" with --shard
+	Reused  int    // in-scope verdicts reused from the cache
+	Ran     int    // mutants executed
+	Decided int    // mutants decided from coverage without running
 	// Processes is how many times a test binary was started: dry runs,
 	// mutant runs and their checks.
 	Processes int
@@ -255,6 +259,9 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	e.result = &Result{Root: e.root, Module: e.modPath, Since: e.cfg.Since, Only: len(e.cfg.Only) > 0}
+	if e.cfg.Shards > 1 {
+		e.result.Shard = fmt.Sprintf("%d/%d", e.cfg.Shard, e.cfg.Shards)
+	}
 	inputs, err := e.hashInputs()
 	if err != nil {
 		return nil, err

@@ -44,6 +44,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `-j n` | parallel mutant runs (default `GOMAXPROCS`) |
 | `--test-cpu n` | CPUs (`GOMAXPROCS`, `-test.cpu`) of each test process of a mutant run (default all): with `-j`, at most `j × n` busy, so that the tests' own parallelism does not starve the other workers |
 | `--since ref` | run and report only the mutants in `git diff ref` (untracked files included) |
+| `--shard k/n` | run and report only part `k` of `n` of the mutants, split by their id: one of `n` CI jobs (give each its own cache) |
 | `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it, even when the coverage would decide it, and past the cache and the accepted file |
 | `--reporter text\|json\|agent` | repeatable; `text` is the default |
 | `--report-dir dir` | where `mutation.json` goes (default `<cache-dir>/report`) |
@@ -255,6 +256,11 @@ or else the one of the main branch:
       gomutator-main-
 - run: gomutator --since "$(git merge-base origin/main HEAD)" --fail-on-survived
 ```
+
+A whole run splits over CI jobs with `--shard 1/4` … `--shard 4/4`: each
+runs and reports a quarter of the mutants (the same quarter each time, by
+their id) and keeps a snapshot of its own (put the shard in the cache key).
+The gates apply to each shard's mutants.
 
 A diff that touches no Go file of the packages given (documentation, tests
 only) ends the run at once with no mutant in scope. Otherwise `--since`
