@@ -1,0 +1,404 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+)
+
+// fakeModule is a module on disk with a fake go command and fake test
+// binaries: a whole run goes through the engine with neither the go command
+// nor a process. The sources are real and instrumented for real; what the
+// tests do is described: the functions each test calls (it reaches every
+// mutant in them, and infects the weak ones), and which tests a mutant
+// fails.
+type fakeModule struct {
+	t    *testing.T
+	root string
+	pkgs map[string]*fakePkg // by directory, relative to the root
+	// fails returns the tests, among those run, that fail with mutant m
+	// active; nil means none fail.
+	fails func(m instrument.Mutant, run []string) []string
+
+	mu   sync.Mutex
+	e    *engine
+	runs []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
+}
+
+type fakePkg struct {
+	src       map[string]string   // file name -> source, test files too
+	calls     map[string][]string // test -> functions it calls
+	init      []string            // functions the package initialization calls
+	links     []string            // other packages (directories) its test binary links
+	durations map[string]float64  // dry-run seconds by test
+}
+
+const fakeModPath = "example.com/m"
+
+func newFake(t *testing.T, pkgs map[string]*fakePkg) *fakeModule {
+	t.Helper()
+	f := &fakeModule{t: t, root: t.TempDir(), pkgs: pkgs}
+	f.write("go.mod", "module "+fakeModPath+"\n\ngo 1.27\n")
+	for dir, p := range pkgs {
+		for name, src := range p.src {
+			f.write(path.Join(dir, name), src)
+		}
+	}
+	return f
+}
+
+func (f *fakeModule) write(rel, src string) {
+	f.t.Helper()
+	p := filepath.Join(f.root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run runs the engine on the module, the configuration changed by mod.
+func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
+	cfg := Config{Dir: f.root, CacheDir: filepath.Join(f.root, ".gomutator"), Jobs: 2}
+	if mod != nil {
+		mod(&cfg)
+	}
+	e := newEngine(cfg)
+	e.goRun, e.runBin = f.goRun, f.runBin
+	f.mu.Lock()
+	f.e, f.runs = e, nil
+	f.mu.Unlock()
+	return e.run(context.Background())
+}
+
+// mustRun is run, failing the test on an error.
+func (f *fakeModule) mustRun(mod func(*Config)) *Result {
+	f.t.Helper()
+	res, err := f.run(mod)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return res
+}
+
+func (f *fakeModule) record(s string) {
+	f.mu.Lock()
+	f.runs = append(f.runs, s)
+	f.mu.Unlock()
+}
+
+// ran returns the runs recorded that start with prefix, sorted.
+func (f *fakeModule) ran(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.runs {
+		if strings.HasPrefix(r, prefix) {
+			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []byte, err error) {
+	switch args[0] {
+	case "env":
+		b, _ := json.Marshal(map[string]string{"GOMOD": filepath.Join(f.root, "go.mod"), "GOVERSION": "go1.27", "GOROOT": "/goroot", "GOMODCACHE": "/modcache"})
+		return b, nil, nil
+	case "list":
+		return f.list(args[1:]), nil, nil
+	case "test":
+		return nil, nil, f.build(args[1:])
+	}
+	return nil, []byte("unexpected"), fmt.Errorf("fake go %v", args)
+}
+
+// list answers go list -e -deps -test -json=... patterns.
+func (f *fakeModule) list(args []string) []byte {
+	var patterns []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-tags":
+			i++
+		case !strings.HasPrefix(a, "-"):
+			patterns = append(patterns, a)
+		}
+	}
+	given := map[string]bool{}
+	for dir := range f.pkgs {
+		for _, p := range patterns {
+			if matchPkg(p, fakeModPath+"/"+dir, fakeModPath) {
+				given[dir] = true
+			}
+		}
+	}
+	var out []byte
+	emit := func(p *listPkg) {
+		b, _ := json.Marshal(p)
+		out = append(out, b...)
+	}
+	main := &listModule{Path: fakeModPath, Main: true}
+	for _, dir := range slices.Sorted(maps.Keys(f.pkgs)) {
+		p := f.pkgs[dir]
+		linked := false
+		for g := range given {
+			linked = linked || slices.Contains(f.pkgs[g].links, dir)
+		}
+		if !given[dir] && !linked {
+			continue
+		}
+		lp := &listPkg{ImportPath: fakeModPath + "/" + dir, Name: path.Base(dir), Dir: filepath.Join(f.root, dir), Module: main, DepOnly: !given[dir]}
+		for _, name := range slices.Sorted(maps.Keys(p.src)) {
+			switch {
+			case !strings.HasSuffix(name, "_test.go"):
+				lp.GoFiles = append(lp.GoFiles, name)
+			case strings.Contains(p.src[name], "package "+lp.Name+"_test"):
+				lp.XTestGoFiles = append(lp.XTestGoFiles, name)
+			default:
+				lp.TestGoFiles = append(lp.TestGoFiles, name)
+			}
+		}
+		emit(lp)
+		if given[dir] {
+			deps := []string{lp.ImportPath, "testing"}
+			for _, l := range p.links {
+				deps = append(deps, fakeModPath+"/"+l)
+			}
+			emit(&listPkg{ImportPath: lp.ImportPath + ".test", Name: "main", Module: main, Deps: deps})
+		}
+	}
+	return out
+}
+
+// build answers go test -c -o dir/ packages: an empty file per binary.
+func (f *fakeModule) build(args []string) error {
+	var dir string
+	var pkgs []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-o":
+			i++
+			dir = args[i]
+		case a == "-tags":
+			i++
+		case !strings.HasPrefix(a, "-"):
+			pkgs = append(pkgs, a)
+		}
+	}
+	f.record("build " + strings.Join(pkgs, " "))
+	for _, ip := range pkgs {
+		if err := os.WriteFile(filepath.Join(dir, binaryName(ip)), nil, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var fakeTestFunc = regexp.MustCompile(`(?m)^func ((?:Test|Example|Fuzz)\w*)\(`)
+
+// tests returns the tests of package dir, in the order go test runs them.
+func (f *fakeModule) tests(dir string) []string {
+	p := f.pkgs[dir]
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(p.src)) {
+		if strings.HasSuffix(name, "_test.go") {
+			for _, m := range fakeTestFunc.FindAllStringSubmatch(p.src[name], -1) {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
+
+// runBin runs a fake test binary of the package in dir: a dry run writes the
+// records the runtime would, a mutant run fails the tests fails says.
+func (f *fakeModule) runBin(_ context.Context, _ string, args []string, dir string, env []string, _ time.Duration) *procResult {
+	f.mu.Lock()
+	e := f.e
+	f.mu.Unlock()
+	rel, err := filepath.Rel(f.root, dir)
+	if err != nil {
+		f.t.Error(err)
+	}
+	rel = filepath.ToSlash(rel)
+	filter := ".*"
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
+			filter, _, _ = strings.Cut(v, "$/") // the top-level part of a subtest filter
+			if !strings.HasSuffix(filter, "$") {
+				filter += "$"
+			}
+		}
+	}
+	re := regexp.MustCompile(filter)
+	var run []string
+	for _, t := range f.tests(rel) {
+		if re.MatchString(t) {
+			run = append(run, t)
+		}
+	}
+	getenv := func(name string) string {
+		for _, kv := range slices.Backward(env) {
+			if v, ok := strings.CutPrefix(kv, name+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	w := &lineWriter{res: res}
+	switch {
+	case getenv("GOMUTATOR_MODE") == "dry":
+		f.record("dry " + rel)
+		if err := f.dry(e, rel, run, getenv("GOMUTATOR_OUT")); err != nil {
+			f.t.Error(err)
+		}
+		for _, t := range run {
+			_, _ = fmt.Fprintf(w, "--- PASS: %s (%.2fs)\n", t, f.pkgs[rel].durations[t])
+		}
+	case getenv("GOMUTATOR_ACTIVE") != "":
+		file, local, _ := strings.Cut(getenv("GOMUTATOR_ACTIVE"), "#")
+		n, _ := strconv.Atoi(local)
+		var m instrument.Mutant
+		for _, x := range e.fileByRel[file].Mutants {
+			if x.Local == n {
+				m = x
+			}
+		}
+		f.record(fmt.Sprintf("run %s %s %s %s %s", rel, m.Func, m.Mutator, m.Replacement, filter))
+		var failing []string
+		if f.fails != nil {
+			failing = f.fails(m, run)
+		}
+		for _, t := range run {
+			if slices.Contains(failing, t) {
+				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
+				res.exit = 1
+				break // -test.failfast
+			}
+			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
+		}
+	default:
+		f.record(fmt.Sprintf("base %s %s", rel, filter))
+		for _, t := range run {
+			_, _ = fmt.Fprintf(w, "--- PASS: %s (0.00s)\n", t)
+		}
+	}
+	return res
+}
+
+// dry writes the records of a dry run of the tests run of package rel to
+// out: each test reaches the mutants of the functions it calls, and infects
+// the weak ones; initialization, those of the functions init calls.
+func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error {
+	p := f.pkgs[rel]
+	var files []*FileState
+	for _, dir := range append([]string{rel}, p.links...) {
+		files = append(files, e.pkgs[fakeModPath+"/"+dir].files...)
+	}
+	var b strings.Builder
+	for i, fs := range files {
+		fmt.Fprintf(&b, "F %d %s\n", i, fs.Rel)
+	}
+	calls := func(fns []string) {
+		for i, fs := range files {
+			for _, m := range fs.Mutants {
+				if slices.Contains(fns, m.Func) {
+					fmt.Fprintf(&b, "H %d %d 1\n", i, m.Local)
+					if m.Weak {
+						fmt.Fprintf(&b, "I %d %d 1\n", i, m.Local)
+					}
+				}
+			}
+			for _, s := range fs.Scopes {
+				if s.Probe >= 0 && slices.Contains(fns, s.Name) {
+					fmt.Fprintf(&b, "S %d %d 1\n", i, s.Probe)
+				}
+			}
+		}
+	}
+	calls(p.init)
+	for _, t := range run {
+		fmt.Fprintf(&b, "T %s\n", t)
+		calls(p.calls[t])
+	}
+	for i, fs := range files {
+		for _, m := range fs.Mutants {
+			fmt.Fprintf(&b, "C %d %d 1\n", i, m.Local)
+		}
+	}
+	b.WriteString("E\n")
+	w, err := os.Create(out)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriter(w)
+	_, _ = bw.WriteString(b.String())
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+// calc is a package Add and Pos with tests that call both.
+func calc() *fakePkg {
+	return &fakePkg{
+		src: map[string]string{
+			"calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Pos(a int) bool { return a > 0 }\n",
+			"calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n\nfunc TestPos(t *testing.T) {}\n",
+		},
+		calls:     map[string][]string{"TestAdd": {"Add"}, "TestPos": {"Pos"}},
+		durations: map[string]float64{"TestAdd": 0.01, "TestPos": 0.02},
+	}
+}
+
+// TestFakeRun: a cold run of a module through the fake go command and test
+// binaries: the dry run's coverage, and each mutant killed by the tests that
+// fail it.
+func TestFakeRun(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = func(m instrument.Mutant, run []string) []string {
+		if m.Func == "Add" && m.Mutator == "ArithmeticOperator" {
+			return []string{"TestAdd"}
+		}
+		return nil
+	}
+	res := f.mustRun(nil)
+	got := map[string]string{}
+	for _, m := range res.Mutants {
+		got[m.Func+" "+m.Mutator+" "+m.Replacement] = m.Status + " " + strings.Join(m.KilledBy, ",") + " " + strings.Join(m.CoveredBy, ",")
+	}
+	for k, want := range map[string]string{
+		"Add ArithmeticOperator a - b": "Killed example.com/m/calc#TestAdd example.com/m/calc#TestAdd",
+		"Add FnValue return 0":         "Survived  example.com/m/calc#TestAdd",
+		"Pos EqualityOperator a >= 0":  "Survived  example.com/m/calc#TestPos",
+	} {
+		if got[k] != want {
+			t.Errorf("%s: %q, want %q", k, got[k], want)
+		}
+	}
+	if fmt.Sprint(f.ran("build")) != "[build example.com/m/calc]" || fmt.Sprint(f.ran("dry")) != "[dry calc]" {
+		t.Errorf("runs %v", f.runs)
+	}
+	// One run per mutant, and one more to confirm a kill.
+	if res.Ran == 0 || res.Ran+1 != len(f.ran("run ")) {
+		t.Errorf("ran %d mutants, %d runs", res.Ran, len(f.ran("run ")))
+	}
+}
