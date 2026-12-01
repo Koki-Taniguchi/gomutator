@@ -232,7 +232,7 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	}
 
 	// Nothing changed since the last run: report the cached verdicts.
-	if !e.cfg.NoCache && e.snap.Inputs == inputs && len(e.cfg.Only) == 0 && len(e.snap.Packages) > 0 {
+	if e.unchanged(inputs) {
 		hashes := e.next.Hashes
 		e.next = e.snap
 		e.restoreFromSnapshot()
@@ -270,6 +270,14 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 	}
 	e.saveSnapshot()
 	return e.result, nil
+}
+
+// unchanged reports whether the snapshot was made from the same inputs
+// (hashInputs), so that its verdicts may be reported without instrumenting
+// anything: not with --no-cache or --only (which runs its mutants), nor from
+// a snapshot without packages (none, or of another environment).
+func (e *engine) unchanged(inputs string) bool {
+	return !e.cfg.NoCache && e.snap.Inputs == inputs && len(e.cfg.Only) == 0 && len(e.snap.Packages) > 0
 }
 
 // saveSnapshot writes the cache. One that cannot be written (a full disk)

@@ -159,3 +159,30 @@ func TestCachedSnapshot(t *testing.T) {
 		t.Errorf("another revision: %v", got.Mutants)
 	}
 }
+
+func TestUnchanged(t *testing.T) {
+	snap := func(inputs string, pkgs int) *Snapshot {
+		s := newSnapshot()
+		s.Inputs = inputs
+		for i := range pkgs {
+			s.Packages[fmt.Sprint(i)] = &PkgState{}
+		}
+		return s
+	}
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		snap *Snapshot
+		want bool
+	}{
+		{"same inputs", Config{}, snap("in", 1), true},
+		{"other inputs", Config{}, snap("old", 1), false},
+		{"no packages", Config{}, snap("in", 0), false},
+		{"--no-cache", Config{NoCache: true}, snap("in", 1), false},
+		{"--only", Config{Only: []string{"k"}}, snap("in", 1), false},
+	} {
+		if got := (&engine{cfg: c.cfg, snap: c.snap}).unchanged("in"); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
