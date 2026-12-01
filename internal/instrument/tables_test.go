@@ -669,6 +669,17 @@ func Bits[T interface{ ~uint8; Stringer }](a, b T) T { return a & b }
 
 func Words[T ~string](a, b T) T { return a + b }
 
+func Mixed[T ~int | ~[]byte](a T) T { return a }
+
+func Narrowed[T interface {
+	~int | ~[]byte
+	~int
+}](a, b T) T {
+	return a - b
+}
+
+func Embedded[T interface{ Ints }](a, b T) T { return a % b }
+
 func Both[T interface {
 	~int | ~string
 	~int
@@ -683,7 +694,7 @@ func Both[T interface {
 		}
 	}
 	sort.Strings(ops)
-	want := "[Bits|BitwiseOperator|a & b|a | b Both|ArithmeticOperator|a - b|a + b Quo|ArithmeticOperator|a / b|a * b Rem|ArithmeticOperator|a % b|a * b]"
+	want := "[Bits|BitwiseOperator|a & b|a | b Both|ArithmeticOperator|a - b|a + b Embedded|ArithmeticOperator|a % b|a * b Narrowed|ArithmeticOperator|a - b|a + b Quo|ArithmeticOperator|a / b|a * b Rem|ArithmeticOperator|a % b|a * b]"
 	if fmt.Sprint(ops) != want {
 		t.Errorf("operators:\n%v\nwant:\n%s", ops, want)
 	}
@@ -693,7 +704,7 @@ func Both[T interface {
 		}
 	}
 	for k := range got {
-		if strings.HasPrefix(k, "Any|") || strings.HasPrefix(k, "Concat|FnValue") {
+		if strings.HasPrefix(k, "Any|") || strings.HasPrefix(k, "Concat|FnValue") || strings.HasPrefix(k, "Mixed|") {
 			t.Errorf("a value not of every type: %s", k)
 		}
 	}
