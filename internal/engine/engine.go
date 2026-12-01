@@ -384,8 +384,14 @@ func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool)
 // unchanged reports whether the snapshot was made from the same inputs
 // (hashInputs), so that its verdicts may be reported without instrumenting
 // anything: not with --no-cache or --only (which runs its mutants), nor from
-// a snapshot without packages (none, or of another environment).
+// a snapshot without packages (none, or of another environment) or with a
+// binary whose records stop at m.Run() (Partial: collected on every run).
 func (e *engine) unchanged(inputs string) bool {
+	for _, b := range e.snap.Binaries {
+		if b.Partial {
+			return false
+		}
+	}
 	return !e.cfg.NoCache && e.snap.Inputs == inputs && len(e.cfg.Only) == 0 && len(e.snap.Packages) > 0
 }
 

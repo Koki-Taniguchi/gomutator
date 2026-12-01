@@ -99,10 +99,12 @@ type mutantFacts struct {
 	accepted bool // in the accepted file
 	old      *MutantState
 	// reached and infected are the tests that reach and infect it now;
-	// linking, for --only, all the tests of the binaries that link it.
-	reached, infected, linking []string
-	scopeHash                  string
-	hits                       int64
+	// linking, for --only, all the tests of the binaries that link it;
+	// partial, the tests of the binaries that link it whose records stop
+	// at m.Run() (Partial: what the code after it reached is not known).
+	reached, infected, linking, partial []string
+	scopeHash                           string
+	hits                                int64
 	// reusable reports whether old holds for the tests cands (reusable).
 	reusable func(old *MutantState, cands []string) bool
 }
@@ -134,6 +136,11 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 	if f.only {
 		cands = f.linking
 	}
+	// The coverage of a partial binary decides nothing: its tests run.
+	if len(f.partial) > 0 {
+		cands = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(cands), f.partial...))))
+	}
+	decides := !f.only && len(f.partial) == 0
 	switch {
 	case m.CompileError:
 		return &MutantState{Status: CompileError, ScopeHash: f.scopeHash}, recorded, nil
@@ -152,9 +159,9 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 			return f.old, recorded, nil
 		}
 		return nil, recorded, nil
-	case len(f.reached) == 0 && len(cands) == 0, !f.only && len(f.reached) == 0:
+	case len(f.reached) == 0 && len(cands) == 0, decides && len(f.reached) == 0:
 		return &MutantState{Status: NoCoverage, ScopeHash: f.scopeHash}, decided, nil
-	case !f.only && m.Weak && len(f.infected) == 0:
+	case decides && m.Weak && len(f.infected) == 0:
 		return &MutantState{Status: Survived, Reason: ReasonNotInfected, ScopeHash: f.scopeHash, Hits: f.hits}, decided, nil
 	case !f.only && f.reusable(f.old, cands):
 		c := *f.old

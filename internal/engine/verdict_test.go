@@ -136,6 +136,10 @@ func TestClassify(t *testing.T) {
 		{"runs, its killer first", instrument.Mutant{}, mutantFacts{inScope: true, old: killed, reached: both, scopeHash: "new", reusable: no}, "- run", "p#TestB", "p#TestA,p#TestB", 2.5},
 		{"runs, its killer gone", instrument.Mutant{}, mutantFacts{inScope: true, old: killedGone, reached: both, reusable: no}, "- run", "", "p#TestA,p#TestB", 2.5},
 		{"runs, weak", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, old: killed, reached: both, infected: []string{"p#TestA"}, reusable: no}, "- run", "", "p#TestA", 0.5},
+		// A binary whose records stop at m.Run() (Partial): what its tests
+		// reach and infect is not all known; they decide.
+		{"not reached, a partial binary", instrument.Mutant{}, mutantFacts{inScope: true, partial: both, reusable: no}, "- run", "", "p#TestA,p#TestB", 2.5},
+		{"not infected, a partial binary", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, reached: []string{"p#TestA"}, partial: []string{"p#TestB"}, reusable: no}, "- run", "", "p#TestB", 2},
 	} {
 		st, act, j := classify(c.m, c.f, tests)
 		got := "-"

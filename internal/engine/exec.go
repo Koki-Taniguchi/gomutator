@@ -342,6 +342,7 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 	e.reusedSet = map[string]bool{}
 	e.ranSet = map[string]bool{}
 	e.decidedSet = map[string]bool{}
+	partial := e.partialTests()
 	var jobs []*job
 	for _, m := range e.allMutants() {
 		k := m.Key
@@ -349,7 +350,7 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 		sh := e.scopeHash[m.Scope]
 		f := mutantFacts{
 			inScope: e.inScope(&m, changes, only), only: only[k], accepted: accepted, old: e.snap.Mutants[k],
-			reached: cov.reached[k], infected: cov.infected[k], scopeHash: sh, hits: e.hits[k],
+			reached: cov.reached[k], infected: cov.infected[k], partial: partial[m.File], scopeHash: sh, hits: e.hits[k],
 			reusable: func(old *MutantState, cands []string) bool { return e.reusable(old, sh, cands) },
 		}
 		if f.only {
@@ -1149,6 +1150,20 @@ func (e *engine) linkingTests(rel string, reached []string) []string {
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
+}
+
+// partialTests returns, by instrumented file, the tests of this run's
+// binaries that link it and whose records stop at m.Run() (Partial).
+func (e *engine) partialTests() map[string][]string {
+	out := map[string][]string{}
+	for id, t := range e.next.Tests {
+		if b := e.next.Binaries[t.Pkg]; b != nil && b.Partial && e.current(t.Pkg) {
+			for _, rel := range b.Files {
+				out[rel] = append(out[rel], id)
+			}
+		}
+	}
+	return out
 }
 
 // binaryTests returns the top-level tests of pkg's binary and their dry-run

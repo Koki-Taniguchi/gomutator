@@ -209,6 +209,12 @@ func TestUnchanged(t *testing.T) {
 		{"no packages", Config{}, snap("in", 0), false},
 		{"--no-cache", Config{NoCache: true}, snap("in", 1), false},
 		{"--only", Config{Only: []string{"k"}}, snap("in", 1), false},
+		// Records that stop at m.Run() are taken again on every run.
+		{"a partial binary", Config{}, func() *Snapshot {
+			s := snap("in", 1)
+			s.Binaries["0"] = &BinaryState{Partial: true}
+			return s
+		}(), false},
 	} {
 		if got := (&engine{cfg: c.cfg, snap: c.snap}).unchanged("in"); got != c.want {
 			t.Errorf("%s: %v", c.name, got)

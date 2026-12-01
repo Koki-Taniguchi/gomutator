@@ -328,16 +328,19 @@ func TestMergeDry(t *testing.T) {
 
 // TestPartialRecords: records written at m.Run() (TestMain ended another
 // way) mark the binary: a warning, coverage collected again on every run,
-// and its tests' verdicts not reused.
+// and its tests' verdicts not reused, its mutants run with its tests.
 func TestPartialRecords(t *testing.T) {
 	e := &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
 		modOf: map[string]string{}, testDeps: map[string][]string{},
-		pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{{Name: "TestA"}}}}}
+		pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{{Name: "TestA"}}, list: &listPkg{TestGoFiles: []string{"p_test.go"}}}}}
 	empty := newDryTest()
-	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, partial: true})
+	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, files: []string{"p.go"}, partial: true})
 	bin := e.next.Binaries["m/p"]
 	if !bin.Partial || len(e.result.Warnings) != 1 || !strings.HasPrefix(e.result.Warnings[0], "m/p: TestMain ended neither") {
 		t.Errorf("partial %v, warnings %q", bin.Partial, e.result.Warnings)
+	}
+	if got := e.partialTests(); len(got) != 1 || !slices.Equal(got["p.go"], []string{"m/p#TestA"}) {
+		t.Errorf("tests of a partial binary by file %v", got)
 	}
 	none := func(map[string]string) bool { return false }
 	if !(staleCode{}).staleBinary(bin, bin.Modules, none) {
@@ -346,6 +349,9 @@ func TestPartialRecords(t *testing.T) {
 	bin.Partial = false
 	if (staleCode{}).staleBinary(bin, bin.Modules, none) {
 		t.Error("a binary with final records, unchanged, is collected again")
+	}
+	if got := e.partialTests(); len(got) != 0 {
+		t.Errorf("tests of a binary with final records %v", got)
 	}
 	bin.Partial = true
 	e.scopeHash = map[string]string{}
