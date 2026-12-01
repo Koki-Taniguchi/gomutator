@@ -304,6 +304,60 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 	}
 }
 
+// TestFnValueWhere: which functions FnValue applies to: not init, main or
+// TestMain (but methods so named), nor an empty body or one that only logs;
+// a function without results returns at once. A body of one return of
+// several values, or of more than a return, takes every candidate, three at
+// most.
+func TestFnValueWhere(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "log/slog"
+
+var global int
+
+type R struct{}
+
+func init()                 { global = 1 }
+func main()                 { global = 2 }
+func TestMain()             { global = 3 }
+func (R) init() int         { return global + 1 }
+func (R) main() int         { return global + 2 }
+func Logs()                 { slog.Info("x") }
+func Empty()                {}
+func NoResults(x int)       { global = x }
+func Pair() (int, int)      { return 1, 2 }
+func Two(x int) (int, bool) { return x, x > 0 }
+func Body(x int) int {
+	y := x * 2
+	return y
+}
+func WithErr(x int) (int, error) {
+	y := x * 2
+	return y, nil
+}
+`, nil)
+	var fn []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "FnValue" {
+			fn = append(fn, m.Func+": "+m.Replacement)
+		}
+	}
+	sort.Strings(fn)
+	want := []string{
+		"Body: return -1", "Body: return 0", "Body: return 1",
+		"NoResults: return",
+		"Pair: return -1, 0", "Pair: return 0, 0", "Pair: return 1, 0",
+		"R.init: return -1", "R.init: return 0", "R.init: return 1",
+		"R.main: return -1", "R.main: return 0", "R.main: return 1",
+		"Two: return -1, false", "Two: return 0, false", "Two: return 1, false",
+		"WithErr: return 0, errors.New(\"gomutator\")", "WithErr: return 0, nil", "WithErr: return 1, nil",
+	}
+	if !slices.Equal(fn, want) {
+		t.Errorf("FnValue:\n%s\nwant:\n%s", strings.Join(fn, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // TestAridStatements: a function that only logs, or only computes what it
 // logs, has no mutants; one that does anything else has. Logging is print,
 // println, fmt.Fprint* to os.Stderr, the log and log/slog packages but for
