@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -182,7 +183,8 @@ func under(p string, dirs []string) bool {
 }
 
 // readHash hashes what a test read now: a variable's value, a file's
-// content, a directory's names; of what it stat'ed, the kind and the
+// content, a directory's names and their kinds, and whether it could be
+// read; of what it stat'ed, the kind and the
 // permissions (of a link, and of what it points to: the log does not tell
 // Stat from Lstat), and a regular file's content too. A directory a test
 // stat'ed counts by its kind and permissions only: its times change with
@@ -229,10 +231,12 @@ func (e *engine) readHash(key string) string {
 	case !st.IsDir() && !st.Mode().IsRegular():
 		return hashStrings("special", st.Mode().String())
 	case st.IsDir():
-		ents, _ := os.ReadDir(p)
-		names := []string{"dir"}
+		// What os.ReadDir gives: the names, their kinds, and whether it
+		// failed (a directory that cannot be read).
+		ents, err := os.ReadDir(p)
+		names := []string{"dir", strconv.FormatBool(err != nil)}
 		for _, de := range ents {
-			names = append(names, de.Name())
+			names = append(names, de.Name(), de.Type().String())
 		}
 		return hashStrings(names...)
 	}

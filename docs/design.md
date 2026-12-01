@@ -200,7 +200,8 @@ always run.
   the binary's tests read while they ran (files outside the temporary
   directories, GOROOT and the module cache, and environment variables, from
   `-test.testlogfile`; per binary, since the log is per process: a file
-  opened by its content, a directory by its names, a special file by its
+  opened by its content, a directory by its entries' names and kinds and
+  whether it could be read, a special file by its
   kind; one stat'ed by its kind and permissions, and a regular file's
   content, not a directory's times or names), the files of the module's
   packages left uninstrumented that the binary links, and the

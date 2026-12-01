@@ -308,8 +308,10 @@ what `golang.org/x/tools/go/packages` does internally.
   the dry run, which uses `-test.parallel=1`.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,
   `t.TempDir()`) is not tracked, nor what `TestMain` reads outside
-  `m.Run()` (Go's test log covers `m.Run()` only), nor a directory's times:
-  a test whose result depends on them needs `--cache-key`.
+  `m.Run()` (Go's test log covers `m.Run()` only), nor the times of files
+  and directories (`ModTime`), nor where a link points (`os.Readlink`, which
+  the test log does not name), nor the names of files read that hold a line
+  break: a test whose result depends on them needs `--cache-key`.
 - A `TestMain` that calls `m.Run()` more than once: its binary collects
   coverage at every run and its verdicts are not reused, and the mutant
   runs' `-test.failfast` keeps a later call from running the tests after a

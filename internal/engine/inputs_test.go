@@ -42,7 +42,7 @@ exclude example.com/d v1.0.0
 }
 
 // TestReadHash: what a test read is hashed as it is now: a variable's last
-// value, a file's content, a directory's names.
+// value, a file's content, a directory's names and their kinds.
 func TestReadHash(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel, s string) {
@@ -57,6 +57,7 @@ func TestReadHash(t *testing.T) {
 	}
 	write("f.txt", "x")
 	write("d/a", "")
+	write("e/a", "")
 	write("locked", "x")
 	if err := os.Chmod(filepath.Join(dir, "locked"), 0); err != nil {
 		t.Fatal(err)
@@ -100,6 +101,19 @@ func TestReadHash(t *testing.T) {
 	if !changes("stat:f.txt", func() { write("f.txt", "y") }) || !changes("stat:f.txt", chmod("f.txt", 0o600)) || hash(nil, "stat:none") != "missing" {
 		t.Error("stat of a file: its content or permissions do not count")
 	}
+	// An open of a directory (os.ReadDir) sees its entries' kinds, and
+	// whether it can be read.
+	if !changes("file:e", func() {
+		if err := os.Remove(filepath.Join(dir, "e/a")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "e/a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}) || !changes("file:e", chmod("e", 0o311)) {
+		t.Error("open of a directory: its entries' kinds, or whether it can be read, do not count")
+	}
+	chmod("e", 0o755)()
 	write("g.txt", "y")
 	if err := os.Symlink("f.txt", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
@@ -292,6 +306,13 @@ func TestHashInputs(t *testing.T) {
 	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/other.txt",
 		"p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go", "q/testdata/in.txt", "read.txt"} {
 		write(f, f)
+	}
+	// Links in testdata, before in.txt in the walk: to a directory, and to
+	// nothing. The walk goes past them.
+	for name, to := range map[string]string{"a_link": "sub", "b_broken": "none"} {
+		if err := os.Symlink(to, filepath.Join(root, "p/testdata", name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	list := func(dir string) *listPkg { return &listPkg{Dir: filepath.Join(root, dir)} }
 	p := list("p")

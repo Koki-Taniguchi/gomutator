@@ -42,7 +42,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "6" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26)
+const cacheRev = "7" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind
 
 // Config is the configuration of a run.
 type Config struct {
@@ -731,7 +731,10 @@ func (e *engine) hashInputs() (string, error) {
 				if err != nil || de.IsDir() {
 					return nil
 				}
-				return add(path)
+				if add(path) != nil { // a link to nothing: the walk goes on
+					lines = append(lines, e.rel(path)+" unreadable")
+				}
+				return nil
 			})
 		}
 	}
@@ -745,6 +748,9 @@ func (e *engine) hashInputs() (string, error) {
 
 // fileHash hashes the file's content, or takes the hash of this run or the
 // last one while its size, modification time and change time are the same.
+// What is not a regular file (a directory a link names, a named pipe, a
+// device) is hashed by its kind: it holds no content to read, and reading a
+// pipe blocks until someone writes.
 func (e *engine) fileHash(path string) (string, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -763,12 +769,16 @@ func (e *engine) fileHash(path string) (string, error) {
 		}
 	}
 	e.hashMu.Unlock()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
+	if st.Mode().IsRegular() {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(b)
+		fh.Hash = hex.EncodeToString(sum[:8])
+	} else {
+		fh.Hash = hashStrings("special", st.Mode().String())
 	}
-	sum := sha256.Sum256(b)
-	fh.Hash = hex.EncodeToString(sum[:8])
 	e.hashMu.Lock()
 	e.hashesChanged = true
 	e.next.Hashes[rel] = fh
