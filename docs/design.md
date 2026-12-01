@@ -166,7 +166,8 @@ whichever packages a run is given; packages that cannot be instrumented
 the whole snapshot is only what changes what a mutant does in a test: the Go
 version, the platform, `GOFLAGS`, the build tags, `--cache-key`, the
 variables of `--worker-env` (left out of what the tests read, since their
-values differ by worker), and the `module`/`go`/`toolchain`/`godebug` lines
+values differ by worker), `--test-cpu`, `--short`, and the
+`module`/`go`/`toolchain`/`godebug` lines
 of go.mod. The packages given and the instrumentation options
 (`--exclude-mutator`, `--arid-callee`, `--mutate-noise`, `--serial-on`) change which mutants there
 are, and key the instrumentation of each package. What

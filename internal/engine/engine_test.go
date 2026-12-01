@@ -733,6 +733,41 @@ func TestLocalReplaceRunsAgain(t *testing.T) {
 	}
 }
 
+// TestLocalReplaceAssembly: so is an edit to the assembly of a package of a
+// module replaced by a directory.
+func TestLocalReplaceAssembly(t *testing.T) {
+	endToEnd(t)
+	asm := map[string]string{
+		"arm64": "#include \"textflag.h\"\n\nTEXT ·Double(SB), NOSPLIT, $0-16\n\tMOVD x+0(FP), R0\n\tLSL $1, R0, R0\n\tMOVD R0, ret+8(FP)\n\tRET\n",
+		"amd64": "#include \"textflag.h\"\n\nTEXT ·Double(SB), NOSPLIT, $0-16\n\tMOVQ x+0(FP), AX\n\tSHLQ $1, AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+	}[runtime.GOARCH]
+	if asm == "" {
+		t.Skip("no assembly for " + runtime.GOARCH)
+	}
+	dir := module(t, map[string]string{
+		"lib/go.mod":                          "module dep.example/lib\n\ngo 1.27\n",
+		"lib/lib.go":                          "package lib\n\nfunc Double(x int) int\n",
+		"lib/double_" + runtime.GOARCH + ".s": asm,
+		"calc/calc.go":                        "package calc\n\nimport \"dep.example/lib\"\n\nfunc F(x int) int { return lib.Double(x) + 1 }\n",
+		"calc/calc_test.go":                   "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(2) != 5 {\n\t\tt.Fatal(F(2))\n\t}\n}\n",
+	})
+	f, err := os.OpenFile(filepath.Join(dir, "go.mod"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\nrequire dep.example/lib v0.0.0\n\nreplace dep.example/lib => ./lib\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, nil)
+	edit(t, filepath.Join(dir, "lib", "double_"+runtime.GOARCH+".s"), "$1", "$2")
+	if _, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 4}); err == nil {
+		t.Error("tests that fail without mutants: no error")
+	}
+}
+
 // TestTestMainAndInitializers: a mutant that only TestMain's code after
 // m.Run() checks is reached and killed; so is one in an initializer that
 // hands its value to a call, which a test observes elsewhere.

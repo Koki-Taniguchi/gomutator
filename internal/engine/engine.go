@@ -49,7 +49,7 @@ type Config struct {
 	Dir      string   // directory inside the module (default: current)
 	Patterns []string // package patterns (default: ./...)
 	Jobs     int      // parallel mutant runs (default: GOMAXPROCS)
-	// TestCPU is the GOMAXPROCS of each test process of a mutant run
+	// TestCPU is the GOMAXPROCS of each test process, the dry run's too
 	// (-test.cpu), 0 for all CPUs: with Jobs, at most Jobs × TestCPU busy.
 	TestCPU int
 	Since   string // git ref: run and report only mutants in git diff <ref>
@@ -449,7 +449,7 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	goWork, _ := os.ReadFile(filepath.Join(e.root, "go.work")) // nil if absent: hashed as empty
-	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00")}, e.cfg.Short, b, goWork)
+	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00"), strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
 	e.snap = newSnapshot()
 	if !e.cfg.NoCache {
 		e.snap = cachedSnapshot(loadSnapshot(filepath.Join(e.cache, "snapshot.json")), e.envHash)
@@ -461,18 +461,28 @@ func (e *engine) discover(ctx context.Context) error {
 
 // hashLocalDeps adds to the module of each package of a module replaced by a
 // directory the hash of the package's files: it has no version that changes
-// with them.
+// with them. Every file of its directory counts (assembly, C, headers, files
+// of other build tags), and the files it embeds.
 func (e *engine) hashLocalDeps() error {
 	for _, p := range e.localDeps {
-		var parts []string
-		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.EmbedFiles} {
-			for _, n := range names {
-				h, err := e.fileHash(filepath.Join(p.Dir, n))
-				if err != nil {
-					return err
-				}
-				parts = append(parts, n, h)
+		ents, err := os.ReadDir(p.Dir)
+		if err != nil {
+			return err
+		}
+		names := slices.Clone(p.EmbedFiles)
+		for _, de := range ents {
+			if de.Type().IsRegular() {
+				names = append(names, de.Name())
 			}
+		}
+		slices.Sort(names)
+		var parts []string
+		for _, n := range slices.Compact(names) {
+			h, err := e.fileHash(filepath.Join(p.Dir, n))
+			if err != nil {
+				return err
+			}
+			parts = append(parts, n, h)
 		}
 		e.modOf[p.ImportPath] += " " + hashStrings(parts...)
 	}

@@ -416,9 +416,9 @@ func TestRunOptions(t *testing.T) {
 	if len(f.ran("short calc")) == 0 || len(f.ran("short calc")) != len(f.ran("dry"))+len(f.ran("run ")) {
 		t.Errorf("-test.short in %d of %d runs", len(f.ran("short calc")), len(f.ran("dry"))+len(f.ran("run ")))
 	}
-	// The mutant runs' processes, not the dry run's (one test at a time).
-	if len(f.ran("cpu calc 2")) != len(f.ran("run ")) || len(f.ran("cpu ")) != len(f.ran("run ")) {
-		t.Errorf("-test.cpu=2 in %d of %d mutant runs", len(f.ran("cpu calc 2")), len(f.ran("run ")))
+	// The dry run's too: the tests run alike.
+	if n := len(f.ran("dry")) + len(f.ran("run ")); len(f.ran("cpu calc 2")) != n || len(f.ran("cpu ")) != n {
+		t.Errorf("-test.cpu=2 in %d of %d runs", len(f.ran("cpu calc 2")), n)
 	}
 	for _, m := range res.Mutants {
 		if m.Mutator == "FnValue" {
@@ -427,6 +427,18 @@ func TestRunOptions(t *testing.T) {
 	}
 	if got := fmt.Sprint(f.ran("tags")); got != "[tags list integration tags test integration]" {
 		t.Errorf("build tags: %s", got)
+	}
+	// Another -test.cpu runs the tests otherwise: nothing is reused.
+	cpu := func(n int) func(*Config) {
+		return func(c *Config) {
+			c.Short, c.ExcludeMutators, c.Tags, c.TestCPU = true, []string{"FnValue"}, "integration", n
+		}
+	}
+	if r := f.mustRun(cpu(2)); r.Reused == 0 {
+		t.Error("the same options reuse nothing")
+	}
+	if r := f.mustRun(cpu(1)); r.Reused != 0 {
+		t.Errorf("-test.cpu=1 reused %d verdicts of -test.cpu=2", r.Reused)
 	}
 }
 

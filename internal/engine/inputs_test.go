@@ -292,8 +292,19 @@ func TestLocalDeps(t *testing.T) {
 	if before[pinned.ImportPath] != "x.org/y@v1.0.0=>x.org/z@v1.1.0" || after[pinned.ImportPath] != before[pinned.ImportPath] {
 		t.Errorf("a module with a version: %q, %q", before[pinned.ImportPath], after[pinned.ImportPath])
 	}
-	local.GoFiles = []string{"missing.go"}
+	write("package lib\n\nfunc F() int\n")
+	if err := os.WriteFile(filepath.Join(dir, "f_arm64.s"), []byte("TEXT ·F(SB), 0, $0-8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withAsm := modOf()
+	if err := os.WriteFile(filepath.Join(dir, "f_arm64.s"), []byte("TEXT ·F(SB), 0, $0-8\n\tRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if modOf()[local.ImportPath] == withAsm[local.ImportPath] {
+		t.Error("an edit to the assembly: the same hash")
+	}
+	local.Dir = filepath.Join(dir, "missing")
 	if err := (&engine{root: dir, snap: newSnapshot(), next: newSnapshot(), modOf: map[string]string{}, localDeps: []*listPkg{local}}).hashLocalDeps(); err == nil {
-		t.Error("a file that is gone: no error")
+		t.Error("a directory that is gone: no error")
 	}
 }

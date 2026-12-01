@@ -896,10 +896,15 @@ func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
 	e.mu.Unlock()
 }
 
-// withShort adds -test.short for --short.
-func (e *engine) withShort(args []string) []string {
+// testFlags adds -test.short for --short and -test.cpu for --test-cpu: the
+// dry run and the mutant runs run the tests alike.
+func (e *engine) testFlags(args []string) []string {
+	args = slices.Clip(args)
 	if e.cfg.Short {
-		return append(slices.Clip(args), "-test.short")
+		args = append(args, "-test.short")
+	}
+	if e.cfg.TestCPU > 0 {
+		args = append(args, "-test.cpu="+strconv.Itoa(e.cfg.TestCPU))
 	}
 	return args
 }
@@ -915,10 +920,7 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 		env = append(slices.Clip(env), "GOMUTATOR_NOTWIN=1")
 	}
 	e.mu.Unlock()
-	args = e.withShort(args)
-	if e.cfg.TestCPU > 0 {
-		args = append(slices.Clip(args), "-test.cpu="+strconv.Itoa(e.cfg.TestCPU))
-	}
+	args = e.testFlags(args)
 	run := func() *procResult {
 		e.processes.Add(1)
 		return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)

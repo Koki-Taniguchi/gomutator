@@ -105,7 +105,7 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	var quiet bool
 	fs.StringVar(&cfg.Dir, "C", "", "run in `dir` (inside the module)")
 	fs.IntVar(&cfg.Jobs, "j", 0, "parallel mutant runs (default GOMAXPROCS)")
-	fs.IntVar(&cfg.TestCPU, "test-cpu", 0, "CPUs (GOMAXPROCS, -test.cpu) of each test process of a mutant run (default all): with -j, at most j × `n` busy")
+	fs.IntVar(&cfg.TestCPU, "test-cpu", 0, "CPUs (GOMAXPROCS, -test.cpu) of each test process, the dry run's too (default all): with -j, at most j × `n` busy")
 	fs.StringVar(&cfg.Since, "since", "", "run and report only the mutants in git diff `ref`")
 	var shard string
 	fs.StringVar(&shard, "shard", "", "run and report only part `k/n` of the mutants (1 <= k <= n; split by mutant id), as one of n CI jobs")
