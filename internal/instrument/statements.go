@@ -353,22 +353,60 @@ func (c *collector) notOtherCase(e ast.Expr, vs []variant) []variant {
 	}
 	var out []variant
 	for _, v := range vs {
-		x := constant.MakeFromLiteral(strings.TrimPrefix(v.text, "-"), token.INT, 0)
-		if strings.HasPrefix(v.text, "-") {
-			x = constant.UnaryOp(token.SUB, x, 0)
-		}
-		if strings.HasPrefix(v.text, `"`) {
-			x = constant.MakeFromLiteral(v.text, token.STRING, 0)
-		} else if v.text == "true" || v.text == "false" {
-			x = constant.MakeBool(v.text == "true")
-		}
-		if !slices.ContainsFunc(cases, func(y constant.Value) bool {
-			return x.Kind() != constant.Unknown && y.Kind() == x.Kind() && constant.Compare(x, token.EQL, y)
-		}) {
+		x := literalValue(v.text)
+		if !slices.ContainsFunc(cases, func(y constant.Value) bool { return sameConst(x, y) }) {
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// literalValue returns the value of a literal written by a variant (a
+// number, maybe negative, a string, a bool), Unknown for other text.
+func literalValue(text string) constant.Value {
+	switch {
+	case strings.HasPrefix(text, `"`):
+		return constant.MakeFromLiteral(text, token.STRING, 0)
+	case text == "true" || text == "false":
+		return constant.MakeBool(text == "true")
+	}
+	kind := token.INT
+	if strings.ContainsAny(text, ".e") {
+		kind = token.FLOAT
+	}
+	x := constant.MakeFromLiteral(strings.TrimPrefix(text, "-"), kind, 0)
+	if strings.HasPrefix(text, "-") {
+		x = constant.UnaryOp(token.SUB, x, 0)
+	}
+	return x
+}
+
+// sameConst reports whether x and y are the same known value (numbers of
+// either kind compared as numbers).
+func sameConst(x, y constant.Value) bool {
+	num := func(v constant.Value) bool { return v.Kind() == constant.Int || v.Kind() == constant.Float }
+	if x.Kind() == constant.Unknown || x.Kind() != y.Kind() && (!num(x) || !num(y)) {
+		return false
+	}
+	return constant.Compare(x, token.EQL, y)
+}
+
+// floatVariants are a float literal's value plus and minus one, written as
+// float literals; none that rounds to the value itself.
+func floatVariants(tv types.TypeAndValue) []variant {
+	f, _ := constant.Float64Val(tv.Value)
+	var vs []variant
+	for _, d := range []float64{1, -1} {
+		if f+d == f {
+			continue
+		}
+		v := strconv.FormatFloat(f+d, 'g', -1, 64)
+		if !strings.ContainsAny(v, ".e") {
+			v += ".0"
+		}
+		vs = append(vs, variant{mutator: "NumberLiteral", display: v, text: v})
+	}
+	return vs
 }
 
 // fits reports whether the integer v is a value of type t.

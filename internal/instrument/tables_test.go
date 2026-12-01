@@ -571,3 +571,21 @@ func F(x, y int, f float64, s string, u uint) {
 		t.Errorf("assignments:\n%v\nwant:\n%s", as, want)
 	}
 }
+
+// TestFloatLiterals: a float literal plus and minus one, unless that rounds
+// to itself; FnValue returns no value the function returns already or a
+// literal mutant does (return 1.0: not return 1, return 0).
+func TestFloatLiterals(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, "package p\n\nfunc Half(x float64) float64 { return x * 0.5 }\n\nfunc One() float64 { return 1.0 }\n\nfunc Big() float64 { return 1e300 }\n", nil))
+	var ks []string
+	for k := range got {
+		if strings.Contains(k, "|NumberLiteral|") || strings.Contains(k, "|FnValue|") && !strings.HasPrefix(k, "Half|") {
+			ks = append(ks, k)
+		}
+	}
+	sort.Strings(ks)
+	want := "[Big|FnValue|func Big|return 0 Big|FnValue|func Big|return 1 Half|NumberLiteral|0.5|-0.5 Half|NumberLiteral|0.5|1.5 One|NumberLiteral|1.0|0.0 One|NumberLiteral|1.0|2.0]"
+	if fmt.Sprint(ks) != want {
+		t.Errorf("mutants:\n%v\nwant:\n%s", ks, want)
+	}
+}

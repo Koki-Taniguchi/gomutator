@@ -1073,6 +1073,8 @@ func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant
 		switch {
 		case x.Kind == token.INT:
 			return c.numberVariants(e, tv)
+		case x.Kind == token.FLOAT:
+			return floatVariants(tv)
 		case x.Kind != token.STRING || c.messageArg(e):
 			return nil
 		case constant.StringVal(tv.Value) == "":
@@ -1208,9 +1210,10 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	res := obj.Signature().Results()
 	var vs []variant
 	single := ""
-	// What a literal mutator makes of a function that returns one constant
-	// is not made again (return 0: NumberLiteral's 1 and -1).
-	same := map[string]bool{}
+	// A function that returns one constant: neither what it returns already
+	// (return 1.0: not return 1) nor what a literal mutator makes of it
+	// (return 0: NumberLiteral's 1 and -1).
+	var taken []constant.Value
 	if len(d.Body.List) == 1 {
 		if r, ok := d.Body.List[0].(*ast.ReturnStmt); ok {
 			var parts []string
@@ -1222,9 +1225,10 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 				return
 			}
 			if tv := c.info.Types[r.Results[0]]; len(r.Results) == 1 && tv.Value != nil {
+				taken = append(taken, tv.Value)
 				for _, v := range c.literalVariants(r.Results[0], tv) {
 					if !c.opts.ExcludeMutators[v.mutator] {
-						same["return "+v.display] = true
+						taken = append(taken, literalValue(v.text))
 					}
 				}
 			}
@@ -1233,7 +1237,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	pos := d.Body.Lbrace
 	add := func(vals []string) {
 		display := "return " + strings.Join(vals, ", ")
-		if display == single || same[display] || len(vs) >= 3 {
+		if display == single || len(vs) >= 3 || len(vals) == 1 && slices.ContainsFunc(taken, func(x constant.Value) bool { return sameConst(literalValue(vals[0]), x) }) {
 			return
 		}
 		text := strings.ReplaceAll(display, errValue, c.pfx+"rt.Err")

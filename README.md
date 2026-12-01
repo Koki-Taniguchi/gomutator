@@ -101,12 +101,12 @@ with `--only <id>` after writing a test.
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts) |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
-| FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style); not what it returns already, nor what a literal mutant of a function that returns one constant returns |
+| FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style); not what it returns already, nor what a literal mutant of a function that returns one constant returns (by value: `return 1.0` gets no `return 1`) |
 | AssignmentStatement | an assignment with `=` is removed (`u.Status = Active`, `m[k] = v`, `xs = append(xs, x)`) |
 | BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
 | LoopControl | `break`↔`continue` of the innermost loop |
 | ErrorReturn | `return …, err`→`return …, nil` |
-| NumberLiteral | an integer literal `n`→`n+1`, `n-1` (not a `make` capacity, a file permission, nor a value another `case` has) |
+| NumberLiteral | a number literal `n`→`n+1`, `n-1` (`0.5`→`1.5`, `-0.5`; not a `make` capacity, a file permission, nor a value another `case` has) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
 In generic code, an operator on a type parameter is mutated when the
