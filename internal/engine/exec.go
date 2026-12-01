@@ -497,7 +497,11 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 		e.logf("%d runs narrowed down to subtests", n)
 	}
 	if n := e.unconfirmed.Load(); n > 0 {
-		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%d failing runs passed when run again and killed nothing (flaky tests?)", n))
+		warn := fmt.Sprintf("%d failing runs passed when run again and killed nothing (flaky tests?)", n)
+		if len(e.flaky) > 0 {
+			warn += ": " + strings.Join(slices.Sorted(maps.Keys(e.flaky)), ", ")
+		}
+		e.result.Warnings = append(e.result.Warnings, warn)
 	}
 	if e.procErr != nil {
 		return e.procErr
@@ -999,6 +1003,14 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		e.mu.Unlock()
 	case v.unconfirmed:
 		e.unconfirmed.Add(1)
+		e.mu.Lock()
+		for _, name := range v.flaky {
+			if e.flaky == nil {
+				e.flaky = map[string]bool{}
+			}
+			e.flaky[testID(pkg, name)] = true
+		}
+		e.mu.Unlock()
 	case v.passed != nil:
 		e.observe(pkg, secs, v.passed.elapsed)
 	case v.status == Killed && v.killer != "":

@@ -24,6 +24,7 @@ type runVerdict struct {
 	stop           error         // the whole run stops: a binary that did not run, a broken environment
 	passed         *procResult   // the passing run, whose time scales the time limits (observe)
 	unconfirmed    bool          // a failure that did not happen again
+	flaky          []string      // the tests that failed the first time, if unconfirmed
 	timeout        time.Duration // the time limit the runs ended with
 }
 
@@ -73,7 +74,7 @@ func confirmKill(run runs, r *procResult, timeout time.Duration, canceled func()
 	case again.err != nil:
 		return runVerdict{status: Pending, stop: fmt.Errorf("running %s: %w", bin, again.err)}
 	case !again.timedOut && again.exit == 0:
-		return runVerdict{status: Survived, unconfirmed: true}
+		return runVerdict{status: Survived, unconfirmed: true, flaky: r.failed}
 	}
 	failed := r
 	if len(failed.failed) == 0 {

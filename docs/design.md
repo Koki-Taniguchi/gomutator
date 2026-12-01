@@ -361,7 +361,7 @@ A run that fails is run once more, and only a failure that happens again
 kills the mutant: a flaky test, a port or a database connection another
 worker holds, or a TestMain that could not set up would otherwise count as a
 kill, and the verdict would be cached. A failure that passes the second time
-is reported as a warning. When no test failed either time (the binary failed
+is reported as a warning naming the tests that failed. When no test failed either time (the binary failed
 on its own), the same tests run without the mutant; if they fail too, the
 environment broke after the dry run, and the run stops instead of killing
 every mutant. A test that failed is also run alone without the mutant, once

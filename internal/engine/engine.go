@@ -218,6 +218,7 @@ type engine struct {
 	noTwin                         map[string]bool         // binaries that run without the copies
 	narrowed                       atomic.Int64            // runs narrowed down to subtests
 	unconfirmed                    atomic.Int64            // failing runs that passed when run again
+	flaky                          map[string]bool         // the tests that failed in them (under mu)
 	slowdowns                      []float64               // sorted slowdowns of passing runs against the dry run
 	killed                         []bool                  // by worker: its last process was killed on timeout
 	procErr                        error                   // a test binary that did not start; stops the run

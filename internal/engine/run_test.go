@@ -916,7 +916,8 @@ func TestGCImporter(t *testing.T) {
 }
 
 // TestFlakyAndBrokenRuns: a failure that does not happen again kills
-// nothing and is reported; a binary that does not start stops the run.
+// nothing and is reported with the test that failed; a binary that does not
+// start stops the run.
 func TestFlakyAndBrokenRuns(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.flaky = "Pos EqualityOperator a >= 0"
@@ -924,7 +925,7 @@ func TestFlakyAndBrokenRuns(t *testing.T) {
 	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
 		t.Errorf("flaky: %s", s)
 	}
-	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "1 failing runs passed when run again") {
+	if len(res.Warnings) != 1 || res.Warnings[0] != "1 failing runs passed when run again and killed nothing (flaky tests?): example.com/m/calc#TestPos" {
 		t.Errorf("warnings %q", res.Warnings)
 	}
 	f.noStart = "Add ArithmeticOperator a - b"
