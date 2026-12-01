@@ -205,15 +205,14 @@ func (e *engine) fingerprint() {
 	}
 	binDirs := map[string][]string{}
 	for ip, b := range e.next.Binaries {
-		seen := map[string]bool{}
+		dirs := map[string]bool{}
 		for _, f := range b.Files {
-			if d := path.Dir(f); !seen[d] {
-				seen[d] = true
-				binDirs[ip] = append(binDirs[ip], d, decl[d])
-			}
+			dirs[path.Dir(f)] = true
 		}
-		binDirs[ip] = append(binDirs[ip], "modules "+b.Modules, "reads "+readsHash(b.Reads))
-		sort.Strings(binDirs[ip])
+		binDirs[ip] = []string{"modules " + b.Modules, "reads " + readsHash(b.Reads)}
+		for _, d := range slices.Sorted(maps.Keys(dirs)) {
+			binDirs[ip] = append(binDirs[ip], d, decl[d])
+		}
 	}
 	for _, t := range e.next.Tests {
 		if !e.current(t.Pkg) {
