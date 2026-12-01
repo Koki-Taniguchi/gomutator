@@ -6,8 +6,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +34,13 @@ type TestFileResult struct {
 	// SupportHash hashes everything but the tests' own functions: helpers,
 	// TestMain, types and variables. Benchmarks are left out (never run).
 	SupportHash string
+	// Bodies hashes, by name, the functions the support hash leaves out:
+	// tests, benchmarks, fuzz targets, examples. Uses are the names of such
+	// functions the file uses besides their declarations: a test that calls
+	// another, or a benchmark, as a helper (BenchmarkHelper(nil)) depends on
+	// its body, which the engine adds to the support of the package's tests.
+	Bodies map[string]string
+	Uses   []string
 }
 
 // insertion replaces src[at:end] (nothing when end is at) with text.
@@ -110,12 +119,15 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	support := sha256.New()
 	support.Write([]byte(f.Name.Name))
 	support.Write([]byte(directivesHash(f, src)))
+	res.Bodies = map[string]string{}
+	declared := map[*ast.Ident]bool{}
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok {
 			support.Write([]byte(tokenHash(src[off(d.Pos()):off(d.End())])))
 			continue
 		}
+		declared[fd.Name] = true
 		kind := testKind(fd)
 		switch kind {
 		case "test", "fuzz", "example":
@@ -127,7 +139,9 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				Name: fd.Name.Name, File: rel, Line: tf.PositionFor(fd.Pos(), false).Line,
 				Hash: h,
 			})
+			res.Bodies[fd.Name.Name] = h
 		case "bench":
+			res.Bodies[fd.Name.Name] = tokenHash(src[off(fd.Pos()):off(fd.End())])
 		default:
 			support.Write([]byte(tokenHash(src[off(fd.Pos()):off(fd.End())])))
 		}
@@ -276,6 +290,16 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		return true
 	})
 	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
+	// The names of tests, benchmarks, fuzz targets and examples the file
+	// uses (of this file or another): not where they are declared.
+	uses := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && !declared[id] && testPrefix(id.Name) {
+			uses[id.Name] = true
+		}
+		return true
+	})
+	res.Uses = slices.Sorted(maps.Keys(uses))
 	if len(ins) == 0 {
 		return res
 	}
@@ -534,6 +558,17 @@ func exampleOutput(body *ast.BlockStmt, comments []*ast.CommentGroup) (output st
 // isTestFunc and go/doc's Examples): it looks at the spelling only, *T or
 // *x.T, whatever x is (testing imported with a dot, under another name, an
 // alias T): in a package that builds, a test's parameter is a *testing.T.
+// testPrefix reports whether name can be a test's, a benchmark's, a fuzz
+// target's or an example's (testKind).
+func testPrefix(name string) bool {
+	for _, p := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+		if isTestName(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func testKind(fd *ast.FuncDecl) string {
 	if fd.Recv != nil {
 		return ""

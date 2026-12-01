@@ -521,13 +521,27 @@ func (e *engine) externalFiles() map[string][]string {
 
 // testStates returns the tests of package ip, instrumented, with their
 // hashes: a test's own code, and what all the package's tests share, the
-// support code of the test files (helpers, TestMain), testdata, the files the
+// support code of the test files (helpers, TestMain, and the tests and
+// benchmarks the test files call as helpers), testdata, the files the
 // tests embed, and the files of the packages not instrumented linked into
 // the binary (extFiles).
 func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string) []*TestState {
 	var support []string
+	bodies, uses := map[string][]string{}, map[string]bool{}
 	for _, r := range d.testFiles {
 		support = append(support, r.Rel, r.SupportHash)
+		for name, h := range r.Bodies { // a name of the package and of the external one: both
+			bodies[name] = append(bodies[name], h)
+		}
+		for _, name := range r.Uses {
+			uses[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(uses)) {
+		if hs := bodies[name]; hs != nil {
+			slices.Sort(hs)
+			support = append(append(support, "uses "+name), hs...)
+		}
 	}
 	prefix := e.rel(filepath.Join(d.list.Dir, "testdata")) + "/"
 	var td []string

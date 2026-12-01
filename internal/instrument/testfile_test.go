@@ -5,10 +5,12 @@ import (
 	"go/doc"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -557,6 +559,24 @@ func TestRanWithAliasElsewhere(t *testing.T) {
 		if !strings.Contains("\n"+records, "\nR\n") {
 			t.Errorf("%s: the dry run's records do not say m.Run() ran twice:\n%s", name, records)
 		}
+	}
+}
+
+// TestBodiesAndUses: the bodies of the tests, benchmarks, fuzz targets and
+// examples by name, and the names of those the file uses beyond their
+// declarations (a test that calls a benchmark, a test given to t.Run).
+func TestBodiesAndUses(t *testing.T) {
+	src := "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tBenchmarkHelper(nil)\n\tt.Run(\"x\", TestOther)\n}\n\nfunc TestOther(t *testing.T) {}\n\nfunc BenchmarkHelper(b *testing.B) {}\n\nfunc BenchmarkUnused(b *testing.B) {}\n\nfunc Example() {}\n\nfunc helper() { _ = Testing }\n\nvar Testing int\n"
+	res := instrumentTest(t, src)
+	if strings.Join(res.Uses, ",") != "BenchmarkHelper,TestOther" {
+		t.Errorf("uses %v", res.Uses)
+	}
+	if got := slices.Sorted(maps.Keys(res.Bodies)); strings.Join(got, ",") != "BenchmarkHelper,BenchmarkUnused,Example,TestF,TestOther" {
+		t.Errorf("bodies %v", got)
+	}
+	edited := instrumentTest(t, strings.Replace(src, "BenchmarkHelper(b *testing.B) {}", "BenchmarkHelper(b *testing.B) { b.Skip() }", 1))
+	if edited.Bodies["BenchmarkHelper"] == res.Bodies["BenchmarkHelper"] || edited.Bodies["BenchmarkUnused"] != res.Bodies["BenchmarkUnused"] {
+		t.Errorf("bodies after an edit of BenchmarkHelper: %v, were %v", edited.Bodies, res.Bodies)
 	}
 }
 

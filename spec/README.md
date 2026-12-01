@@ -61,7 +61,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - **The hashes are adequate** (`Adequate` in `Cache`). A test's outcome
   against a mutant depends only on the mutant's function and on what the
   test's fingerprint hashes: the test (an example with its expected output,
-  read as `go/doc` reads it), its support code and testdata, the
+  read as `go/doc` reads it), its support code (with the tests and
+  benchmarks the test files call by name) and testdata, the
   functions it ran, and the declarations of its binary's packages with
   the whole of a file with a compiler directive (`//go:embed`, `//line`,
   ...: what one applies to rests on the comments and blank lines around it)

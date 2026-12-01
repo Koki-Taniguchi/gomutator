@@ -245,8 +245,9 @@ always run.
   (`switch f(); {` is not `switch f() {`).
 - Test hash: the test function's tokens (and for an example, what go test
   checks it prints, read as `go/doc` reads it: the output, in order or not,
-  or none) plus the package's test support code (helpers, `TestMain`,
-  `testdata`, embedded test files, and the whole file if it has a compiler
+  or none) plus the package's test support code (helpers, `TestMain`, the
+  tests and benchmarks a test file uses by name, as a helper or given to
+  `t.Run`, `testdata`, embedded test files, and the whole file if it has a compiler
   directive that binds to code or moves positions, else its `//go:build`
   lines).
 - Test fingerprint: the test hash plus the hashes of every function the test
