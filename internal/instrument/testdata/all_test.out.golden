@@ -41,10 +41,10 @@ func TestParallel(t *tt.T) {_gmrt.Enter(t);
 		_gmrt.Pause(st); st.Parallel(); _gmrt.Enter(st)
 		helper(st, 1)
 	})
-	t.Run("anon", func(_ *tt.T) {})
+	t.Run("anon", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })
 }
 
-func TestUnnamed(*tt.T) {}
+func TestUnnamed(_gmt *tt.T) {_gmrt.Enter(_gmt); }
 
 func FuzzF(f *tt.F) {_gmrt.Enter(f); 
 	f.Fuzz(func(t *tt.T, s string) {_gmrt.Enter(t);  _ = s })

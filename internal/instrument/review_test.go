@@ -48,6 +48,70 @@ func NegI[T I](a T) T { return -a }
 	}
 }
 
+// TestUnionWithAnyType: a union's term that restricts nothing (All, an
+// interface of any) makes the union any type: its other terms do not
+// narrow what an element after it allows (float64 here).
+func TestUnionWithAnyType(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+type All interface{ any }
+
+type M interface {
+	All | ~int
+	~int | ~float64
+}
+
+type I interface {
+	All | ~int
+	~int | ~int8
+}
+
+func Neg[T M](a T) T { return -a }
+
+func NegI[T I](a T) T { return -a }
+`, nil)
+	weak := map[string]bool{}
+	for _, m := range res.Mutants {
+		if m.Mutator == "UnaryOperator" {
+			weak[m.Func] = m.Weak
+		}
+	}
+	if fmt.Sprint(weak) != "map[Neg:false NegI:true]" {
+		t.Errorf("weak %v", weak)
+	}
+}
+
+// TestNestedUnions: a constraint met again through another one is walked
+// once: A_i = L_i | R_i, each of which embeds A_{i-1}, has 2^i paths to A0
+// (the type checker itself takes time in 2^i, so i stays small).
+func TestNestedUnions(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package p\n\ntype A0 interface{ ~int }\n")
+	const depth = 14
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(&b, "type L%d interface{ A%d }\ntype R%d interface{ A%d }\ntype A%d interface{ L%d | R%d }\n", i, i-1, i, i-1, i, i, i)
+	}
+	fmt.Fprintf(&b, "func Neg[T A%d](a T) T { return -a }\n", depth)
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", b.String(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := pkg.Scope().Lookup("Neg").Type().(*types.Signature).TypeParams().At(0)
+	if !allBasic(tp, types.IsInteger) || allBasic(tp, types.IsUnsigned) {
+		t.Error("not ints only")
+	}
+	// Walked once, the 3·14+1 interfaces take a few allocations each; by
+	// every path, 2^14 visits.
+	if n := testing.AllocsPerRun(10, func() { basicsOf(tp) }); n > 500 {
+		t.Errorf("%v allocations", n)
+	}
+}
+
 // TestZeroElementsOfInterfaces: a zero put into an interface field or
 // element is not its zero value (nil): S{V: 0} is not S{}, and is emptied;
 // S{V: nil} and S{N: 0} are.
@@ -78,6 +142,38 @@ func Int() S { return S{N: 0} }
 	slices.Sort(emptied)
 	if fmt.Sprint(emptied) != "[Elem Field Positional]" {
 		t.Errorf("emptied %v, want Elem Field Positional", emptied)
+	}
+}
+
+// TestZeroElementsOfTypeParameters: a type parameter is no interface: what
+// it holds is a value of a type in its set, so a zero put into a field of
+// its type is the field's zero value for each of them (S[T]{V: 0} is
+// S[T]{}); a field of an interface type in a generic struct is still one.
+func TestZeroElementsOfTypeParameters(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type S[T ~int | ~float64] struct{ V T }
+
+type P[T any] struct {
+	V any
+	W T
+}
+
+func Param[T ~int | ~float64]() S[T] { return S[T]{V: 0} }
+
+func Strings[T ~string]() [1]T { return [1]T{""} }
+
+func Iface[T any]() P[T] { return P[T]{V: 0} }
+`, nil))
+	var emptied []string
+	for k := range got {
+		if strings.Contains(k, "|CompositeLiteral|") {
+			emptied = append(emptied, strings.Split(k, "|")[0])
+		}
+	}
+	slices.Sort(emptied)
+	if fmt.Sprint(emptied) != "[Iface]" {
+		t.Errorf("emptied %v, want Iface", emptied)
 	}
 }
 
@@ -406,6 +502,73 @@ func Double(x int) int { return x * 2 }
 	}
 	if fmt.Sprint(withCopy) != "[Double(x]" {
 		t.Errorf("copies of %v, want Double only", withCopy)
+	}
+}
+
+// TestCopiesOnTheWayToCallerByValue: a reader of the stack (or a function on
+// the way to one) referred to as a value may be called through any function
+// value: every function that calls one (Name through via, Field through a
+// field, Arg through a parameter) gets no copy. Without such a value, a call
+// through one does not count (Other).
+func TestCopiesOnTheWayToCallerByValue(t *testing.T) {
+	copies := func(src string) string {
+		res := instrumentSrc(t, src, nil)
+		var withCopy []string
+		for _, l := range strings.Split(string(res.Out), "\n") {
+			if strings.HasPrefix(l, "func ") && strings.Contains(l, ".Off(") {
+				withCopy = append(withCopy, strings.Fields(l)[1])
+			}
+		}
+		return fmt.Sprint(withCopy)
+	}
+	const funcs = `
+type S struct{ f func() string }
+
+func Field(s S, n int) string { return s.f() + "y" }
+
+func Arg(g func() string, n int) string { return g() + "y" }
+
+func Conv(b []byte, n int) string { return string([]byte(string(b))) + "y" }
+
+func Double(x int) int { return x * 2 }
+`
+	if got := copies(`package p
+
+import "runtime"
+
+func where() string {
+	pc, _, _, _ := runtime.Caller(1)
+	return runtime.FuncForPC(pc).Name() + "x"
+}
+
+var via = where
+
+func Name(n int) string { return via() + "y" }
+` + funcs); got != "[Conv(b Double(x]" {
+		t.Errorf("a reader as a value: copies of %v, want Conv and Double", got)
+	}
+	if got := copies(`package p
+
+import "runtime"
+
+var caller = runtime.Caller
+
+func where(n int) string {
+	pc, _, _, _ := caller(n)
+	return runtime.FuncForPC(pc).Name() + "x"
+}
+` + funcs); got != "[Conv(b Double(x]" {
+		t.Errorf("runtime.Caller as a value: copies of %v, want Conv and Double", got)
+	}
+	if got := copies(`package p
+
+func where() string { return "x" }
+
+var via = where
+
+func Name(n int) string { return via() + "y" }
+` + funcs); got != "[where() Name(n Field(s Arg(g Conv(b Double(x]" {
+		t.Errorf("no reader: copies of %v, want all", got)
 	}
 }
 

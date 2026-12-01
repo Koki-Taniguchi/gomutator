@@ -42,7 +42,8 @@ type insertion struct {
 
 // InstrumentTestFile makes the file's tests report to the runtime which test
 // is running: Enter(t) at the start of every function taking a *testing.T or
-// *testing.F, again after t.Parallel(), EnterName at the start of examples.
+// *testing.F (named if it has no name or is _), again after t.Parallel(),
+// EnterName at the start of examples.
 // The dry run's records are written when TestMain ends, so that they hold
 // what its code after m.Run() reached: a deferred Flush for a TestMain that
 // returns, and the code of every os.Exit wrapped in the runtime's Exiting,
@@ -73,6 +74,10 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	add := func(at int, text string) {
 		ins = append(ins, insertion{at: at, end: at, text: text})
 	}
+	// tParam returns the name of ft's *testing.T or *testing.F parameter
+	// for Enter, naming it when it has none or is _ (and the other
+	// parameters, which Go has all named or none): a test that recovers an
+	// os.Exit(0) is in a test all the same.
 	tParam := func(ft *ast.FuncType) string {
 		for _, field := range ft.Params.List {
 			star, ok := field.Type.(*ast.StarExpr)
@@ -86,11 +91,24 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != testing || (sel.Sel.Name != "T" && sel.Sel.Name != "F") {
 				continue
 			}
+			name := generatedPrefix(f, nil) + "t"
+			if len(field.Names) == 0 {
+				for _, p := range ft.Params.List {
+					if p == field {
+						add(off(p.Type.Pos()), name+" ")
+					} else {
+						add(off(p.Type.Pos()), "_ ")
+					}
+				}
+				return name
+			}
 			for _, n := range field.Names {
 				if n.Name != "_" {
 					return n.Name
 				}
 			}
+			ins = append(ins, insertion{at: off(field.Names[0].Pos()), end: off(field.Names[0].End()), text: name})
+			return name
 		}
 		return ""
 	}

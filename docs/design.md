@@ -52,7 +52,10 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   blank parameter, a direct `recover` (it only works in the deferred function
   itself) and a call that reads the stack (`runtime.Caller`, `Callers`,
   `Stack`, `debug.Stack`, `PrintStack`: the copy adds a frame), directly or
-  through calls within the package. Calls through an interface or into
+  through calls within the package. When such a reader, or a function on the
+  way to one, is referred to as a value (`var via = where`), every function
+  that calls a function value (a variable, a field, a parameter) is taken to
+  reach it too. Calls through an interface or into
   another package (a logger's source position) are not followed: the check
   below catches what they make a test fail.
 - A copy is still a frame of its own with a name of its own, which a test can

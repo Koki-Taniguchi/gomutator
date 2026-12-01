@@ -56,7 +56,8 @@ func instrumentTest(t *testing.T, src string) *TestFileResult {
 }
 
 // TestTestFileOutput: the whole rewritten file: Enter at the start of each
-// function taking a *testing.T (named), Pause and Enter around t.Parallel(),
+// function taking a *testing.T (one unnamed or _ named, and the other
+// parameters too, which Go has all named or none), Pause and Enter around t.Parallel(),
 // EnterName in examples, Flush deferred in TestMain, the code of every
 // os.Exit wrapped in the runtime's Exiting (a deferred one when it runs),
 // and m.Run() of a *testing.M in Ran.
@@ -72,8 +73,15 @@ func TestA(t *tt.T) {
 	t.Parallel()
 	t.Run("x", func(u *tt.T) {})
 	t.Run("y", func(_ *tt.T) {})
+	t.Run("z", func(*tt.T) {})
 	t.Cleanup(func() {})
 }
+
+func TestB(*tt.T) {}
+
+func unnamed(int, *tt.T, string) {}
+
+func blank(_, _ *tt.T) {}
 
 func ExampleA() {}
 
@@ -106,9 +114,13 @@ func BenchmarkHelper(n int) {}
 		"func TestA(t *tt.T) {_gmrt.Enter(t); \n" +
 		"\t_gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t)\n" +
 		"\tt.Run(\"x\", func(u *tt.T) {_gmrt.Enter(u); })\n" +
-		"\tt.Run(\"y\", func(_ *tt.T) {})\n" +
+		"\tt.Run(\"y\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })\n" +
+		"\tt.Run(\"z\", func(_gmt *tt.T) {_gmrt.Enter(_gmt); })\n" +
 		"\tt.Cleanup(func() {})\n" +
 		"}\n\n" +
+		"func TestB(_gmt *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
+		"func unnamed(_ int, _gmt *tt.T, _ string) {_gmrt.Enter(_gmt); }\n\n" +
+		"func blank(_gmt, _ *tt.T) {_gmrt.Enter(_gmt); }\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
 		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
@@ -130,7 +142,7 @@ func BenchmarkHelper(n int) {}
 		names = append(names, tf.Name+":"+tf.File+":"+itoa(tf.Line))
 	}
 	// Not SeedF, nor BenchmarkHelper, which do not take what a test does.
-	if strings.Join(names, ",") != "TestA:p/p_test.go:8,ExampleA:p/p_test.go:15,TestHelperProcess:p/p_test.go:27" || !res.HasTestMain {
+	if strings.Join(names, ",") != "TestA:p/p_test.go:8,TestB:p/p_test.go:16,ExampleA:p/p_test.go:22,TestHelperProcess:p/p_test.go:34" || !res.HasTestMain {
 		t.Errorf("tests %v, TestMain %v", names, res.HasTestMain)
 	}
 }

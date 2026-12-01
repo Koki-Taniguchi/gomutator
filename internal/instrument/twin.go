@@ -126,30 +126,67 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 // framesSeen returns the package's functions from which a reader of the
 // stack (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack)
 // is reached through the package's own functions: it sees their frames, and
-// a copy's is another function's. A reference counts as a call (a function
-// value may be called). Calls through an interface, and frames a function of
-// another package reads (a logger's source), are not followed.
+// a copy's is another function's. A reference counts as a call. One of
+// them, or a reader, referred to as a value (var via = where) may be called
+// through any function value: then so may every function that calls one
+// (a variable, a field, a parameter). Calls through an interface, and frames
+// a function of another package reads (a logger's source), are not followed.
 func framesSeen(pkg *Package) map[types.Object]bool {
 	callers := map[types.Object][]types.Object{} // a function -> the package's functions that refer to it
 	seen := map[types.Object]bool{}
+	valued := map[types.Object]bool{} // functions referred to other than as the one called
+	byValue := false                  // a reader, or a function on the way to one, is a value
+	var dynamic []types.Object        // functions that call a function value
 	var queue []types.Object
+	mark := func(fn types.Object) {
+		if !seen[fn] {
+			seen[fn] = true
+			queue = append(queue, fn)
+		}
+	}
+	walk := func() {
+		for len(queue) > 0 {
+			g := queue[0]
+			queue = queue[1:]
+			for _, fn := range callers[g] {
+				mark(fn)
+			}
+		}
+	}
 	for _, f := range pkg.Files {
+		callees := map[*ast.Ident]bool{}
+		ast.Inspect(f.AST, func(n ast.Node) bool { // a call before its callee
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if id := callee(n.Fun); id != nil {
+					callees[id] = true
+				}
+			case *ast.Ident:
+				if g, ok := pkg.Info.Uses[n].(*types.Func); ok && !callees[n] {
+					valued[g.Origin()] = true
+					byValue = byValue || readsFrames(g)
+				}
+			}
+			return true
+		})
 		for _, d := range f.AST.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
 				continue
 			}
 			fn := pkg.Info.Defs[fd.Name]
+			calls := false
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && !calls && callsValue(pkg.Info, call) {
+					calls = true
+					dynamic = append(dynamic, fn)
+				}
 				id, _ := n.(*ast.Ident)
 				g, ok := pkg.Info.Uses[id].(*types.Func)
 				switch {
 				case !ok:
 				case readsFrames(g):
-					if !seen[fn] {
-						seen[fn] = true
-						queue = append(queue, fn)
-					}
+					mark(fn)
 				case g.Pkg() == pkg.Types:
 					callers[g.Origin()] = append(callers[g.Origin()], fn)
 				}
@@ -157,17 +194,48 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 			})
 		}
 	}
-	for len(queue) > 0 {
-		g := queue[0]
-		queue = queue[1:]
-		for _, fn := range callers[g] {
-			if !seen[fn] {
-				seen[fn] = true
-				queue = append(queue, fn)
-			}
+	walk()
+	for fn := range seen {
+		byValue = byValue || valued[fn]
+	}
+	if byValue {
+		for _, fn := range dynamic {
+			mark(fn)
 		}
+		walk()
 	}
 	return seen
+}
+
+// callee returns the name of the function a call's fun calls, if any: f,
+// pkg.F, x.M, f[T].
+func callee(fun ast.Expr) *ast.Ident {
+	switch e := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		return e
+	case *ast.SelectorExpr:
+		return e.Sel
+	case *ast.IndexExpr:
+		return callee(e.X)
+	case *ast.IndexListExpr:
+		return callee(e.X)
+	}
+	return nil
+}
+
+// callsValue reports whether call calls a function value (a variable, a
+// field, a parameter, a call's result): not a function or method by name, a
+// function literal, a conversion or a builtin.
+func callsValue(info *types.Info, call *ast.CallExpr) bool {
+	fun := ast.Unparen(call.Fun)
+	if tv := info.Types[fun]; tv.IsType() || tv.IsBuiltin() {
+		return false
+	}
+	if _, ok := fun.(*ast.FuncLit); ok {
+		return false
+	}
+	_, ok := info.Uses[callee(fun)].(*types.Func)
+	return !ok
 }
 
 // readsFrames reports whether f reads the stack, with the functions' names.

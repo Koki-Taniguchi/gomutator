@@ -679,82 +679,90 @@ func isInteger(t types.Type) bool { return allBasic(t, types.IsInteger) }
 // type set (an operator valid for all of them is valid in generic code).
 func allBasic(t types.Type, info types.BasicInfo) bool {
 	bs, ok := basicsOf(t)
-	for _, b := range bs {
-		ok = ok && b.Info()&info != 0
+	for k, b := range types.Typ {
+		if bs&(1<<k) != 0 {
+			ok = ok && b.Info()&info != 0
+		}
 	}
 	return ok
 }
 
+// kinds is a set of basic types, by kind.
+type kinds uint64
+
 // basicsOf returns the basic types t can be: its underlying type, or the
 // terms of a type parameter's type set; false when one is not basic, or the
 // set has no terms (any, a method set).
-func basicsOf(t types.Type) ([]*types.Basic, bool) {
+func basicsOf(t types.Type) (kinds, bool) {
 	if tp, ok := t.(*types.TypeParam); ok {
 		iface, ok := tp.Constraint().Underlying().(*types.Interface)
 		if !ok {
-			return nil, false
+			return 0, false
 		}
-		bs, ok := termBasics(iface)
-		return bs, ok && len(bs) > 0
+		s := typeSetOf(iface, map[*types.Interface]typeSet{})
+		return s.basics, s.only && s.restricted && s.basics != 0
 	}
 	if b := underBasic(t); b != nil {
-		return []*types.Basic{b}, true
+		return 1 << b.Kind(), true
 	}
-	return nil, false
+	return 0, false
 }
 
-// termBasics returns the basic types of iface's type set, or false when it
-// can hold a type that is not basic, or any type.
-func termBasics(iface *types.Interface) ([]*types.Basic, bool) {
-	bs, only, restricted := typeSetBasics(iface)
-	return bs, only && restricted
+// typeSet is what typeSetOf finds of an interface's type set.
+type typeSet struct {
+	basics     kinds // its basic types
+	only       bool  // it holds basic types only
+	restricted bool  // an element restricts it at all (a method set does not)
 }
 
-// typeSetBasics returns the basic types of iface's type set, the
-// intersection of its embedded elements' (interface{ ~int | ~string; ~int }
-// is ~int); whether the set holds basic types only; and whether an element
-// restricts it at all (a method set does not).
-func typeSetBasics(iface *types.Interface) (bs []*types.Basic, only, restricted bool) {
-	for i := range iface.NumEmbeddeds() {
-		var ebs []*types.Basic
-		eonly := true
-		basic := func(t types.Type) {
+// typeSetOf returns the basic types of iface's type set, the intersection
+// of its embedded elements' (interface{ ~int | ~string; ~int } is ~int).
+// An element that restricts nothing (a method set, a union with any as a
+// term) leaves the others'. memo holds the interfaces walked: a constraint
+// can be met again through others, as many times as there are paths to it.
+func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSet {
+	if s, ok := memo[iface]; ok {
+		return s
+	}
+	var s typeSet
+	for e := range iface.EmbeddedTypes() {
+		es := typeSet{only: true, restricted: true}
+		term := func(t types.Type) {
 			switch u := t.Underlying().(type) {
 			case *types.Basic:
-				ebs = append(ebs, u)
+				es.basics |= 1 << u.Kind()
 			case *types.Interface: // a constraint as a term (Floats | ~int): its types
-				sbs, sonly, r := typeSetBasics(u)
-				ebs = append(ebs, sbs...)
-				eonly = eonly && sonly && r
+				ts := typeSetOf(u, memo)
+				es.basics |= ts.basics
+				es.only = es.only && ts.only
+				es.restricted = es.restricted && ts.restricted // with any, any type
 			default:
-				eonly = false
+				es.only = false
 			}
 		}
-		switch e := iface.EmbeddedType(i).(type) {
+		switch e := e.(type) {
 		case *types.Union:
-			for j := range e.Len() {
-				basic(e.Term(j).Type())
+			for t := range e.Terms() {
+				term(t.Type())
 			}
 		default:
 			if sub, ok := e.Underlying().(*types.Interface); ok {
-				var r bool
-				if ebs, eonly, r = typeSetBasics(sub); !r {
-					continue
-				}
+				es = typeSetOf(sub, memo)
 			} else {
-				basic(e)
+				term(e)
 			}
 		}
-		if !restricted {
-			bs, only, restricted = ebs, eonly, true
-			continue
+		switch {
+		case !es.restricted:
+		case !s.restricted:
+			s = es
+		default:
+			s.basics &= es.basics
+			s.only = s.only || es.only // the intersection is within an element of basic types
 		}
-		bs = slices.DeleteFunc(bs, func(b *types.Basic) bool {
-			return !slices.ContainsFunc(ebs, func(x *types.Basic) bool { return x.Kind() == b.Kind() })
-		})
-		only = only || eonly // the intersection is within an element of basic types
 	}
-	return bs, only, restricted
+	memo[iface] = s
+	return s
 }
 
 func isZero(tv types.TypeAndValue) bool {
@@ -993,7 +1001,9 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 
 // zeroElements reports whether x, of a struct or an array type t, gives its
 // elements their zero values (S{X: 0}, [2]string{"", ""}): it is t{}. A
-// constant put into an interface is not the interface's zero value (nil).
+// constant put into an interface is not the interface's zero value (nil);
+// into a type parameter, it is a value of each type of its set, which holds
+// no interface.
 func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
 	var into func(i int, key ast.Expr) types.Type // the element's type
 	switch u := t.Underlying().(type) {
@@ -1015,8 +1025,10 @@ func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
 			key, e = kv.Key, kv.Value
 		}
 		tv := c.info.Types[e]
+		et := into(i, key)
+		_, param := et.(*types.TypeParam) // holds a value of a type of its set, none an interface
 		switch {
-		case types.IsInterface(into(i, key)) && !tv.IsNil():
+		case types.IsInterface(et) && !param && !tv.IsNil():
 			return false
 		case tv.IsNil():
 		case tv.Value == nil:
