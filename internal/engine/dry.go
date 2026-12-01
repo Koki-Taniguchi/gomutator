@@ -219,13 +219,15 @@ func runFilter(names []string) string {
 	return "^(" + strings.Join(names, "|") + ")$"
 }
 
-func sanitize(ip string) string {
-	return strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip)
+// dryName is the name of ip's dry-run records: readable, and distinct for
+// import paths that read the same (a/b.c and a/b/c).
+func dryName(ip string) string {
+	return strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip) + "-" + hashStrings(ip)
 }
 
 func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, worker int) (*dryResult, error) {
 	d := e.pkgs[ip]
-	out := filepath.Join(e.cache, "dry", sanitize(ip)+".txt")
+	out := filepath.Join(e.cache, "dry", dryName(ip)+".txt")
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return nil, err
 	}

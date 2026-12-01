@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -30,9 +31,12 @@ func TestSubFilter(t *testing.T) {
 	}
 }
 
-func TestSanitize(t *testing.T) {
-	if got := sanitize("example.com/m/p q"); got != "example_com_m_p_q" {
-		t.Errorf("sanitize: %q", got)
+func TestDryName(t *testing.T) {
+	if got := dryName("example.com/m/p q"); !strings.HasPrefix(got, "example_com_m_p_q-") {
+		t.Errorf("dryName: %q", got)
+	}
+	if dryName("a/b.c") == dryName("a/b/c") {
+		t.Errorf("a/b.c and a/b/c share %q", dryName("a/b/c"))
 	}
 }
 
