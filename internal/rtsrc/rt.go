@@ -11,6 +11,7 @@
 //	GOMUTATOR_OUT=<file>    where the dry run writes its records
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
+//	                        (not in the processes the tests start)
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
 //	                        entered ("<file key> <probe>" lines), as they are
 //
@@ -136,6 +137,9 @@ func configure() {
 		}
 	}
 	hitLimit, _ = strconv.ParseInt(os.Getenv("GOMUTATOR_HITLIMIT"), 10, 64)
+	// The dry run does not count what the processes the tests start run:
+	// they run without the limit.
+	_ = os.Unsetenv("GOMUTATOR_HITLIMIT")
 	if p := os.Getenv("GOMUTATOR_ENTERED"); p != "" && !Dry {
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.

@@ -606,6 +606,21 @@ func TestChildProcessCoverage(t *testing.T) {
 	}
 }
 
+// TestHotLoopInACommand: the hit limit does not apply in a command the tests
+// run, whose hits the dry run does not count: a mutant it runs a million
+// times and the tests do not detect survives.
+func TestHotLoopInACommand(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":          "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"cmd/loop/main.go":      "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/calc\"\n)\n\nfunc main() {\n\tfor i := 0; i < 1_000_010; i++ {\n\t\tcalc.Pos(i%3 - 1)\n\t}\n\tfmt.Print(\"ok\")\n}\n",
+		"cmd/loop/loop_test.go": "package main\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestLoop(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \".\").CombinedOutput()\n\tif err != nil || string(out) != \"ok\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n",
+	})
+	if m := find(t, run(t, dir, nil), "Pos", "EqualityOperator", "x >= 0"); m.Status != Survived {
+		t.Errorf("x >= 0: %s/%s, want Survived", m.Status, m.Reason)
+	}
+}
+
 // TestNamedConstantOfAnotherPackage: the use of a constant another package
 // of the module declares is mutated.
 func TestNamedConstantOfAnotherPackage(t *testing.T) {

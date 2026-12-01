@@ -199,6 +199,9 @@ func TestConfigure(t *testing.T) {
 	if activeFile != "p/a#b.go" || activeLocal != 7 || hitLimit != 500 {
 		t.Errorf("active %q #%d, limit %d", activeFile, activeLocal, hitLimit)
 	}
+	if v, ok := os.LookupEnv("GOMUTATOR_HITLIMIT"); ok {
+		t.Errorf("GOMUTATOR_HITLIMIT=%s left for the processes the tests start", v)
+	}
 
 	// A process the tests started writes its records as they come, credited
 	// to the tests running in its parent.

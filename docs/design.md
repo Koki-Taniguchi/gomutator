@@ -267,7 +267,8 @@ database statement that runs on after its client is gone, and the worker's
 next process trips over it (creating a database that is still being
 created); so a failure right after a kill is run once more. The runtime also exits with code 97
 once the active mutant ran 100 times more often than in the whole dry run
-(at least a million times), which stops infinite loops at once. On timeout
+(at least a million times), which stops infinite loops at once; not in the
+processes the tests start, whose hits the dry run does not count. On timeout
 the whole process group is killed.
 
 A run that fails is run once more, and only a failure that happens again
