@@ -113,6 +113,27 @@ theorem survivor_reuse_sound {w w' : World M T F} {m : M}
         exact ⟨f, ⟨⟨t, htw, hf⟩, by simpa using hk⟩, rfl, rfl⟩)
       exact this.symm
 
+/-- Recording more than a run entered keeps the hashes adequate: where the
+records of a run that ended at a panic come from a run that recovers it
+(`recordPanic` in exec.go), the same run up to the panic and more after it,
+the inputs kept with the verdict are a superset of what decided it. -/
+theorem adequate_of_superset {w w' : World M T F} {e : M → T → List F}
+    (had : Adequate w w') (hsub : ∀ m t, ∀ f ∈ w.enters m t, f ∈ e m t) :
+    Adequate { w with enters := e } w' := by
+  intro m t hran hh
+  exact had m t hran fun f hf => by
+    rcases List.mem_append.mp hf with hf | hf
+    · exact hh f (List.mem_append_left _ hf)
+    · exact hh f (List.mem_append_right _ (hsub m t f hf))
+
+/-- So a survivor recorded with such a superset is reused soundly too. -/
+theorem survivor_reuse_sound_of_superset {w w' : World M T F} {m : M} {e : M → T → List F}
+    (had : Adequate w w') (hsub : ∀ m t, ∀ f ∈ w.enters m t, f ∈ e m t)
+    (hsurv : ∀ t ∈ w.cov m, w.fails m t = false)
+    (hre : reusable w' m (record (knownAll { w with enters := e } m) { w with enters := e } m) = true) :
+    ∀ t ∈ w'.cov m, w'.fails m t = false :=
+  survivor_reuse_sound (w := { w with enters := e }) (adequate_of_superset had hsub) hsurv hre
+
 /-- Against the union it is not: test `A` reaches the mutant, which takes it
 into `f`; test `B` ran `f`, so the record leaves `f` out. Once `B` is gone
 and `f` changed, `A` kills the mutant, yet the survivor is reused. -/
