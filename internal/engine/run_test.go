@@ -44,6 +44,12 @@ func TestCachedRuns(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.fails = killAdd
 	cold := f.mustRun(nil)
+	for _, m := range cold.Mutants {
+		// A kill's reuse needs the killer's fingerprint only.
+		if st := f.e.next.Mutants[m.Key]; m.Status == Killed && (len(st.Covering) != 1 || st.Covering[st.Killer] == "") {
+			t.Errorf("%s %s: killer %s, covering %v", m.Func, m.Replacement, st.Killer, st.Covering)
+		}
+	}
 
 	warm := f.mustRun(nil)
 	if len(f.runs) != 0 {

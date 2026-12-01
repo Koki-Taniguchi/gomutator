@@ -586,6 +586,8 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 			st.Status = Killed
 			if killer != "" {
 				st.Killer = testID(r.pkg, killer)
+				// Only the killer's fingerprint decides the kill's reuse.
+				st.Covering = map[string]string{st.Killer: e.next.Tests[st.Killer].Fingerprint}
 				e.mu.Lock()
 				if e.scopeKillers[j.m.Scope] == nil {
 					e.scopeKillers[j.m.Scope] = map[string]bool{}

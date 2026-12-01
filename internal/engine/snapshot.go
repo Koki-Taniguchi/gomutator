@@ -104,7 +104,7 @@ type MutantState struct {
 	Reason    string            `json:"reason,omitempty"`
 	ScopeHash string            `json:"scopeHash"`
 	Killer    string            `json:"killer,omitempty"`
-	Covering  map[string]string `json:"covering,omitempty"` // test id -> test fingerprint when run
+	Covering  map[string]string `json:"covering,omitempty"` // test id -> test fingerprint when run; the killer's only for a kill by a test
 	Duration  float64           `json:"duration,omitempty"`
 	Hits      int64             `json:"hits,omitempty"`
 	// Entered are the scopes its runs entered beyond what the fingerprints
