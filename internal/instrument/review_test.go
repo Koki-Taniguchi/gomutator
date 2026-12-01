@@ -408,3 +408,124 @@ func Double(x int) int { return x * 2 }
 		t.Errorf("copies of %v, want Double only", withCopy)
 	}
 }
+
+// TestOperandsShownAlike: the operands of (s == "a  b") && (s == "a b")
+// show alike (white space collapsed, in the literals too), but they are
+// different code: the left one alone and the right one alone are two
+// mutants, with two keys.
+func TestOperandsShownAlike(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func F(s string) bool { return (s == "a  b") && (s == "a b") }
+`, nil)
+	keys := map[string]bool{}
+	logical := 0
+	for _, m := range res.Mutants {
+		if keys[m.Key] {
+			t.Errorf("key %s twice (%s -> %q)", m.Key, m.Mutator, m.Replacement)
+		}
+		keys[m.Key] = true
+		if m.Mutator == "LogicalOperator" {
+			logical++
+		}
+	}
+	if logical != 3 {
+		t.Errorf("%d LogicalOperator mutants, want 3", logical)
+	}
+}
+
+// TestSemicolons: a semicolon written is a token like one a line break
+// inserts. switch f(); {} is not switch f() {} (the first matches true, the
+// second f()'s value), nor is x := a / (b)() x := a(b)(); a line break for
+// a semicolon, or one left out before a ")" or "}", changes nothing.
+func TestSemicolons(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"switch f() { case true: }", "switch f(); { case true: }", false},
+		{"x := a\n(b)()", "x := a(b)()", false},
+		{"a(); b()", "a()\nb()", true},
+		{"{ return x }", "{\n\treturn x\n}", true},
+		{"{ return x; }", "{ return x }", true},
+		{"f(a /* c */)", "f(a)", true},
+	} {
+		if got := tokenHash([]byte(c.a)) == tokenHash([]byte(c.b)); got != c.same {
+			t.Errorf("tokenHash(%q) == tokenHash(%q) is %v", c.a, c.b, got)
+		}
+	}
+	// The operands are not the same: three logical mutants.
+	res := instrumentSrc(t, `package p
+
+func flag() bool { return false }
+
+func F() bool {
+	return func() bool { switch flag() { case true: return true }; return false }() && func() bool { switch flag(); { case true: return true }; return false }()
+}
+`, nil)
+	if n := mutators(res)["LogicalOperator"]; n != 3 {
+		t.Errorf("%d LogicalOperator mutants, want 3", n)
+	}
+}
+
+// TestCalleeWithComment: the callee in the generated code is its tokens on
+// one line, without a comment that would hide the rest of it.
+func TestCalleeWithComment(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import "slices"
+
+func F(v []int) int {
+	return slices.Min[ // the slice type
+		[]int](v)
+}
+
+func G(v []int) int {
+	return slices.Min[[]int, // the slice type
+		int](v)
+}
+
+func H(v []int) int {
+	return slices. // the package
+			Min(v)
+}
+`, nil)
+	if n := mutators(res)["MethodExpression"]; n != 3 {
+		t.Errorf("%d MethodExpression mutants, want 3 (Min -> Max)", n)
+	}
+}
+
+// TestLineDirectives: positions are the file's own (as Git counts lines),
+// not those a //line directive gives; a file with one has no copies of its
+// functions (the copy's position would come from the directive before it).
+func TestLineDirectives(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+//line views.gotpl:100
+func F(x int) int {
+	return x + 1
+}
+
+//line views.gotpl:200:1
+func G(x int) int {
+//line views.gotpl:10:1
+	return x + 1
+}
+`, nil)
+	for _, m := range res.Mutants {
+		if m.Mutator != "ArithmeticOperator" {
+			continue
+		}
+		if want := map[string]int{"F": 5, "G": 11}[m.Func]; m.Line != want || m.EndLine != want {
+			t.Errorf("%s: lines %d-%d, want %d", m.Func, m.Line, m.EndLine, want)
+		}
+	}
+	for _, sc := range res.Scopes {
+		if sc.Line > sc.EndLine {
+			t.Errorf("scope %s: lines %d-%d", sc.Name, sc.Line, sc.EndLine)
+		}
+	}
+	if strings.Contains(string(res.Out), "/*line :") {
+		t.Errorf("a copy in a file with line directives:\n%s", res.Out)
+	}
+}

@@ -1634,12 +1634,31 @@ func H(xs []`+strings.Repeat("I", 120)+`) `+strings.Repeat("I", 120)+` {
 			logical++
 		}
 		for _, s := range []string{m.Original, m.Replacement} {
-			if !utf8.ValidString(s) || len(s) > 120 || len(s) > 117 && !strings.HasSuffix(s, "...") {
+			if !utf8.ValidString(s) || len(s) > 120 {
 				t.Errorf("report text %q", s)
 			}
 		}
 	}
 	if logical != 3 {
 		t.Errorf("%d LogicalOperator mutants of two long operands that start alike, want 3", logical)
+	}
+}
+
+// TestCut: a text of 120 bytes at most is shown whole; a longer one is cut
+// to 117 bytes and "...", back to the start of the character there.
+func TestCut(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, c := range []struct{ in, want string }{
+		{x(118), x(118)},
+		{x(120), x(120)},
+		{x(121), x(117) + "..."},
+		{x(116) + "あ" + x(10), x(116) + "..."}, // あ is bytes 116-118
+		{x(115) + "あ" + x(10), x(115) + "..."},
+		{x(114) + "あ" + x(10), x(114) + "あ..."}, // あ ends at 116
+		{x(117) + "あ" + x(10), x(117) + "..."},
+	} {
+		if got := cut(c.in); got != c.want {
+			t.Errorf("cut(%d bytes) = %q, want %q", len(c.in), got, c.want)
+		}
 	}
 }

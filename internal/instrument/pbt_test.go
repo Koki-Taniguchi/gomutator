@@ -19,22 +19,47 @@ import (
 )
 
 // TestTokenHashIgnoresLayout: the hash of a scope depends on its tokens, not
-// on white space, comments or line breaks; a changed token changes it.
+// on white space or comments, nor on whether a semicolon is written or a
+// line break inserts it, nor on one before a ")" or "}"; a changed token
+// changes it.
 func TestTokenHashIgnoresLayout(t *testing.T) {
 	toks := []string{"a", "b", "x1", "0", "42", "1.5", `"s"`, "`r`", "+", "-", "*", "/", "%", "==", "!=", "<",
 		"&&", "||", "!", "(", ")", "{", "}", "[", "]", ",", ".", ":=", "=", "func", "return", "if", "for"}
-	seps := []string{" ", "\t", "  ", "\n", "\n\n", " /* c */ ", " // c\n"}
+	spaces := []string{" ", "\t", "  ", " /* c */ "}                       // no semicolon
+	semis := []string{"; ", ";\n", "\n", "\n\n", " // c\n", " /* c\n */ "} // one semicolon
+	// ends reports whether a line break after tok inserts a semicolon.
+	ends := func(tok string) bool {
+		switch tok {
+		case "func", "if", "for":
+			return false
+		case "return", ")", "]", "}":
+			return true
+		}
+		return !strings.ContainsAny(tok[:1], "+-*/%=!<&|({[,.:")
+	}
 	f := func(seed uint64) bool {
 		r := rand.New(rand.NewPCG(seed, 0))
+		pick := func(xs []string) string { return xs[r.IntN(len(xs))] }
 		ts := make([]string, 1+r.IntN(30))
+		semi := make([]bool, len(ts)) // a semicolon after ts[i]
 		for i := range ts {
 			ts[i] = toks[r.IntN(len(toks))]
+			semi[i] = r.IntN(2) == 0
 		}
 		layout := func(ts []string) []byte {
 			var b strings.Builder
 			for i, tok := range ts {
 				if i > 0 {
-					b.WriteString(seps[r.IntN(len(seps))])
+					switch prev := ts[i-1]; {
+					case tok == ")" || tok == "}":
+						b.WriteString(pick(append(spaces, semis...)))
+					case !ends(prev):
+						b.WriteString(pick(append(spaces, "\n", " // c\n")))
+					case semi[i-1]:
+						b.WriteString(pick(semis))
+					default:
+						b.WriteString(pick(spaces))
+					}
 				}
 				b.WriteString(tok)
 			}
@@ -49,7 +74,7 @@ func TestTokenHashIgnoresLayout(t *testing.T) {
 		for changed[i] == ts[i] {
 			changed[i] = toks[r.IntN(len(toks))]
 		}
-		return tokenHash(layout(ts)) != tokenHash(layout(changed))
+		return tokenHash([]byte(strings.Join(ts, " "))) != tokenHash([]byte(strings.Join(changed, " ")))
 	}
 	if err := quick.Check(f, quickConfig(t, quick.Config{MaxCount: 1000})); err != nil {
 		t.Error(err)

@@ -1,6 +1,6 @@
-TestMain true, support c8f8003aec439d9c
+TestMain true, support 560fe3b244dfe43a
 TestPlain p/all_test.go:27 5712cbe3560ec6b0
-TestParallel p/all_test.go:31 409076cafa3bd340
+TestParallel p/all_test.go:31 e30d7158e495d0c6
 TestUnnamed p/all_test.go:40 323e500e5d2bd655
 FuzzF p/all_test.go:42 4f159a97ddc7f096
 ExampleHello p/all_test.go:51 3fce2fab972de12e

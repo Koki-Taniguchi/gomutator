@@ -164,8 +164,13 @@ always run.
   mutator, the tokens of the code it replaces, and replacement text. No line
   or column. With the original's tokens, a mutant accepted as equivalent is
   another mutant once the code it replaces changes, and is looked at again.
-- Scope hash: hash of the function's tokens (comments, formatting and
-  semicolons ignored).
+  The replacement text collapses white space, in literals too: a second
+  mutant of a site that shows alike (the left and the right operand alone
+  of `(s == "a  b") && (s == "a b")`) gets a number in its key.
+- Scope hash: hash of the function's tokens (comments and formatting
+  ignored). A semicolon written and a line break that inserts one are the
+  same token, and one before `)` or `}` is left out; others count
+  (`switch f(); {` is not `switch f() {`).
 - Test hash: the test function's tokens (and for an example, the comment
   that ends it as written: what go test checks it prints) plus the package's
   test support code (helpers, `TestMain`, `testdata`, embedded test files).
@@ -356,4 +361,6 @@ lock while other mutants could run.
 - A compile error drops every mutant of its site, and the drop is remembered
   by key until the package's code or the types it uses change.
 - Tests that need two parallel tests to run at once can hang the dry run.
-- `//line` directives are not followed.
+- `//line` directives are not followed: positions are the file's own lines,
+  as Git counts them (`--since`), and a file with one has no uninstrumented
+  copies of its functions.

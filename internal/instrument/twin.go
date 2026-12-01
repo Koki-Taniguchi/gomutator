@@ -13,6 +13,16 @@ import (
 // so that a mutant run executes instrumented code only in the function that
 // holds the mutant. live are sorted by their start.
 func (c *collector) fastPaths(live []*site) string {
+	// A copy, at the end of the file, gets its body's position from a line
+	// directive (/*line :L:C*/) that keeps the file name of the directive
+	// before it: in a file with //line directives, not the original's.
+	for _, g := range c.file.AST.Comments {
+		for _, cm := range g.List {
+			if strings.HasPrefix(cm.Text, "//line ") || strings.HasPrefix(cm.Text, "/*line ") {
+				return ""
+			}
+		}
+	}
 	var out strings.Builder
 	for _, s := range live {
 		if s.kind != skEntry || s.fn == nil {

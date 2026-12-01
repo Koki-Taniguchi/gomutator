@@ -110,7 +110,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				h = exampleHash(h, fd, f.Comments, src, off)
 			}
 			res.Tests = append(res.Tests, TestFunc{
-				Name: fd.Name.Name, File: rel, Line: tf.Line(fd.Pos()),
+				Name: fd.Name.Name, File: rel, Line: tf.PositionFor(fd.Pos(), false).Line,
 				Hash: h,
 			})
 		case "bench":

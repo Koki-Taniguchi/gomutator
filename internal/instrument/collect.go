@@ -116,6 +116,7 @@ type collector struct {
 	conds     map[ast.Expr]int
 	parents   []ast.Node
 	names     map[string]int
+	keys      map[string]bool // the mutants' keys so far
 
 	feedsLog map[ast.Stmt]bool   // statements of the current function that only feed logging
 	skip     map[ast.Node]bool   // expressions not to mutate
@@ -137,6 +138,7 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		noSite:  map[ast.Node]bool{},
 		skip:    map[ast.Node]bool{},
 		names:   map[string]int{},
+		keys:    map[string]bool{},
 	}
 	for _, spec := range f.AST.Imports {
 		pn := c.info.PkgNameOf(spec)
@@ -183,7 +185,9 @@ func generatedPrefix(f *ast.File, pkgNames []string) string {
 
 func (c *collector) fileOff(p token.Pos) int { return c.tf.Offset(p) }
 
-func (c *collector) line(p token.Pos) int { return c.tf.Line(p) }
+// line returns the line of p in the file, as Git counts lines: not the one
+// a //line directive gives.
+func (c *collector) line(p token.Pos) int { return c.tf.PositionFor(p, false).Line }
 
 // Mutators are the names of the mutators.
 var Mutators = []string{
@@ -573,7 +577,8 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	}
 	s.vars = kept
 	s.needs = append(s.needs, needs...)
-	start, end := c.pkg.Fset.Position(n.Pos()), c.pkg.Fset.Position(n.End())
+	// The file's own lines, as Git counts them, not a //line directive's.
+	start, end := c.tf.PositionFor(n.Pos(), false), c.tf.PositionFor(n.End(), false)
 	path := c.paths[n]
 	orig := c.text(n)
 	if s.kind == skEntry {
@@ -583,8 +588,16 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	// same mutant once the code it replaces changed.
 	origHash := tokenHash(c.src(n))
 	for _, v := range kept {
+		// What is shown collapses white space, in literals too: the left
+		// and the right operand alone of (s == "a  b") && (s == "a b")
+		// show alike. A second mutant of the key gets a number to it.
+		key := hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display)
+		for i := 1; c.keys[key]; i++ {
+			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, strconv.Itoa(i))
+		}
+		c.keys[key] = true
 		m := &Mutant{
-			Key:  hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display),
+			Key:  key,
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
 			Mutator: v.mutator, Original: cut(orig), Replacement: cut(v.display),
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
@@ -1152,16 +1165,21 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		}
 		return strings.Join(parts, ", ")
 	}
-	fun, targs := ast.Unparen(x.Fun), "" // slices.Min[[]int]: the type arguments kept
+	// slices.Min[[]int]: the type arguments kept, as shown (targs) and in
+	// the code (ctargs).
+	fun, targs, ctargs := ast.Unparen(x.Fun), "", ""
 	switch ix := fun.(type) {
 	case *ast.IndexExpr:
 		fun, targs = ix.X, "["+c.text(ix.Index)+"]"
+		ctargs = "[" + code(c.src(ix.Index)) + "]"
 	case *ast.IndexListExpr:
-		var parts []string
+		var parts, cparts []string
 		for _, t := range ix.Indices {
 			parts = append(parts, c.text(t))
+			cparts = append(cparts, code(c.src(t)))
 		}
 		fun, targs = ix.X, "["+strings.Join(parts, ", ")+"]"
+		ctargs = "[" + strings.Join(cparts, ", ") + "]"
 	}
 	switch f := fun.(type) {
 	case *ast.Ident:
@@ -1194,7 +1212,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			constant.StringVal(c.info.Types[x.Args[1]].Value) == ""
 		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim"))
 		if to, ok := callSwaps[full]; ok && !same {
-			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", fun: id.Name + "." + to + targs, weak: true})
+			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", fun: id.Name + "." + to + ctargs, weak: true})
 			// slices.Min of an empty slice panics, with its own name.
 			mayPanic = full == "slices.Min" || full == "slices.Max"
 		}
@@ -1214,7 +1232,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	}
 	s := c.newSite(skCall, x)
 	s.mayPanic = mayPanic
-	s.fun = c.text(x.Fun)
+	s.fun = code(c.src(x.Fun))
 	for _, a := range x.Args {
 		s.ops = append(s.ops, c.operand(a))
 	}

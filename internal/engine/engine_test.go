@@ -526,6 +526,27 @@ func TestCompileErrorLeftOut(t *testing.T) {
 	}
 }
 
+// TestOperandsShownAlike: the left and the right operand alone of
+// eq(s, "a  b") && eq(s, "a b") show alike, but are two mutants, each with
+// its verdict: the test kills the right one alone, not the left one.
+func TestOperandsShownAlike(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":      "package calc\n\nfunc eq(a, b string) bool { return a == b }\n\nfunc F(s string) bool { return eq(s, \"a  b\") && eq(s, \"a b\") }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(\"a b\") {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	var got []string
+	for _, m := range run(t, dir, nil).Mutants {
+		if m.Func == "F" && m.Mutator == "LogicalOperator" {
+			got = append(got, m.Replacement+" "+m.Status)
+		}
+	}
+	slices.Sort(got)
+	if want := `[eq(s, "a b") Killed eq(s, "a b") Survived eq(s, "a b") || eq(s, "a b") Killed]`; fmt.Sprint(got) != want {
+		t.Errorf("logical mutants %v, want %s", got, want)
+	}
+}
+
 // TestExitZeroInTestKills: a mutant that makes a test call os.Exit(0) is
 // killed, as under go test.
 func TestExitZeroInTestKills(t *testing.T) {
