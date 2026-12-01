@@ -566,4 +566,8 @@ func TestFakeRun(t *testing.T) {
 	if res.Ran == 0 || res.Ran+1 != len(f.ran("run ")) {
 		t.Errorf("ran %d mutants, %d runs", res.Ran, len(f.ran("run ")))
 	}
+	// A cold run goes through every phase, and reports the time of each.
+	if tm := res.Timing; tm.List <= 0 || tm.Instrument <= 0 || tm.Build <= 0 || tm.DryRun <= 0 || tm.Mutants <= 0 {
+		t.Errorf("timing %+v", tm)
+	}
 }
