@@ -104,10 +104,7 @@ func (e *engine) targetCount() int {
 
 func (e *engine) overlaysExist(ps *PkgState) bool {
 	for _, f := range ps.Files {
-		if f.Out == "" {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(e.cache, f.Out)); err != nil {
+		if _, err := os.Stat(filepath.Join(e.cache, f.Out)); err != nil { // every file has one (instrumentPkg)
 			return false
 		}
 	}
@@ -156,14 +153,14 @@ func (f importerFunc) Import(path string) (*types.Package, error) { return f(pat
 // importsOf returns what the packages import, through their import maps
 // (vendoring), without the pseudo-packages C and unsafe, sorted.
 func importsOf(pkgs []*pkgData) []string {
-	imports := map[string]bool{}
+	imports := map[string]struct{}{}
 	for _, d := range pkgs {
 		for _, imp := range d.list.Imports {
 			if m, ok := d.list.ImportMap[imp]; ok {
 				imp = m
 			}
 			if imp != "C" && imp != "unsafe" {
-				imports[imp] = true
+				imports[imp] = struct{}{}
 			}
 		}
 	}
@@ -330,7 +327,7 @@ func relOfOverlay(r string) string {
 // else.
 func (e *engine) writeCache(rel string, b []byte) error {
 	p := filepath.Join(e.cache, filepath.FromSlash(rel))
-	if r, err := filepath.Rel(e.cache, p); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+	if r, _ := filepath.Rel(e.cache, p); !filepath.IsLocal(r) { // both absolute: Rel cannot fail
 		return fmt.Errorf("%s: not in the cache %s", p, e.cache)
 	}
 	return writeIfChanged(p, b)

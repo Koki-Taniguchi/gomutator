@@ -20,6 +20,7 @@ import (
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 // Whole runs of the engine on fake modules (fake_test.go): what the
@@ -1435,5 +1436,142 @@ func TestPatternsKeepTheRest(t *testing.T) {
 	f.mustRun(nil)
 	if got := fmt.Sprint(f.ran("dry")); got != "[dry other]" {
 		t.Errorf("dry runs after an edit of the initialization: %s", got)
+	}
+	// A new declaration: the tests that ran the package's code run again.
+	other.src["other.go"] = strings.Replace(other.src["other.go"], "return 1", "return 2", 1) + "\nvar Unused = 1\n"
+	f.write("other/other.go", other.src["other.go"])
+	f.mustRun(nil)
+	if got := fmt.Sprint(f.ran("dry")); got != "[dry other]" {
+		t.Errorf("dry runs after a new declaration: %s", got)
+	}
+}
+
+// TestOverlayReplaces: the overlay replaces each file instrumented and adds the
+// runtime and, for a package of tests without a TestMain, the generated one,
+// under the cache's overlay directory; a package only linked gets none; a
+// file written again with the same content keeps its time.
+func TestOverlayReplaces(t *testing.T) {
+	base := &fakePkg{
+		src:   map[string]string{"base.go": "package base\n\nfunc One() int { return 1 }\n", "base_test.go": "package base\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestOne": {"One"}},
+	}
+	p := calc()
+	p.links = []string{"base"}
+	tm := &fakePkg{
+		src: map[string]string{
+			"tm.go":      "package tm\n\nfunc Neg(x int) int { return -x }\n",
+			"tm_test.go": "package tm\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n\nfunc TestNeg(t *testing.T) {}\n",
+		},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"base": base, "calc": p, "tm": tm})
+	f.mustRun(func(c *Config) { c.Patterns = []string{"./calc", "./tm"} })
+	b, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(b), "{\n \"Replace\": {\n") {
+		t.Errorf("not indented:\n%s", b)
+	}
+	var overlay struct{ Replace map[string]string }
+	if err := json.Unmarshal(b, &overlay); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for k, v := range overlay.Replace {
+		k, _ = filepath.Rel(f.root, k)
+		v, _ = filepath.Rel(f.root, v)
+		got = append(got, filepath.ToSlash(k)+" "+filepath.ToSlash(v))
+	}
+	slices.Sort(got)
+	want := []string{
+		"base/base.go .gomutator/overlay/base/base.go",
+		"calc/calc.go .gomutator/overlay/calc/calc.go",
+		"calc/calc_test.go .gomutator/overlay/calc/calc_test.go",
+		"calc/zz_gomutator_main_test.go .gomutator/overlay/calc/zz_gomutator_main_test.go",
+		"gomutatorrt/rt.go .gomutator/overlay/gomutatorrt/rt.go",
+		"tm/tm.go .gomutator/overlay/tm/tm.go",
+		"tm/tm_test.go .gomutator/overlay/tm/tm_test.go",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("overlay\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, v := range overlay.Replace {
+		if _, err := os.Stat(v); err != nil {
+			t.Error(err)
+		}
+	}
+	if rt, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorrt", "rt.go")); err != nil || string(rt) != rtsrc.Source() {
+		t.Errorf("the runtime: %v", err)
+	}
+	// An edit of a test file: the overlay is written again, the same.
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(f.root, ".gomutator", "overlay.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	f.mustRun(func(c *Config) { c.Patterns = []string{"./calc", "./tm"} })
+	if st, err := os.Stat(filepath.Join(f.root, ".gomutator", "overlay.json")); err != nil || !st.ModTime().Equal(old) {
+		t.Errorf("the same overlay written again: %v", err)
+	}
+	// An edit of a file instrumented: its replacement is written again.
+	f.write("calc/calc.go", calc().src["calc.go"]+"\n// edited\n")
+	f.mustRun(func(c *Config) { c.Patterns = []string{"./calc", "./tm"} })
+	if b, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "calc", "calc.go")); err != nil || !strings.Contains(string(b), "// edited") {
+		t.Errorf("the edited file's replacement: %v\n%s", err, b)
+	}
+}
+
+// TestInstrumentOnlyWhatChanged: the packages whose inputs are the same
+// keep their instrumentation, while its overlay files are there; a site
+// that did not compile stays out of them. With nothing to instrument (a
+// test file changed), nothing is.
+func TestInstrumentOnlyWhatChanged(t *testing.T) {
+	other := &fakePkg{
+		src:   map[string]string{"other.go": "package other\n\nfunc Neg(x int) int { return -x }\n", "other_test.go": "package other\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	f.compileError = "Add ArithmeticOperator a - b"
+	f.mustRun(nil)
+	if !strings.Contains(f.log.String(), "gomutator: instrumenting 2 of 2 packages\n") {
+		t.Errorf("cold:\n%s", f.log)
+	}
+	f.write("other/other.go", "package other\n\nfunc Neg(x int) int { return 0 - x }\n")
+	f.mustRun(nil)
+	if !strings.Contains(f.log.String(), "gomutator: instrumenting 1 of 2 packages\n") {
+		t.Errorf("one package changed:\n%s", f.log)
+	}
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	f.mustRun(nil)
+	if strings.Contains(f.log.String(), "instrumenting") {
+		t.Errorf("a test file changed:\n%s", f.log)
+	}
+	// Its overlay file gone, calc is instrumented again, without the site.
+	if err := os.Remove(filepath.Join(f.root, ".gomutator", "overlay", "calc", "calc.go")); err != nil {
+		t.Fatal(err)
+	}
+	f.write("other/other.go", "package other\n\nfunc Neg(x int) int { return -x }\n")
+	res := f.mustRun(nil)
+	if !strings.Contains(f.log.String(), "gomutator: instrumenting 2 of 2 packages\n") || fmt.Sprint(f.ran("build")) != "[build example.com/m/other]" {
+		t.Errorf("calc's overlay gone: builds %v\n%s", f.ran("build"), f.log)
+	}
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+		t.Errorf("the site that did not compile: %s", s)
+	}
+}
+
+// TestTestdataInTheHash: the files of testdata count in the tests' hashes
+// in a fixed order: a run with nothing changed reuses everything.
+func TestTestdataInTheHash(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
+		f.write("calc/testdata/"+n+".txt", n)
+	}
+	f.mustRun(nil)
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\n// a comment\n")
+	f.mustRun(nil)
+	if len(f.ran("dry")) != 0 {
+		t.Errorf("dry runs %v", f.ran("dry"))
 	}
 }
