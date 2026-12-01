@@ -250,8 +250,18 @@ always run.
   to the other operand), and a role (`Mutant.Role`, "left operand"): the
   text report shows it first (`left operand: f()`), so that a report that
   cuts it still shows them apart, `mutation.json` as the description
-  ("left operand alone"), and the agent report as `role`; the replacement
-  stays the code that runs.
+  ("left operand alone"), and the agent report as `role`.
+- The replacement the reports give (`Mutant.Replacement`, `mutation.json`'s
+  and the agent report's) is code where the mutator's is (not
+  `(removed)`, a block or a function's values): written over the source
+  from the mutant's start to its end, it is the mutant. It keeps the
+  original's tokens (the spaces in a literal), puts an operator that binds
+  less in parentheses where the context needs them (`a && b && c`: `(a ||
+  b) && c`), keeps the line breaks, so that what runs stays on its line and
+  so does the code after it (the right operand alone of `at() &&` over two
+  lines is `true &&` and the line break before `at()`), and is not cut.
+  The text report shows the key's text instead (`Mutant.Display` where it
+  differs: white space collapsed, cut at 120 bytes).
 - Scope hash: hash of the function's tokens (comments and formatting
   ignored). A semicolon written and a line break that inserts one are the
   same token, and one before `)` or `}` is left out; others count

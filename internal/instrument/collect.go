@@ -84,6 +84,7 @@ type variant struct {
 	right   bool        // the variant is the second operand itself (a logical site)
 	fun     string      // replacement callee
 	text    string      // literal replacement, or the returned values of an entry variant
+	repl    string      // the replacement as code (replacement.go), where it is code
 	weak    bool        // infection is decided in the dry run
 	guard   bool        // integer division: infected when the divisor is zero
 }
@@ -523,7 +524,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		}
 		var vs []variant
 		add := func(op token.Token) {
-			vs = append(vs, variant{mutator: "AssignmentOperator", display: c.text(s.Lhs[0]) + " " + op.String() + " " + c.text(s.Rhs[0]), op: op})
+			vs = append(vs, variant{mutator: "AssignmentOperator", display: c.text(s.Lhs[0]) + " " + op.String() + " " + c.text(s.Rhs[0]), repl: c.tokenRepl(s, s.TokPos, s.Tok, op), op: op})
 		}
 		switch {
 		case to == token.QUO_ASSIGN && isZero(c.info.Types[s.Rhs[0]]):
@@ -563,7 +564,7 @@ func (c *collector) stmt(s ast.Stmt) {
 		st := c.newSite(skIncDec, s)
 		st.op, st.orig = to, s.Tok
 		st.ops = []*operand{c.operand(s.X)}
-		c.addVariants(st, s, nil, variant{mutator: "UpdateOperator", display: c.text(s.X) + to.String()})
+		c.addVariants(st, s, nil, variant{mutator: "UpdateOperator", display: c.text(s.X) + to.String(), repl: c.tokenRepl(s, s.TokPos, s.Tok, to)})
 	}
 }
 
@@ -631,10 +632,17 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 				roleShown = role + " operand"
 			}
 		}
+		shown, repl := cut(v.display), v.repl
+		if repl == "" {
+			repl = shown // not code ("(removed)"), or the same
+		}
+		if shown == repl {
+			shown = ""
+		}
 		m := &Mutant{
 			Key:  key,
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
-			Mutator: v.mutator, Original: cut(orig), Replacement: cut(v.display), Role: roleShown,
+			Mutator: v.mutator, Original: cut(orig), Replacement: repl, Display: shown, Role: roleShown,
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
 			Weak: v.weak,
 		}
@@ -1076,10 +1084,10 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			weak := c.sideEffectFree(x.Y)
 			s.mayPanic = !c.panicFree(x.Y) || !c.panicFree(x.X)
 			vs = append(vs,
-				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: weak},
-				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
+				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), repl: c.swapRepl(x, to), op: to, weak: weak},
+				variant{mutator: "LogicalOperator", display: c.text(x.X), repl: c.aloneRepl(x, false), drop: true, weak: weak})
 			if !same || !c.panicFree(x.X) && c.multiline(x) { // a && a: the same program
-				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak && c.sideEffectFree(x.X)})
+				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), repl: c.aloneRepl(x, true), right: true, weak: weak && c.sideEffectFree(x.X)})
 			}
 			break
 		}
@@ -1112,7 +1120,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		s.mayPanic = x.Op == token.QUO || x.Op == token.REM
 		for _, to := range tos {
 			if to != token.QUO || !isZero(c.info.Types[x.Y]) { // not a * 0 -> a / 0
-				vs = append(vs, variant{mutator: mut, display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: true, guard: to == token.QUO})
+				vs = append(vs, variant{mutator: mut, display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), repl: c.swapRepl(x, to), op: to, weak: true, guard: to == token.QUO})
 			}
 		}
 	case *ast.UnaryExpr:
@@ -1128,7 +1136,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		if x.Op == token.NOT {
 			mut = "BooleanLiteral"
 		}
-		vs = append(vs, variant{mutator: mut, display: c.text(x.X), drop: true, weak: true})
+		vs = append(vs, variant{mutator: mut, display: c.text(x.X), repl: c.keptRepl(x, x.X), drop: true, weak: true})
 	case *ast.CallExpr:
 		s, vs = c.callSite(x)
 	case *ast.CompositeLit:
@@ -1146,9 +1154,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		// decide nothing if it has side effects.
 		weak := c.sideEffectFree(e)
 		if cond == condIf {
-			vs = append(vs, variant{mutator: "ConditionalExpression", display: "true", early: "true", weak: weak})
+			vs = append(vs, variant{mutator: "ConditionalExpression", display: "true", repl: c.valueRepl(e, "true"), early: "true", weak: weak})
 		}
-		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", early: "false", weak: weak})
+		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", repl: c.valueRepl(e, "false"), early: "false", weak: weak})
 	}
 	if len(vs) == 0 { // or s is nil
 		return
@@ -1191,7 +1199,7 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 	s := c.newSite(skLiteral, x)
 	s.typ = typ
 	// The type as typeExpr writes it: [...]T{a, b} is a [2]T.
-	c.addVariants(s, x, needs, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}"})
+	c.addVariants(s, x, needs, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}", repl: c.emptyRepl(x, tv.Type)})
 }
 
 // zeroElements reports whether x, of a struct or an array type t, gives its
@@ -1406,7 +1414,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o.Parent() != types.Universe {
 			return nil, nil
 		}
-		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", fun: to, weak: true})
+		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", repl: c.calleeRepl(x, f, to), fun: to, weak: true})
 		lines = true // a builtin, no frame
 	case *ast.SelectorExpr:
 		// A function of another package (pkg.Fn); a method has no package
@@ -1423,7 +1431,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			constant.StringVal(c.info.Types[x.Args[1]].Value) == ""
 		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim"))
 		if to, ok := callSwaps[full]; ok && !same {
-			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", fun: id.Name + "." + to + ctargs, weak: true})
+			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", repl: c.calleeRepl(x, f.Sel, to), fun: id.Name + "." + to + ctargs, weak: true})
 			// slices.Min of an empty slice panics, with its own name.
 			mayPanic = full == "slices.Min" || full == "slices.Max"
 		}
@@ -1435,7 +1443,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 				weak = weak && c.sideEffectFree(x.Args[1])
 				mayPanic = !c.panicFree(x.Args[1])
 			}
-			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), drop: true, weak: weak})
+			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), repl: c.keptRepl(x, x.Args[0]), drop: true, weak: weak})
 		}
 	}
 	if len(vs) == 0 {
@@ -1478,6 +1486,9 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	}
 	s := c.newSite(skLiteral, e)
 	s.typ = typ
+	for i := range vs {
+		vs[i].repl = c.valueRepl(e, vs[i].text)
+	}
 	c.addVariants(s, e, needs, vs...)
 }
 

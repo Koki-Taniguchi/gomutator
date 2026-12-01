@@ -195,7 +195,8 @@ func (c *collector) errorReturn(s *ast.ReturnStmt) {
 		st.ops = append(st.ops, c.operand(r))
 		parts = append(parts, c.text(r))
 	}
-	c.addVariants(st, s, nil, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", ")})
+	c.addVariants(st, s, nil, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", "),
+		repl: c.srcOf(s.Pos(), last.Pos()) + "nil" + c.srcOf(last.End(), s.End())})
 }
 
 // numberVariants moves an integer literal by one, within its type, except

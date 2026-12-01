@@ -616,12 +616,14 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	if !keys[key(alike, "alike", "left")] || !keys[key(alike, "alike", "right")] {
 		t.Errorf("keys of the operands alone: left %v, right %v", keys[key(alike, "alike", "left")], keys[key(alike, "alike", "right")])
 	}
+	// Shown alike, apart by their roles; as code, each operand as it is
+	// written (the spaces in its literal).
 	shown := map[string]bool{}
 	for _, m := range res.Mutants {
-		shown[m.Role+"|"+m.Replacement] = true
+		shown[m.Shown()+"|"+m.Replacement] = true
 	}
-	if !shown[`left operand|(s == "a b")`] || !shown[`right operand|(s == "a b")`] {
-		t.Errorf("roles and replacements %v", shown)
+	if !shown[`left operand: (s == "a b")|(s == "a  b")`] || !shown[`right operand: (s == "a b")|(s == "a b")`] {
+		t.Errorf("shown and replacements %v", shown)
 	}
 }
 

@@ -1624,7 +1624,7 @@ func H(xs []`+strings.Repeat("I", 120)+`) `+strings.Repeat("I", 120)+` {
 }
 `, nil)
 	keys := map[string]bool{}
-	logical := 0
+	logical, swapped := 0, false
 	for _, m := range res.Mutants {
 		if keys[m.Key] {
 			t.Errorf("key %s twice", m.Key)
@@ -1633,11 +1633,18 @@ func H(xs []`+strings.Repeat("I", 120)+`) `+strings.Repeat("I", 120)+` {
 		if m.Mutator == "LogicalOperator" {
 			logical++
 		}
-		for _, s := range []string{m.Original, m.Replacement} {
+		for _, s := range []string{m.Original, m.Shown()} {
 			if !utf8.ValidString(s) || len(s) > 120 {
 				t.Errorf("report text %q", s)
 			}
 		}
+		// The replacement is code: whole.
+		if m.Func == "F" && m.Mutator == "LogicalOperator" && m.Replacement == `s == "`+long+`a" || s == "`+long+`b"` {
+			swapped = true
+		}
+	}
+	if !swapped {
+		t.Error("no replacement with the operator swapped in the whole code")
 	}
 	if logical != 3 {
 		t.Errorf("%d LogicalOperator mutants of two long operands that start alike, want 3", logical)

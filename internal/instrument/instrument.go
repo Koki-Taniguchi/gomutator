@@ -77,18 +77,28 @@ type Mutant struct {
 	// operand" and "right operand", what the left or the right operand
 	// alone of at() && at() keeps. The replacement is the code either runs.
 	Role string `json:"role,omitempty"`
+	// Replacement, where it is code, is what, written over the source from
+	// Line:Col to EndLine:EndCol, is the mutant: its tokens, its line
+	// breaks. Display is the replacement as a report shows it where that is
+	// other: white space collapsed, the operand alone (at() for at() &&
+	// true over two lines), cut at 120 bytes.
+	Display string `json:"display,omitempty"`
 	// CompileError is set for mutants left out because their site did not compile.
 	CompileError bool `json:"compileError,omitempty"`
 }
 
-// Shown returns the replacement as a report shows it: after the role, if
-// any ("left operand: at()"), where a report that cuts it tells the two
-// apart.
+// Shown returns the replacement as a report shows it (Display, or the
+// Replacement): after the role, if any ("left operand: at()"), where a
+// report that cuts it tells the two apart.
 func (m Mutant) Shown() string {
-	if m.Role == "" {
-		return m.Replacement
+	shown := m.Display
+	if shown == "" {
+		shown = m.Replacement
 	}
-	return m.Role + ": " + m.Replacement
+	if m.Role == "" {
+		return shown
+	}
+	return m.Role + ": " + shown
 }
 
 // Scope is a function (or a package-level variable) whose hash keys the cache.

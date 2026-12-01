@@ -370,7 +370,7 @@ func TestAliasImports(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
 		{`import . "net/url"
 
-func Comp() any { return Values{"a": nil} }`, "Comp|CompositeLiteral|Values{\"a\": nil}|_gmq0.Values{}"},
+func Comp() any { return Values{"a": nil} }`, "Comp|CompositeLiteral|Values{\"a\": nil}|Values{}"},
 		{`import "net/http"
 
 func Lit(c *http.Client) { c.Timeout = 5 }`, "Lit|NumberLiteral|5|6"},
@@ -382,7 +382,7 @@ func Zero(u *URL) (URL, error) { return *u, nil }`, "Zero|FnValue|func Zero|retu
 func Operand(c *http.Client) bool {
 	return c.Timeout > (5 +
 		2)
-}`, "Operand|EqualityOperator|c.Timeout > (5 + 2)|c.Timeout >= (5 + 2)"},
+}`, "Operand|EqualityOperator|c.Timeout > (5 + 2)|c.Timeout >= (5 +\n\t\t2)"},
 		// An operand of && evaluated late has the type of the result.
 		{`import "encoding/asn1"
 
