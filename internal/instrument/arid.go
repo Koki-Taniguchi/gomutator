@@ -81,7 +81,7 @@ func (c *collector) isLoggingCall(call *ast.CallExpr) bool {
 	if c.arid.match(fn) {
 		return true
 	}
-	if c.arid.defaults && fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") && len(call.Args) > 0 {
+	if c.arid.defaults && fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") { // the writer first
 		if sel, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr); ok {
 			if v, ok := c.info.Uses[sel.Sel].(*types.Var); ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stderr" {
 				return true
@@ -211,7 +211,7 @@ func (c *collector) aridOf(s ast.Stmt, vars map[*types.Var]bool, is func(ast.Stm
 			return true
 		}
 		v, _ := c.info.ObjectOf(id).(*types.Var)
-		return v != nil && vars[v]
+		return vars[v]
 	}
 	free := func(e ast.Expr) bool { return e == nil || c.sideEffectFree(e) }
 	all := func(list []ast.Stmt) bool { return c.all(list, is) }

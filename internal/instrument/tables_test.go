@@ -746,3 +746,195 @@ func G(l logger) { l.Logf("x") }
 		}
 	}
 }
+
+// TestLoggingAndMessages: what only logs (print, println, fmt.Fprint* to
+// os.Stderr, the log packages), only feeds logging (variables of the
+// function that only logging reads, set by statements without calls), and
+// messages (errors.New, fmt.Errorf, panic, a parameter named usage) is not
+// mutated; what looks alike but is not, is. With MutateNoise, all of it is.
+func TestLoggingAndMessages(t *testing.T) {
+	src := `package p
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+)
+
+var global int
+
+func limit(n int) int { return n }
+
+func list(n int) []int { return nil }
+
+func ForFeeds(n int) {
+	sum := 0
+	for i := 0; i < n; i++ {
+		sum += i * 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func ForCondCalls(n int) {
+	sum := 0
+	for i := 0; i < limit(n); i++ {
+		sum += i * 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func ForPostCalls(n int) {
+	sum := 0
+	for i := 0; i < n; i = limit(i) {
+		sum += i * 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func RangeFeeds(xs []int, n int) {
+	sum := 0
+	for i, v := range xs[n+1:] {
+		sum += i * v
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func RangeOverCall(n int) {
+	sum := 0
+	for _, v := range list(n + 1) {
+		sum += v * 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func RangeKeyNotOwn(xs []int, n int) {
+	sum := 0
+	for global = range xs[n+1:] {
+		sum += 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func RangeValueNotOwn(xs []int, n int) {
+	sum := 0
+	for _, global = range xs[n+1:] {
+		sum += 2
+	}
+	slog.Info("sum", "sum", sum)
+}
+
+func DeclFeeds(n int) {
+	var a, b = n * 2, n + 1
+	slog.Info("ab", "a", a, "b", b)
+}
+
+func DeclCalls(n int) {
+	var a = limit(n) * 2
+	slog.Info("a", "a", a)
+}
+
+func DeclMixed(n int) int {
+	var a, keep = n * 2, n + 1
+	slog.Info("a", "a", a)
+	return keep
+}
+
+func TypeInside(n int) {
+	x := 0
+	if n > 0 {
+		type T int
+		x += int(T(n))
+	}
+	slog.Info("x", "x", x)
+}
+
+func BlockFeeds(n int) {
+	x := 0
+	{
+		x += n * 2
+	}
+	slog.Info("x", "x", x)
+}
+
+func SetsGlobal(n int) {
+	x := n * 2
+	global = x
+	slog.Info("x", "x", x)
+}
+
+func Recv(ch chan int) {
+	if len(ch) > 0 {
+		<-ch
+	}
+}
+
+type Cfg struct{ Stderr io.Writer }
+
+func Stderr(n int)          { fmt.Fprintln(os.Stderr, "n", n*2) }
+func Stdout(n int)          { fmt.Fprintln(os.Stdout, "n", n*2) }
+func Field(c Cfg, n int)    { fmt.Fprintln(c.Stderr, "n", n*2) }
+func Writer(w io.Writer, n int) { fmt.Fprintln(w, "n", n*2) }
+func Println(n int)         { println("n", n*2) }
+func Scan() int {
+	var n int
+	fmt.Fscan(os.Stderr, &n)
+	return n
+}
+
+func help(usage string) {}
+
+type S struct{ f func(string) }
+
+func Messages(s S, xs []string, n int) error {
+	help("text")
+	fmt.Println("a", "b")
+	xs = append(xs, "x")
+	s.f("y")
+	_ = fmt.Sprintf("z")
+	if n > 0 {
+		panic("p")
+	}
+	if n < -1 {
+		return fmt.Errorf("e %d", n)
+	}
+	return errors.New("f")
+}
+`
+	count := func(opts *Options) map[string]int {
+		got := map[string]int{}
+		for _, m := range instrumentSrc(t, src, opts).Mutants {
+			if m.Mutator != "FnValue" {
+				got[m.Func]++
+			}
+		}
+		return got
+	}
+	got := count(nil)
+	for fn, arid := range map[string]bool{
+		"ForFeeds": true, "ForCondCalls": false, "ForPostCalls": false, "RangeFeeds": true, "RangeOverCall": false,
+		"RangeKeyNotOwn": false, "RangeValueNotOwn": false, "DeclFeeds": true, "DeclCalls": false, "DeclMixed": false,
+		"TypeInside": false, "BlockFeeds": true, "SetsGlobal": false, "Recv": false,
+		"Stderr": true, "Stdout": false, "Field": false, "Writer": false, "Println": true, "Scan": false,
+	} {
+		if (got[fn] == 0) != arid {
+			t.Errorf("%s: %d mutants, want arid %v", fn, got[fn], arid)
+		}
+	}
+	var msgs []string
+	for _, m := range instrumentSrc(t, src, nil).Mutants {
+		if m.Func == "Messages" && m.Mutator == "StringLiteral" {
+			msgs = append(msgs, m.Original)
+		}
+	}
+	if fmt.Sprint(msgs) != `["a" "b" "x" "y" "z"]` {
+		t.Errorf("message literals mutated: %v", msgs)
+	}
+	noise := count(&Options{MutateNoise: true})
+	for _, fn := range []string{"ForFeeds", "RangeFeeds", "DeclFeeds", "BlockFeeds", "Stderr", "Println"} {
+		if noise[fn] == 0 {
+			t.Errorf("%s with MutateNoise: no mutants", fn)
+		}
+	}
+}
