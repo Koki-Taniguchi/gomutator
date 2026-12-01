@@ -2,6 +2,11 @@ package engine
 
 import (
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
@@ -97,6 +102,113 @@ func TestLangVersion(t *testing.T) {
 	for in, want := range map[string]string{"1.27": "go1.27", "1.27.1": "go1.27", "": "", "1": ""} {
 		if got := langVersion(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestAPIHash: a package's API hash changes with its declarations and
+// function signatures, not with function bodies or layout.
+func TestAPIHash(t *testing.T) {
+	dir := t.TempDir()
+	const src = "package p\n\ntype T struct{ n int }\n\nconst K = 1\n\nfunc F(x int) int {\n\treturn x + K\n}\n\nfunc (t T) M() {}\n"
+	hash := func(files map[string]string) string {
+		t.Helper()
+		for n, s := range files {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names := slices.Sorted(maps.Keys(files))
+		e := &engine{root: dir, next: newSnapshot(), pkgs: map[string]*pkgData{"m/p": {list: &listPkg{Dir: dir, GoFiles: append(names, "missing.go")}}}}
+		return e.apiHash("m/p", map[string]string{})
+	}
+	base := hash(map[string]string{"p.go": src})
+	for _, c := range []struct {
+		old, new string
+		same     bool
+	}{
+		{"return x + K", "return x - K", true},
+		{"func F(x int) int {\n", "func F(x int) int { // F\n", true},
+		{"func F(x int) int", "func F(x int64) int", false},
+		{"n int", "n uint", false},
+		{"K = 1", "K = 2", false},
+		{"func (t T) M() {}", "func (t *T) M() {}", false},
+	} {
+		if got := hash(map[string]string{"p.go": strings.Replace(src, c.old, c.new, 1)}); (got == base) != c.same {
+			t.Errorf("%q -> %q: same %v", c.old, c.new, got == base)
+		}
+	}
+	if hash(map[string]string{"p.go": src, "q.go": "package p\n"}) == base {
+		t.Error("a file added: same hash")
+	}
+	broken := hash(map[string]string{"p.go": "package p\n\nfunc {"})
+	if broken == base || broken == hash(map[string]string{"p.go": "package p\n\nfunc {", "q.go": "package p\n"}) {
+		t.Error("an unparsable file: not hashed")
+	}
+	memo := map[string]string{"m/p": "memo"}
+	if h := (&engine{}).apiHash("m/p", memo); h != "memo" {
+		t.Errorf("memo not used: %s", h)
+	}
+}
+
+// TestTestIdents: the identifiers of a package's test files, read once.
+func TestTestIdents(t *testing.T) {
+	dir := t.TempDir()
+	for n, s := range map[string]string{
+		"a_test.go": "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = limit /* comment */ + 1 }\n",
+		"x_test.go": "package p_test\n\nvar _ = \"quoted\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &engine{pkgs: map[string]*pkgData{"m/p": {list: &listPkg{Dir: dir, TestGoFiles: []string{"a_test.go", "missing_test.go"}, XTestGoFiles: []string{"x_test.go"}}}}}
+	words := e.testIdents("m/p")
+	if got := strings.Join(slices.Sorted(maps.Keys(words)), " "); got != "T TestA _ limit p p_test t testing" {
+		t.Errorf("identifiers %s", got)
+	}
+	words["added"] = true
+	if !e.testIdents("m/p")["added"] {
+		t.Error("read again")
+	}
+	if len(e.testIdents("m/none")) != 0 {
+		t.Error("an unknown package has identifiers")
+	}
+}
+
+// TestStaticTests: the tests that can observe a mutant reached during
+// initialization.
+func TestStaticTests(t *testing.T) {
+	next := newSnapshot()
+	next.Binaries["m/p"] = &BinaryState{Scopes: []string{"p/p.go#init"}}
+	next.Binaries["m/old"] = &BinaryState{} // before initialization's scopes were recorded
+	next.Tests["m/p#TestA"] = &TestState{Scopes: []string{"p/p.go#Read"}}
+	next.Tests["m/p#TestB"] = &TestState{Scopes: []string{"p/p.go#Other"}}
+	e := &engine{next: next,
+		scopes: map[string]instrument.Scope{
+			"p/p.go#var:table": {Local: true, Readers: []string{"p/p.go#Read"}, Vars: []string{"table"}},
+			"p/p.go#var:named": {Local: true, Readers: []string{"p/p.go#Read"}, Vars: []string{"named"}},
+			"p/p.go#var:init":  {Local: true, Readers: []string{"p/p.go#init"}, Vars: []string{"early"}},
+			"p/p.go#var:pub":   {Readers: []string{"p/p.go#Read"}, Vars: []string{"Pub"}},
+		},
+		testWords: map[string]map[string]bool{"m/p": {"named": true}}}
+	all := []string{"m/p#TestA", "m/p#TestB"}
+	for _, c := range []struct {
+		m    *instrument.Mutant
+		bin  string
+		want string
+	}{
+		{&instrument.Mutant{Scope: "p/p.go#var:table"}, "m/p", "[m/p#TestA]"},
+		{&instrument.Mutant{Scope: "p/p.go#var:named"}, "m/p", "[m/p#TestA m/p#TestB]"}, // a test names it
+		{&instrument.Mutant{Scope: "p/p.go#var:init"}, "m/p", "[m/p#TestA m/p#TestB]"},  // read during initialization
+		{&instrument.Mutant{Scope: "p/p.go#var:pub"}, "m/p", "[m/p#TestA m/p#TestB]"},   // other packages can read it
+		{&instrument.Mutant{Scope: "p/p.go#F"}, "m/p", "[m/p#TestA m/p#TestB]"},
+		{&instrument.Mutant{Scope: "p/p.go#var:table"}, "m/old", "[m/p#TestA m/p#TestB]"},
+		{&instrument.Mutant{Scope: "p/p.go#var:table"}, "m/none", "[m/p#TestA m/p#TestB]"},
+		{nil, "m/p", "[m/p#TestA m/p#TestB]"},
+	} {
+		if got := fmt.Sprint(e.staticTests(c.m, c.bin, all)); got != c.want {
+			t.Errorf("%v in %s: %s, want %s", c.m, c.bin, got, c.want)
 		}
 	}
 }
