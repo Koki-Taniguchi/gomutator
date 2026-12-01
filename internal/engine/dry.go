@@ -94,9 +94,10 @@ func (c staleCode) touch(scopes, files []string) bool {
 // staleBinary reports whether all the tests of a binary collect coverage
 // again: it did not run before (bin is nil), the modules it links or what its
 // tests read outside the module changed (modules, readsChanged), or code its
-// initialization ran, which is credited to every test.
+// initialization ran, which is credited to every test; or its records missed
+// the end of TestMain (Partial).
 func (c staleCode) staleBinary(bin *BinaryState, modules string, readsChanged func(map[string]string) bool) bool {
-	return bin == nil || bin.Modules != modules || readsChanged(bin.Reads) || c.touch(bin.Scopes, bin.Files)
+	return bin == nil || bin.Partial || bin.Modules != modules || readsChanged(bin.Reads) || c.touch(bin.Scopes, bin.Files)
 }
 
 // staleTest reports whether a test of a binary that did not change collects
@@ -119,6 +120,7 @@ type dryResult struct {
 	durations map[string]float64
 	wall      float64
 	reads     map[string]bool // what the tests read (testLogReads)
+	partial   bool            // the records were written at m.Run(): TestMain ended another way
 }
 
 // dryRun collects coverage for the affected tests and carries over the
@@ -280,7 +282,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 func (e *engine) parseDry(path string) (*dryResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit other than by TestMain's return or os.Exit, such as with log.Fatal?): %v", err)
+		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
 	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}}
@@ -356,6 +358,8 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 					}
 				}
 			}
+		case 'P':
+			dr.partial = true
 		case 'E':
 			ended = true
 		}
@@ -510,7 +514,10 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		reads[k] = e.readHash(k)
 	}
 	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
-		Reads: reads, Modules: e.binModules(ip)}
+		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial}
+	if dr.partial {
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))
+	}
 	for k, c := range dr.counts {
 		if c > e.hits[k] {
 			e.hits[k] = c

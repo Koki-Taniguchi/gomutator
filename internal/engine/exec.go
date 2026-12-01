@@ -187,6 +187,13 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 			return false
 		}
 	}
+	for _, id := range cands {
+		if t := e.next.Tests[id]; t != nil {
+			if b := e.next.Binaries[t.Pkg]; b != nil && b.Partial {
+				return false // what the end of TestMain ran is not known
+			}
+		}
+	}
 	switch {
 	case old.Status == Killed && old.Killer != "":
 		k := old.Killer

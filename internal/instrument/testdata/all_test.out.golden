@@ -25,7 +25,7 @@ func helper(t *tt.T, want int) {_gmrt.Enter(t);
 
 func TestMain(m *tt.M) {defer _gmrt.Flush(); 
 	setup()
-	code := m.Run()
+	code := _gmrt.Ran(m.Run())
 	_ = code
 }
 

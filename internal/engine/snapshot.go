@@ -96,6 +96,10 @@ type BinaryState struct {
 	// the modules it links (inputs.go).
 	Reads   map[string]string `json:"reads,omitempty"`
 	Modules string            `json:"modules"`
+	// Partial is set when the records were written at m.Run(), TestMain
+	// ending another way: the binary collects coverage again, and the
+	// verdicts of its mutants are not reused.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // MutantState is a mutant's last verdict.

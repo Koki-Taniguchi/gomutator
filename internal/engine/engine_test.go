@@ -754,6 +754,42 @@ func TestTestMainAndInitializers(t *testing.T) {
 	}
 }
 
+// TestTestMainEndings: the code after m.Run() is recorded however TestMain
+// ends through the test files: an os.Exit in a helper of another test file,
+// a deferred os.Exit (recorded when it runs, after what follows the defer).
+// A TestMain that exits through a package (not a test file) keeps the
+// records of m.Run(): the run ends, with a warning, and its verdicts are not
+// reused.
+func TestTestMainEndings(t *testing.T) {
+	endToEnd(t)
+	calc := "func Pos(x int) bool { return x > 0 }\n"
+	test := "func TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos(1)\")\n\t}\n}\n"
+	dir := module(t, map[string]string{
+		"helper/calc.go":        "package helper\n\n" + calc,
+		"helper/calc_test.go":   "package helper\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) {\n\tcode := m.Run()\n\tif Pos(0) {\n\t\tcode = 1\n\t}\n\tfinish(code)\n}\n\n" + test,
+		"helper/exit_test.go":   "package helper\n\nimport \"os\"\n\nfunc finish(code int) { os.Exit(code) }\n",
+		"deferred/calc.go":      "package deferred\n\n" + calc,
+		"deferred/calc_test.go": "package deferred\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tdefer os.Exit(m.Run())\n\tif Pos(0) {\n\t\tos.Exit(1)\n\t}\n}\n\n" + test,
+		"exiter/exiter.go":      "package exiter\n\nimport \"os\"\n\nfunc Exit(code int) { os.Exit(code) }\n",
+		"outside/calc.go":       "package outside\n\n" + calc,
+		"outside/calc_test.go":  "package outside\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/exiter\"\n)\n\nfunc TestMain(m *testing.M) {\n\tcode := m.Run()\n\tif Pos(0) {\n\t\tcode = 1\n\t}\n\texiter.Exit(code)\n}\n\n" + test,
+	})
+	res := run(t, dir, nil)
+	for _, mr := range res.Mutants {
+		if mr.Replacement == "x >= 0" && mr.File != "outside/calc.go" && mr.Status != Killed {
+			t.Errorf("%s x >= 0: %s/%s, want Killed", mr.File, mr.Status, mr.Reason)
+		}
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "/outside: TestMain ended neither") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	for _, mr := range run(t, dir, nil).Mutants {
+		if strings.HasSuffix(mr.File, "/calc.go") && mr.Reused == (mr.File == "outside/calc.go") {
+			t.Errorf("%s %s %s: reused %v", mr.File, mr.Mutator, mr.Replacement, mr.Reused)
+		}
+	}
+}
+
 // TestEnteredOnlyUnderMutant: a kill that went through a function only the
 // mutant runs is decided again once that function changes, as without the
 // cache.

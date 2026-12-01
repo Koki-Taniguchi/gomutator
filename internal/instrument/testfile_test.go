@@ -57,8 +57,9 @@ func instrumentTest(t *testing.T, src string) *TestFileResult {
 
 // TestTestFileOutput: the whole rewritten file: Enter at the start of each
 // function taking a *testing.T (named), Pause and Enter around t.Parallel(),
-// EnterName in examples, Flush deferred in TestMain, and the code of os.Exit
-// wrapped in the runtime's Exiting in the functions given a *testing.M.
+// EnterName in examples, Flush deferred in TestMain, the code of every
+// os.Exit wrapped in the runtime's Exiting (a deferred one when it runs),
+// and m.Run() of a *testing.M in Ran.
 func TestTestFileOutput(t *testing.T) {
 	res := instrumentTest(t, `package p
 
@@ -81,6 +82,8 @@ func TestMain(m *tt.M) { sys.Exit(run(1, m)) }
 func run(n int, m *tt.M) int { if n == 0 { sys.Exit(2) }; return m.Run() }
 
 func other() { sys.Exit(1) }
+
+func deferred(m *tt.M) { defer sys.Exit(m.Run()); teardown() }
 `)
 	want := "package p; import _gmrt \"example.com/m/gomutatorrt\"\n\n" +
 		"import (\n\tsys \"os\"\n\ttt \"testing\"\n)\n\n" +
@@ -92,8 +95,9 @@ func other() { sys.Exit(1) }
 		"}\n\n" +
 		"func ExampleA() {_gmrt.EnterName(\"ExampleA\"); }\n\n" +
 		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
-		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return m.Run() }\n\n" +
-		"func other() { sys.Exit(1) }\n"
+		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
+		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
+		"func deferred(m *tt.M) { defer func(_gmcode int) { sys.Exit(_gmrt.Exiting(_gmcode)) }(_gmrt.Ran(m.Run())); teardown() }\n"
 	if string(res.Out) != want {
 		t.Errorf("output:\n%s\nwant:\n%s", res.Out, want)
 	}

@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,9 +45,10 @@ type insertion struct {
 // *testing.F, again after t.Parallel(), EnterName at the start of examples.
 // The dry run's records are written when TestMain ends, so that they hold
 // what its code after m.Run() reached: a deferred Flush for a TestMain that
-// returns, and the code of os.Exit wrapped in the runtime's Exiting, which
-// writes them, in the functions given a *testing.M (TestMain, and a helper it
-// runs the tests with). It needs no type information.
+// returns, and the code of every os.Exit wrapped in the runtime's Exiting,
+// which writes them (when a deferred os.Exit runs, not at its defer). m.Run()
+// is wrapped in Ran, which writes the records so far, for a TestMain that
+// ends another way. It needs no type information.
 func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
@@ -125,21 +127,31 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				add(off(fd.Body.Lbrace)+1, 0, "defer "+rt+".Flush(); ")
 			}
 		}
-		if osName != "" && osName != "_" && osName != "." && takesM(fd.Type, testing) {
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) != 1 {
-					return true
+		ms := mParams(fd.Type, testing)
+		deferred := map[*ast.CallExpr]bool{}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.DeferStmt:
+				if isCall(n.Call, []string{osName}, "Exit", 1) {
+					// A deferred call's argument is evaluated at the defer:
+					// the records are written when the call runs.
+					code := generatedPrefix(f, nil) + "code"
+					add(off(n.Call.Pos()), off(n.Call.Lparen)+1, "func("+code+" int) { "+osName+".Exit("+rt+".Exiting("+code+")) }(")
+					deferred[n.Call] = true
 				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Exit" {
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == osName {
-						add(off(call.Args[0].Pos()), 0, rt+".Exiting(")
-						add(off(call.Args[0].End()), 0, ")")
-					}
+			case *ast.CallExpr:
+				switch {
+				case deferred[n]:
+				case isCall(n, []string{osName}, "Exit", 1):
+					add(off(n.Args[0].Pos()), 0, rt+".Exiting(")
+					add(off(n.Args[0].End()), 0, ")")
+				case isCall(n, ms, "Run", 0):
+					add(off(n.Pos()), 0, rt+".Ran(")
+					add(off(n.End()), 0, ")")
 				}
-				return true
-			})
-		}
+			}
+			return true
+		})
 		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
@@ -191,17 +203,31 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	return res
 }
 
-// takesM reports whether a parameter of ft is a *testing.M.
-func takesM(ft *ast.FuncType, testing string) bool {
+// mParams are the names of ft's *testing.M parameters.
+func mParams(ft *ast.FuncType, testing string) []string {
+	var names []string
 	if ft.Params == nil {
-		return false
+		return nil
 	}
 	for _, field := range ft.Params.List {
 		if isM(field.Type, testing) {
-			return true
+			for _, n := range field.Names {
+				names = append(names, n.Name)
+			}
 		}
 	}
-	return false
+	return names
+}
+
+// isCall reports whether call is x.name(...) with n arguments, x one of xs
+// (not _ nor .).
+func isCall(call *ast.CallExpr, xs []string, name string, n int) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name || len(call.Args) != n {
+		return false
+	}
+	x, ok := sel.X.(*ast.Ident)
+	return ok && x.Name != "_" && x.Name != "." && slices.Contains(xs, x.Name)
 }
 
 func isM(t ast.Expr, testing string) bool {

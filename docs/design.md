@@ -83,11 +83,16 @@ every function taking a `*testing.T` or `*testing.F`, `Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of
-`TestMain`, for one that returns, and the code of `os.Exit` wrapped in the
-runtime's `Exiting`, which writes them, in the functions given a `*testing.M`
-(`TestMain`, and a helper it runs the tests with). What runs outside any test, before or after them, is
-credited to every test of the binary. A package without `TestMain` gets one
-through the overlay.
+`TestMain`, for one that returns, and the code of every `os.Exit` of the test
+files wrapped in the runtime's `Exiting`, which writes them (a deferred
+`os.Exit(m.Run())` becomes a deferred function that does so when it runs:
+the argument of a deferred call is evaluated at the defer). `m.Run()` is
+wrapped in `Ran`, which writes the records so far marked provisional, for a
+`TestMain` that ends another way (a helper of another package calling
+`os.Exit`): its binary collects coverage again on every run, and the verdicts
+of mutants its tests cover are not reused, with a warning. What runs outside
+any test, before or after them, is credited to every test of the binary. A
+package without `TestMain` gets one through the overlay.
 
 Processes the tests start: every test run gets the overlay in `GOFLAGS`, so
 a command a test builds with `go build` or `go run` contains the mutants and

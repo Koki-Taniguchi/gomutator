@@ -437,45 +437,59 @@ func recompute() {
 // writes the dry run's records, with what its code after m.Run() reached.
 // A run whose records cannot be written fails.
 func Flush() {
-	if records() != nil {
+	if records(true) != nil {
 		exit(1)
 	}
 }
 
-// Exiting wraps the code of os.Exit in TestMain and in the functions TestMain
-// hands its *testing.M: it writes the dry run's records, and returns the code
-// to exit with (1 if they cannot be written and code is 0).
+// Exiting wraps the code of os.Exit in the test files: it writes the dry
+// run's records, and returns the code to exit with (1 if they cannot be
+// written and code is 0).
 func Exiting(code int) int {
-	if records() != nil && code == 0 {
+	if records(true) != nil && code == 0 {
 		return 1
 	}
 	return code
 }
 
-// flushOnce makes records write once: a TestMain that exits returns no more,
-// one that returns has its Flush deferred.
-var flushOnce = new(sync.Once)
+// Ran wraps m.Run() in the test files: it writes the records so far, marked
+// provisional, which Flush or Exiting replaces. A TestMain that ends another
+// way (a helper outside the test files calling os.Exit) leaves them: what
+// its code after m.Run() reached is missing.
+func Ran(code int) int {
+	_ = records(false) // the process ends as it would; missing records tell
+	return code
+}
 
-var flushErr error
+var (
+	flushMu  sync.Mutex
+	flushed  bool // the final records are written: a TestMain that exits returns no more
+	flushErr error
+)
 
-// records writes the dry run's records, once; an error is also reported on
-// stderr. Outside the dry run, it appends the functions entered to
-// GOMUTATOR_ENTERED, if set; that the file is missing tells a failure.
-func records() error {
+// records writes the dry run's records, final or provisional; once final,
+// it writes no more. An error is also reported on stderr. Outside the dry
+// run, it appends the functions entered to GOMUTATOR_ENTERED, if set; that
+// the file is missing tells a failure.
+func records(final bool) error {
+	flushMu.Lock()
+	defer flushMu.Unlock()
+	if flushed {
+		return flushErr
+	}
+	flushed = final
 	if !Dry {
 		if enteredOut != "" {
-			flushOnce.Do(writeEntered)
+			writeEntered()
 		}
 		return nil
 	}
 	if child != nil {
 		return nil
 	}
-	flushOnce.Do(func() {
-		if flushErr = flush(os.Getenv("GOMUTATOR_OUT")); flushErr != nil {
-			_, _ = os.Stderr.WriteString("gomutator: " + flushErr.Error() + "\n") // the exit code tells the same
-		}
-	})
+	if flushErr = flush(os.Getenv("GOMUTATOR_OUT"), !final); flushErr != nil {
+		_, _ = os.Stderr.WriteString("gomutator: " + flushErr.Error() + "\n") // the exit code tells the same
+	}
 	return flushErr
 }
 
@@ -498,7 +512,7 @@ func writeEntered() {
 	_ = out.Close()
 }
 
-func flush(path string) error {
+func flush(path string, provisional bool) error {
 	if path == "" {
 		return errors.New("GOMUTATOR_OUT is not set")
 	}
@@ -529,6 +543,9 @@ func flush(path string) error {
 				_, _ = w.WriteString("C " + strconv.Itoa(i) + " " + strconv.Itoa(j) + " " + strconv.FormatInt(c, 10) + "\n")
 			}
 		}
+	}
+	if provisional {
+		_, _ = w.WriteString("P\n")
 	}
 	_, _ = w.WriteString("E\n")
 	if err := w.Flush(); err != nil {

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -160,11 +159,11 @@ func TestSubtestLeakedGoroutine(t *testing.T) {
 
 func TestFlushFailsWithoutDirectory(t *testing.T) {
 	dry(t)
-	if err := flush(filepath.Join(t.TempDir(), "missing", "out.txt")); err == nil {
+	if err := flush(filepath.Join(t.TempDir(), "missing", "out.txt"), false); err == nil {
 		t.Fatal("flush into a missing directory succeeded")
 	}
 	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := flush(out); err != nil {
+	if err := flush(out, false); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(out)
@@ -349,10 +348,10 @@ func TestExamples(t *testing.T) {
 	}
 }
 
-// TestExitingAndFlush: in the dry run, Exiting and Flush write the records
-// once, and Exiting returns the code to exit with; a run whose records
-// cannot be written fails. Outside the dry run, Exiting only returns its
-// code.
+// TestExitingAndFlush: in the dry run, Ran writes the records so far marked
+// provisional, Exiting and Flush write the final records once, and Exiting
+// returns the code to exit with; a run whose records cannot be written
+// fails. Outside the dry run, Exiting only returns its code.
 func TestExitingAndFlush(t *testing.T) {
 	reset(t)
 	var codes []int
@@ -360,18 +359,25 @@ func TestExitingAndFlush(t *testing.T) {
 	start := func(out string) {
 		t.Helper()
 		dry(t)
-		flushOnce, flushErr = new(sync.Once), nil
+		flushed, flushErr = false, nil
 		t.Setenv("GOMUTATOR_OUT", out)
 	}
 	out := filepath.Join(t.TempDir(), "dry.txt")
 	start(out)
+	if code := Ran(5); code != 5 {
+		t.Errorf("Ran returned %d", code)
+	}
+	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "\nP\nE\n") {
+		t.Errorf("provisional records %q, %v", b, err)
+	}
 	codes = append(codes, Exiting(3))
-	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "E\n") {
+	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "E\n") || strings.Contains(string(b), "\nP\n") {
 		t.Errorf("records %q, %v", b, err)
 	}
 	if err := os.Remove(out); err != nil {
 		t.Fatal(err)
 	}
+	Ran(0)
 	Flush()
 	codes = append(codes, Exiting(0))
 	if _, err := os.Stat(out); err == nil {
@@ -401,7 +407,7 @@ func TestEntered(t *testing.T) {
 		t.Fatal(err)
 	}
 	Dry, files, keys, enteredOut = false, nil, nil, out
-	flushOnce, flushErr = new(sync.Once), nil
+	flushed, flushErr = false, nil
 	t.Cleanup(func() { files, keys, enteredOut = nil, nil, "" })
 	f := Register("p/p.go", 1, 3)
 	Register("p/q.go", 0, 1)
