@@ -507,35 +507,9 @@ type testRun struct {
 	names []string
 }
 
-// plan orders the runs of a mutant so that a likely killer runs first and an
-// expensive test runs only when the cheaper ones did not kill it: the previous
-// killer, the tests that killed other mutants of the same function, the fast
-// tests of each binary together, then the slow tests one by one, shortest first.
+// plan orders the runs of mutant j's tests (planRuns), with the tests that
+// killed other mutants of the same function in this run.
 func (e *engine) plan(j *job) []testRun {
-	done := map[string]bool{}
-	var runs []testRun
-	add := func(ids []string) {
-		byPkg := map[string][]string{}
-		var pkgs []string
-		for _, id := range ids {
-			if done[id] {
-				continue
-			}
-			done[id] = true
-			t := e.next.Tests[id]
-			if byPkg[t.Pkg] == nil {
-				pkgs = append(pkgs, t.Pkg)
-			}
-			byPkg[t.Pkg] = append(byPkg[t.Pkg], t.Name)
-		}
-		sort.Strings(pkgs)
-		for _, p := range pkgs {
-			runs = append(runs, testRun{pkg: p, names: byPkg[p]})
-		}
-	}
-	if j.killer != "" {
-		add([]string{j.killer})
-	}
 	e.mu.Lock()
 	var siblings []string
 	for id := range e.scopeKillers[j.m.Scope] {
@@ -545,17 +519,65 @@ func (e *engine) plan(j *job) []testRun {
 	}
 	e.mu.Unlock()
 	sort.Strings(siblings)
+	return planRuns(j.cands, j.killer, siblings, e.next.Tests)
+}
+
+// planRuns orders the runs of a mutant's tests cands so that a likely killer
+// runs first and an expensive test runs only when the cheaper ones did not
+// kill it: the previous killer, the siblings (tests that killed other
+// mutants of the same function), the quick tests (under a tenth of a slow
+// test), the other fast tests, then the slow tests one by one, shortest
+// first. The tests of one binary in a step run together in one process, the
+// cheapest binary first: a process runs its tests in the order of the
+// source, so a unit test that kills the mutant at once must not wait behind
+// slower tests, of its own binary or of another.
+func planRuns(cands []string, killer string, siblings []string, tests map[string]*TestState) []testRun {
+	done := map[string]bool{}
+	var runs []testRun
+	add := func(ids []string) {
+		byPkg := map[string][]string{}
+		cost := map[string]float64{}
+		var pkgs []string
+		for _, id := range ids {
+			if done[id] {
+				continue
+			}
+			done[id] = true
+			t := tests[id]
+			if byPkg[t.Pkg] == nil {
+				pkgs = append(pkgs, t.Pkg)
+			}
+			byPkg[t.Pkg] = append(byPkg[t.Pkg], t.Name)
+			cost[t.Pkg] += t.Duration
+		}
+		sort.Slice(pkgs, func(a, b int) bool {
+			if cost[pkgs[a]] != cost[pkgs[b]] {
+				return cost[pkgs[a]] < cost[pkgs[b]]
+			}
+			return pkgs[a] < pkgs[b]
+		})
+		for _, p := range pkgs {
+			runs = append(runs, testRun{pkg: p, names: byPkg[p]})
+		}
+	}
+	if killer != "" {
+		add([]string{killer})
+	}
 	add(siblings)
-	var fast, slow []string
-	for _, id := range j.cands {
-		if e.next.Tests[id].Duration < slowTest {
+	var quick, fast, slow []string
+	for _, id := range cands {
+		switch d := tests[id].Duration; {
+		case d < slowTest/10:
+			quick = append(quick, id)
+		case d < slowTest:
 			fast = append(fast, id)
-		} else {
+		default:
 			slow = append(slow, id)
 		}
 	}
+	add(quick)
 	add(fast)
-	sort.SliceStable(slow, func(a, b int) bool { return e.next.Tests[slow[a]].Duration < e.next.Tests[slow[b]].Duration })
+	sort.SliceStable(slow, func(a, b int) bool { return tests[slow[a]].Duration < tests[slow[b]].Duration })
 	for _, id := range slow {
 		add([]string{id})
 	}

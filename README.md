@@ -162,8 +162,9 @@ again. `--only` runs an accepted mutant anyway.
    side-effect free mutations), and the functions it runs.
 5. Each mutant runs the tests that infect it (or reach it) with
    `-test.failfast`, cheapest chance of a kill first: the previous killer,
-   the tests that killed other mutants of the same function, the fast tests
-   together, then each test over a second on its own, shortest first. A test
+   the tests that killed other mutants of the same function, the tests under
+   0.1 second together, then those under a second, the cheapest test binary
+   first, then each test over a second on its own, shortest first. A test
    over a second with subtests first runs only the subtests that reach the
    mutant (adding the first subtest if they fail without it), when they take
    at most half its time and pass on their own, for a quick kill; a mutant

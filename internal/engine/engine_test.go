@@ -368,7 +368,7 @@ func TestWorkerEnv(t *testing.T) {
 
 func TestPlanRunsCheapTestsFirst(t *testing.T) {
 	tests := map[string]*TestState{}
-	for name, d := range map[string]float64{"TestSlow": 40, "TestMid": 2, "TestA": 0.1, "TestB": 0.2, "TestSib": 0.3, "TestKiller": 5} {
+	for name, d := range map[string]float64{"TestSlow": 40, "TestMid": 2, "TestA": 0.1, "TestB": 0.2, "TestSib": 0.3, "TestKiller": 5, "TestUnit": 0.01} {
 		tests[testID("m/p", name)] = &TestState{Pkg: "m/p", Name: name, Duration: d}
 	}
 	tests[testID("m/q", "TestQ")] = &TestState{Pkg: "m/q", Name: "TestQ", Duration: 0.1}
@@ -383,7 +383,9 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 	for _, r := range e.plan(j) {
 		got = append(got, r.pkg+":"+strings.Join(r.names, ","))
 	}
-	want := "m/p:TestKiller m/p:TestSib m/p:TestA,TestB m/q:TestQ m/p:TestMid m/p:TestSlow"
+	// The quick test first, alone; then the fast tests, the cheaper binary
+	// first; then the slow tests one by one.
+	want := "m/p:TestKiller m/p:TestSib m/p:TestUnit m/q:TestQ m/p:TestA,TestB m/p:TestMid m/p:TestSlow"
 	if strings.Join(got, " ") != want {
 		t.Errorf("plan = %s\nwant   %s", strings.Join(got, " "), want)
 	}
