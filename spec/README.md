@@ -131,11 +131,18 @@ The model makes these assumptions explicit. The Go code has to make them true.
   that do not are left out as `CompileError`).
 - Attribution of hits to the running tests in the runtime (`rt.go`), which
   the dry run's coverage depends on. The model assumes the coverage of each
-  test is exact.
+  test is exact. Where the engine knows it is not, it does not decide from
+  it: the records of a binary whose `TestMain` goes on after `m.Run()`
+  returns stop there (`Partial`), so the mutants its tests link are run.
 - Carrying a test's coverage over to the next run when its functions'
   hashes are unchanged. This needs the set of mutants in those functions to be
   unchanged too, which the token hash does not see (a removed
   `gomutator:ignore` comment).
+- A kill no test is named for (the binary failed outside its tests: in
+  `init`, `TestMain`, or a crash) and a timeout, which are reused only while
+  the same tests cover the mutant with the same fingerprints (`reusable`):
+  the model's outcomes are per test, and `reuse_sound` covers a named kill
+  and a survivor.
 - Timeouts beyond fuel running out, the hit limit (which the processes the
   tests start run without: the dry run does not count their hits), retries,
   and `--serial`.
