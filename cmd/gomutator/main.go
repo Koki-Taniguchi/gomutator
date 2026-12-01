@@ -133,13 +133,13 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	cfg.Only, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.AridCallees, cfg.ExcludeMutators = only, serial, serialOn, workerEnv, arid, exclude
 	for _, m := range exclude {
 		if !slices.Contains(instrument.Mutators, m) {
-			fmt.Fprintf(stderr, "gomutator: -exclude-mutator %q: no such mutator (%s)\n", m, strings.Join(instrument.Mutators, ", "))
+			_, _ = fmt.Fprintf(stderr, "gomutator: -exclude-mutator %q: no such mutator (%s)\n", m, strings.Join(instrument.Mutators, ", "))
 			return cfg, opts, exitError, false
 		}
 	}
 	for _, kv := range workerEnv {
 		if !strings.Contains(kv, "=") {
-			fmt.Fprintf(stderr, "gomutator: -worker-env %q: want NAME=VALUE\n", kv)
+			_, _ = fmt.Fprintf(stderr, "gomutator: -worker-env %q: want NAME=VALUE\n", kv)
 			return cfg, opts, exitError, false
 		}
 	}
@@ -152,7 +152,7 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	}
 	for _, r := range opts.reporters {
 		if r != "text" && r != "json" && r != "agent" {
-			fmt.Fprintf(stderr, "gomutator: unknown reporter %q\n", r)
+			_, _ = fmt.Fprintf(stderr, "gomutator: unknown reporter %q\n", r)
 			return cfg, opts, exitError, false
 		}
 	}
