@@ -95,12 +95,18 @@ runtime's `Exiting`, which writes them (a deferred
 the argument of a deferred call is evaluated at the defer). `m.Run()` is
 wrapped in `Ran`, which writes the records so far marked provisional, for a
 `TestMain` that ends another way (a helper of another package calling
-`os.Exit`): its binary collects coverage again on every run, and the verdicts
-of mutants its tests cover are not reused, with a warning. What runs outside
+`os.Exit`): its binary collects coverage again on every run, the verdicts
+of mutants its tests cover are not reused, with a warning, and its mutants
+are run with its tests rather than decided "not reached" or "not infected"
+from a coverage that may stop short (nor does an unchanged run skip it). An
+`os.Exit(0)` inside a test (which `-test.paniconexit0` turns into a panic a
+test can recover) writes the records provisional too. What runs outside
 any test, before or after them, is credited to every test of the binary. A
 package without `TestMain` gets one through the overlay.
 
-Processes the tests start: every test run gets the overlay in `GOFLAGS`, so
+Processes the tests start: a binary whose tests can start one (its package,
+or a dependency outside the standard library, imports `os/exec`) is in scope
+of every `--since`. Every test run gets the overlay in `GOFLAGS`, so
 a command a test builds with `go build` or `go run` contains the mutants and
 inherits `GOMUTATOR_ACTIVE`. In the dry run, the test binary sets
 `GOMUTATOR_CHILD` in its own environment and keeps `GOMUTATOR_CREDIT` at the
@@ -165,7 +171,8 @@ always run.
   directories, GOROOT and the module cache, and environment variables, from
   `-test.testlogfile`; per binary, since the log is per process), and the
   versions of the modules the binary links (the files of a package, for a
-  module replaced by a directory: it has no version that changes with them). A change in a function
+  module replaced by a directory: it has no version that changes with them;
+  a file that is a symbolic link by what it points to). A change in a function
   initialization runs, in what the tests read or in a linked module collects
   every test of the binary again.
 
@@ -274,6 +281,16 @@ directory sent an engine test's run to the real module and its default cache,
 which rebuilt the binaries mid-run with other mutant numbers, and from then
 on most mutants ran with another one active and survived (the self-run fell
 from 78 % to 57 %). The run on the cache in use now fails, and so does its test.
+The lock is held until the reports are written (`Config.Report`), so that a
+run does not replace another's `mutation.json` either; it is taken where
+`flock` exists (darwin, dragonfly, freebsd, linux, netbsd, openbsd).
+
+The records of a mutant run that may miss what it read keep the verdict
+from being reused (`Blind`): the test log (`-test.testlogfile`) is written
+out as `m.Run()` returns, so a run that printed no `PASS` or `FAIL` (a panic,
+a kill, an `os.Exit` in a test, a fatal error) has none of it, and the
+processes the tests start read outside it (an instrumented one writes a mark
+into `GOMUTATOR_ENTERED`). Such a verdict is decided again at every run.
 
 The time limit is
 twice the selected tests' dry-run time plus the binary's startup, times the
