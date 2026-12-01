@@ -12,9 +12,7 @@ const hasChangeTime = true
 
 // changeTime is the inode change time of the file fi describes: writing the
 // file sets it, and setting the modification time back sets it again.
+// What os.Stat returns here holds a *syscall.Stat_t.
 func changeTime(fi os.FileInfo) int64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ctimespec.Nano()
-	}
-	return 0
+	return fi.Sys().(*syscall.Stat_t).Ctimespec.Nano()
 }

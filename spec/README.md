@@ -120,7 +120,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
   two absolute paths does not fail (`discover`, `writeCache`); hit counts of
   zero and absent are the same (`keepCoverage`); the entry probes of a file
   are numbered as its scopes are made, one each, so every probe in range
-  names a scope (`readEntered`).
+  names a scope (`readEntered`); where the change time is read, what
+  `os.Stat` returns holds a `*syscall.Stat_t` (`changeTime`).
 - **The reports and the command line leave out checks that rest on Go**: a
   mutant's text comes from source, which is UTF-8, so cutting it backs up at
   most three bytes to a character (`cut`); the `mutation.json` report holds
