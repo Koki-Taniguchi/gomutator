@@ -196,9 +196,11 @@ func TestGate(t *testing.T) {
 		{report.Counts{NotInfected: 1}, options{failOnSurvived: true}, exitGate, ""},
 		{report.Counts{NotReached: 1}, options{failOnSurvived: true}, exitGate, ""},
 		{report.Counts{Timeout: 1, CompileError: 1, Pending: 1, Ignored: 1}, options{failOnSurvived: true}, exitOK, ""},
-		{report.Counts{Score: 80}, options{minScore: 80}, exitOK, ""},
-		{report.Counts{Score: 79.96}, options{minScore: 80}, exitGate, "score 80.0% is below -min-score 80.0%"},
-		{report.Counts{Score: 0}, options{minScore: 0.01}, exitGate, "score 0.0% is below -min-score 0.0%"},
+		{report.Counts{Killed: 3, Timeout: 1, NotDetected: 1}, options{minScore: 80}, exitOK, ""},
+		{report.Counts{Killed: 2499, NotInfected: 1, Score: 100}, options{minScore: 100}, exitGate, "score 100.0% (2499 of 2500 detected) is below -min-score 100.0%"},
+		{report.Counts{Killed: 2500}, options{minScore: 100}, exitOK, ""},
+		{report.Counts{NotReached: 1}, options{minScore: 0.01}, exitGate, "score 0.0% (0 of 1 detected) is below -min-score 0.0%"},
+		{report.Counts{CompileError: 1, Pending: 1, Ignored: 1}, options{minScore: 100}, exitOK, ""}, // no valid mutant
 	} {
 		if code, msg := gate(c.counts, c.opts); code != c.code || msg != c.msg {
 			t.Errorf("%+v %+v: %d %q", c.counts, c.opts, code, msg)
@@ -245,7 +247,7 @@ func TestRun(t *testing.T) {
 	if code, _, _ := gomutator(t, "-q", "-fail-on-survived"); code != exitGate {
 		t.Errorf("-fail-on-survived: exit %d", code)
 	}
-	if code, _, stderr := gomutator(t, "-q", "-min-score", "60"); code != exitGate || stderr != "gomutator: score 50.0% is below -min-score 60.0%\n" {
+	if code, _, stderr := gomutator(t, "-q", "-min-score", "60"); code != exitGate || stderr != "gomutator: score 50.0% (1 of 2 detected) is below -min-score 60.0%\n" {
 		t.Errorf("-min-score: exit %d, %q", code, stderr)
 	}
 	if code, _, _ := gomutator(t, "-reporter", "nope"); code != exitError {

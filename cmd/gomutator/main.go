@@ -175,13 +175,16 @@ func jsonDir(reportDir, cacheDir, root string) string {
 }
 
 // gate returns the exit code the gates give the counts of the mutants in
-// scope, and what to say when the score is below -min-score.
+// scope, and what to say when the score is below -min-score. The score is
+// compared unrounded; no valid mutant in scope passes.
 func gate(c report.Counts, opts options) (int, string) {
-	if opts.failOnSurvived && c.NotDetected+c.NotInfected+c.NotReached > 0 {
+	survived := c.NotDetected + c.NotInfected + c.NotReached
+	if opts.failOnSurvived && survived > 0 {
 		return exitGate, ""
 	}
-	if opts.minScore > 0 && c.Score < opts.minScore {
-		return exitGate, fmt.Sprintf("score %.1f%% is below -min-score %.1f%%", c.Score, opts.minScore)
+	detected := c.Killed + c.Timeout
+	if valid := detected + survived; valid > 0 && float64(detected)*100 < opts.minScore*float64(valid) {
+		return exitGate, fmt.Sprintf("score %.1f%% (%d of %d detected) is below -min-score %.1f%%", c.Score, detected, valid, opts.minScore)
 	}
 	return exitOK, ""
 }

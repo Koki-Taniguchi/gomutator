@@ -57,7 +57,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--no-cache` | ignore cached results |
 | `--cache-key s` | mixed into the cache key: name what tests depend on besides the files and environment variables they read (those are tracked), such as `--cache-key "schema=$(git rev-parse HEAD:db)"` for a database the tests use |
 | `--fail-on-survived` | exit 2 when a mutant in scope is not detected (accepted mutants aside) |
-| `--min-score pct` | exit 2 when the score of the mutants in scope is below `pct` |
+| `--min-score pct` | exit 2 when the score of the mutants in scope is below `pct` (unrounded; no valid mutant in scope passes) |
 | `-q` | no progress on stderr |
 
 Exit codes: `0` ok, `1` error, `2` `--fail-on-survived`/`--min-score` gate, `4` tests fail
