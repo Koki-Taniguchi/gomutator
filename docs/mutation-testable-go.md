@@ -22,7 +22,8 @@ fixture module): each reached almost every line of the engine, so every
 mutant there ran all 54 of them, 57 CPU seconds, and a survivor paid all of
 it. Survivors took 65 % of the time, with 14 s for the median one.
 
-The runs on itself since (6,600 to 6,900 mutants, 10 workers):
+The runs on itself since (6,600 to 6,900 mutants, 10 workers; the last,
+9,107):
 
 | run | time | worker time | survivors (time) |
 |---|---|---|---|
@@ -30,10 +31,12 @@ The runs on itself since (6,600 to 6,900 mutants, 10 workers):
 | `--short`, the slowest end-to-end tests skipped | 73 min | 728 min | 1,940 (477 min) |
 | decisions split out and unit-tested, cheap tests first | 39.5 min | 391 min | 1,171 (246 min) |
 | the outside replaceable, end-to-end tests out of mutation testing | 13.2 min | 131 min | 1,188 (55 min) |
+| more mutators (operands of `&&`/`\|\|`, compound assignments, composite and float literals, generics) | 20.0 min | 199 min | 1,347 (97 min) |
 
-The last step left as many survivors and took a fifth of the time: a
+The fourth step left as many survivors and took a fifth of the time: a
 survivor no longer runs the end-to-end tests that could not kill it
-(pattern 6).
+(pattern 6). The last adds a third more mutants, most of them new kinds that
+the tests had never been asked about.
 
 ## Patterns
 
