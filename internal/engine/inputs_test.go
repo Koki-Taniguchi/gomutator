@@ -156,3 +156,103 @@ func TestTestLogReads(t *testing.T) {
 		t.Errorf("with no directories to skip: %v", got)
 	}
 }
+
+// TestHashInputs: the hash of a run's inputs changes with every file and
+// setting a run depends on, and not with the others.
+func TestHashInputs(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/other.txt",
+		"p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go", "q/testdata/in.txt", "read.txt"} {
+		write(f, f)
+	}
+	list := func(dir string) *listPkg { return &listPkg{Dir: filepath.Join(root, dir)} }
+	p := list("p")
+	p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles = []string{"a.go"}, []string{"c.go"}, []string{"a_test.go"}, []string{"x_test.go"}
+	p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles = []string{"e.txt"}, []string{"te.txt"}, []string{"xe.txt"}
+	p.Deps = []string{"x.org/y"}
+	q := list("q")
+	q.GoFiles = []string{"q.go"} // not tested: its testdata does not count
+	e := &engine{root: root, envHash: "env", order: []string{"m/p", "m/q"},
+		pkgs:     map[string]*pkgData{"m/p": {list: p}, "m/q": {list: q}},
+		modOf:    map[string]string{"x.org/y": "x.org/y@v1", "x.org/z": "x.org/z@v1"},
+		testDeps: map[string][]string{"m/p": {"m/p", "x.org/z"}},
+		env:      []string{"A=1", "B=1", "C=1", "D=1"},
+		snap:     newSnapshot()}
+	reads := map[string]string{"env:A": "", "env:B": "", "env:C": "", "env:D": "", "file:read.txt": ""}
+	e.snap.Binaries["m/p"] = &BinaryState{Reads: reads}
+	hash := func() string {
+		t.Helper()
+		e.next = newSnapshot()
+		h, err := e.hashInputs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := hash()
+	for range 5 {
+		if h := hash(); h != base {
+			t.Fatalf("the same inputs: %s, then %s", base, h)
+		}
+	}
+	if len(base) != 16 {
+		t.Errorf("hash %q", base)
+	}
+	// Each change is undone after the check.
+	for _, c := range []struct {
+		name   string
+		change func() func()
+		same   bool
+	}{
+		{"envHash", func() func() { e.envHash = "env2"; return func() { e.envHash = "env" } }, false},
+		{"module of a dependency", func() func() {
+			e.modOf["x.org/y"] = "x.org/y@v2"
+			return func() { e.modOf["x.org/y"] = "x.org/y@v1" }
+		}, false},
+		{"module linked into the test binary", func() func() {
+			e.modOf["x.org/z"] = "x.org/z@v2"
+			return func() { e.modOf["x.org/z"] = "x.org/z@v1" }
+		}, false},
+		{"environment variable read", func() func() { e.env[2] = "C=2"; return func() { e.env[2] = "C=1" } }, false},
+		{"file read", func() func() { write("read.txt", "2"); return func() { write("read.txt", "read.txt") } }, false},
+		{"testdata, added", func() func() {
+			write("p/testdata/sub/new.txt", "")
+			return func() { _ = os.Remove(filepath.Join(root, "p/testdata/sub/new.txt")) }
+		}, false},
+		{"testdata, a directory added", func() func() {
+			_ = os.Mkdir(filepath.Join(root, "p/testdata/dir"), 0o755)
+			return func() { _ = os.Remove(filepath.Join(root, "p/testdata/dir")) }
+		}, true},
+		{"a file not in the package", func() func() { write("p/other.txt", "2"); return func() {} }, true},
+		{"testdata of a package not tested", func() func() { write("q/testdata/in.txt", "2"); return func() {} }, true},
+	} {
+		undo := c.change()
+		if h := hash(); (h == base) != c.same {
+			t.Errorf("%s: hash %s, before %s", c.name, h, base)
+		}
+		undo()
+	}
+	for _, f := range []string{"p/a.go", "p/c.go", "p/a_test.go", "p/x_test.go", "p/e.txt", "p/te.txt", "p/xe.txt", "p/testdata/in.txt", "p/testdata/sub/in.txt", "q/q.go"} {
+		write(f, "changed "+f)
+		if h := hash(); h == base {
+			t.Errorf("%s changed: same hash", f)
+		}
+		write(f, f)
+	}
+	if err := os.Remove(filepath.Join(root, "p/a.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.hashInputs(); err == nil {
+		t.Error("a file of the package missing: no error")
+	}
+}

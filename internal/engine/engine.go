@@ -542,13 +542,7 @@ func (e *engine) hashInputs() (string, error) {
 		}
 	}
 	sort.Strings(lines)
-	h := sha256.New()
-	h.Write([]byte(e.envHash))
-	for _, l := range lines {
-		h.Write([]byte(l))
-		h.Write([]byte{'\n'})
-	}
-	return hex.EncodeToString(h.Sum(nil)[:8]), nil
+	return hashStrings(append([]string{e.envHash}, lines...)...), nil
 }
 
 func (e *engine) fileHash(path string) (string, error) {
