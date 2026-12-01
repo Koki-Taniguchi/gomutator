@@ -361,6 +361,8 @@ lock while other mutants could run.
 - A compile error drops every mutant of its site, and the drop is remembered
   by key until the package's code or the types it uses change.
 - Tests that need two parallel tests to run at once can hang the dry run.
+- A binary without tests is not run (`affectedTests` has nothing to run),
+  so what only its `TestMain` checks reaches no mutant.
 - `//line` directives are not followed: positions are the file's own lines,
   as Git counts them (`--since`), and a file with one has no uninstrumented
   copies of its functions. A compile error in such a file is reported at the

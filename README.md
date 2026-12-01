@@ -301,6 +301,9 @@ what `golang.org/x/tools/go/packages` does internally.
   on the module see the instrumented code too.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
+- A test binary with no test, example or fuzz target (only a `TestMain`
+  that checks something after `m.Run()`) is never run: the mutants only it
+  would reach are not reached.
 - `//line` directives are not followed: positions are the file's own lines,
   as `git diff` counts them for `--since`. A file with one has no
   uninstrumented copies of its functions, and a site after one that does

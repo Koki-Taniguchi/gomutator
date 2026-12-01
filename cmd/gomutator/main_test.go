@@ -339,6 +339,15 @@ func TestRunErrors(t *testing.T) {
 	if code, _, _ := gomutator(t, "-q"); code != exitBaseline {
 		t.Errorf("baseline: exit %d", code)
 	}
+	// A report that cannot be written exits 1, whatever its path says.
+	dir := filepath.Join(t.TempDir(), engine.ErrBaseline.Error())
+	if err := os.WriteFile(dir, nil, 0o644); err != nil { // a file where the directory goes
+		t.Fatal(err)
+	}
+	fakeEngine(t, &engine.Result{Root: t.TempDir()}, nil)
+	if code, _, stderr := gomutator(t, "-q", "-reporter", "json", "-report-dir", dir); code != exitError || !strings.Contains(stderr, "not a directory") {
+		t.Errorf("report error: exit %d, %q", code, stderr)
+	}
 }
 
 // TestShardFlag: -shard k/n with 1 <= k <= n, nothing else.

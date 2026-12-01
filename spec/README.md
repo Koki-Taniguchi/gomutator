@@ -152,8 +152,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   tests start run without: the dry run does not count their hits), retries,
   and `--serial`.
 - Another process replacing the test binaries or the overlay during a run:
+  where `flock` exists (darwin, dragonfly, freebsd, linux, netbsd, openbsd),
   a run holds a lock on its cache, and a second run on it (one that a test
-  starts on the module itself under a mutant included) stops.
+  starts on the module itself under a mutant included) stops; elsewhere the
+  cache must not be shared.
 - Tests that depend on one another (one prepares what another uses): the
   model takes each test's outcome on its own. The engine checks that the
   tests it selected, up to the one that failed, pass without the mutant, and

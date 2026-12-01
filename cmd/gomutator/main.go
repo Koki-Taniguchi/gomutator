@@ -54,7 +54,7 @@ func run(args []string) int {
 	res, err := runEngine(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gomutator: %v\n", err)
-		if strings.Contains(err.Error(), engine.ErrBaseline.Error()) {
+		if errors.Is(err, engine.ErrBaseline) { // not a report's error that names it
 			return exitBaseline
 		}
 		return exitError
