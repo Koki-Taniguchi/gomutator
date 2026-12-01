@@ -107,7 +107,9 @@ alone, always), `Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of
-`TestMain`, for one that returns, and the code of every `os.Exit` of the test
+`TestMain`, for one that returns (the package's, which takes `*M` or `*x.M`
+as go test finds it: `TestMain(t *testing.T)` is a test, and gets `Enter`),
+and the code of every `os.Exit` of the test
 files (the `os` import's, not a local name that hides it) wrapped in the
 runtime's `Exiting`, which writes them. `m.Run()` is wrapped in `Ran`,
 which writes the records so far marked provisional. Called at once, the

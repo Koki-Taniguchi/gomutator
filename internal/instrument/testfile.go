@@ -138,7 +138,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		if kind == "example" {
 			add(off(fd.Body.Lbrace)+1, rt+".EnterName(\""+fd.Name.Name+"\"); ")
 		}
-		if fd.Recv == nil && fd.Name.Name == "TestMain" {
+		if fd.Recv == nil && fd.Name.Name == "TestMain" && kind != "test" { // TestMain(t *testing.T) is a test
 			res.HasTestMain = true
 			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
@@ -416,34 +416,36 @@ func testKind(fd *ast.FuncDecl) string {
 		return ""
 	}
 	name := fd.Name.Name
-	params, results := fd.Type.Params.NumFields(), fd.Type.Results.NumFields()
-	oneParam := func(typ string) bool {
-		if params != 1 || results != 0 {
-			return false
-		}
-		star, ok := fd.Type.Params.List[0].Type.(*ast.StarExpr)
-		if !ok {
-			return false
-		}
-		switch x := star.X.(type) {
-		case *ast.Ident:
-			return x.Name == typ
-		case *ast.SelectorExpr:
-			return x.Sel.Name == typ
-		}
-		return false
-	}
-	switch { // TestMain takes a *testing.M
-	case isTestName(name, "Test") && oneParam("T"):
+	switch { // TestMain takes a *testing.M, or is a test
+	case isTestName(name, "Test") && oneStar(fd, "T"):
 		return "test"
-	case isTestName(name, "Fuzz") && oneParam("F"):
+	case isTestName(name, "Fuzz") && oneStar(fd, "F"):
 		return "fuzz"
-	case isTestName(name, "Benchmark") && oneParam("B"):
+	case isTestName(name, "Benchmark") && oneStar(fd, "B"):
 		return "bench"
-	case isTestName(name, "Example") && params == 0 && results == 0:
+	case isTestName(name, "Example") && fd.Type.Params.NumFields() == 0 && fd.Type.Results.NumFields() == 0:
 		return "example"
 	}
 	return ""
+}
+
+// oneStar reports whether fd takes one parameter of type *typ or *x.typ and
+// returns nothing, as go test reads it (cmd/go/internal/load's isTestFunc).
+func oneStar(fd *ast.FuncDecl, typ string) bool {
+	if fd.Type.Params.NumFields() != 1 || fd.Type.Results.NumFields() != 0 {
+		return false
+	}
+	star, ok := fd.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch x := star.X.(type) {
+	case *ast.Ident:
+		return x.Name == typ
+	case *ast.SelectorExpr:
+		return x.Sel.Name == typ
+	}
+	return false
 }
 
 func isTestName(name, prefix string) bool {

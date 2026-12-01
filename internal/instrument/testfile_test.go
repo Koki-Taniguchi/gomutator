@@ -465,13 +465,34 @@ func Example() {
 	if testing.Short() {
 		t.Skip("builds a test")
 	}
+	got, notes, _, err := goTest(t, map[string]string{"p/p_test.go": out}, false)
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, got, out)
+	}
+	if !strings.HasPrefix(got, "main\n") {
+		t.Errorf("the deferred m.Run ran at the defer:\n%s", got)
+	}
+	if n := strings.Count(notes, rtsrc.RanMark+" 0\n"); n != 11 {
+		t.Errorf("m.Run() noted %d times, want 11:\n%s\n%s", n, notes, out)
+	}
+}
+
+// goTest runs go test -v on package p of a module made of files (p/p.go is
+// "package p" unless given) and the runtime, in the dry run (dry) or with
+// GOMUTATOR_ENTERED. It returns the output, what the runtime noted in
+// GOMUTATOR_ENTERED, the dry run's records, and go test's error.
+func goTest(t *testing.T, files map[string]string, dry bool) (out, entered, records string, err error) {
+	t.Helper()
 	dir := t.TempDir()
-	for name, text := range map[string]string{
+	all := map[string]string{
 		"go.mod":            "module example.com/m\n\ngo 1.27\n",
 		"p/p.go":            "package p\n",
-		"p/p_test.go":       out,
 		"gomutatorrt/rt.go": rtsrc.Source(),
-	} {
+	}
+	for name, text := range files {
+		all[name] = text
+	}
+	for name, text := range all {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -480,22 +501,56 @@ func Example() {
 			t.Fatal(err)
 		}
 	}
-	entered := filepath.Join(dir, "entered")
 	cmd := exec.Command("go", "test", "-v", "-count=1", "./p")
 	cmd.Dir = dir
-	cmd.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=", "GOMUTATOR_ENTERED="+entered)
-	got, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v\n%s\n%s", err, got, out)
+	cmd.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=")
+	if dry {
+		cmd.Env = append(cmd.Env, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+filepath.Join(dir, "records"))
+	} else {
+		cmd.Env = append(cmd.Env, "GOMUTATOR_ENTERED="+filepath.Join(dir, "entered"))
 	}
-	if !strings.HasPrefix(string(got), "main\n") {
-		t.Errorf("the deferred m.Run ran at the defer:\n%s", got)
-	}
-	notes, err := os.ReadFile(entered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(notes), rtsrc.RanMark+" 0\n"); n != 11 {
-		t.Errorf("m.Run() noted %d times, want 11:\n%s\n%s", n, notes, out)
+	b, err := cmd.CombinedOutput()
+	e, _ := os.ReadFile(filepath.Join(dir, "entered"))
+	r, _ := os.ReadFile(filepath.Join(dir, "records"))
+	return string(b), string(e), string(r), err
+}
+
+// TestMainTakingT: TestMain(t *testing.T), or of an alias of testing.T, is
+// a test for go test (cmd/go/internal/load: a TestMain that takes *T or
+// *x.T), not the package's TestMain: it gets Enter, not Flush, which wrote
+// the records final when it ended and lost what the tests after it reached.
+// The package gets a TestMain of its own, in the external test package
+// (two in one package would clash).
+func TestMainTakingT(t *testing.T) {
+	for _, src := range []string{
+		"package p\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n\nfunc TestZ(t *testing.T) { F() }\n",
+		"package p\n\nimport \"testing\"\n\ntype T = testing.T\n\nfunc TestMain(t *T) {}\n\nfunc TestZ(t *T) { F() }\n",
+	} {
+		res := instrumentTest(t, src)
+		out := string(res.Out)
+		var names []string
+		for _, tf := range res.Tests {
+			names = append(names, tf.Name)
+		}
+		if res.HasTestMain || strings.Contains(out, "Flush") || !strings.Contains(out, "TestMain(t *") || strings.Count(out, ".Enter(t)") != 2 || strings.Join(names, ",") != "TestMain,TestZ" {
+			t.Errorf("TestMain %v, tests %v:\n%s", res.HasTestMain, names, out)
+		}
+		if testing.Short() {
+			continue
+		}
+		files := map[string]string{
+			"p/p.go":      string(instrumentSrc(t, "package p\n\nfunc F() int { return 1 + 1 }\n", nil).Out),
+			"p/p_test.go": out,
+		}
+		if !res.HasTestMain {
+			files["p/zz_main_test.go"] = string(GeneratedTestMain("p_test", rtImport))
+		}
+		got, _, records, err := goTest(t, files, true)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, got)
+		}
+		if _, z, _ := strings.Cut(records, "T TestZ\n"); !strings.HasPrefix(z, "S ") {
+			t.Errorf("TestZ reached nothing:\n%s", records)
+		}
 	}
 }
