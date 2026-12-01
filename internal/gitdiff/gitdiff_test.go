@@ -350,3 +350,122 @@ func TestDiffSymlinks(t *testing.T) {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
 	}
 }
+
+// symlink makes a link at name (in dir) to to, in place of what is there.
+func symlink(t *testing.T, dir, name, to string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDiffLinksOnTheWay: a Go file that is a link counts as changed all over
+// when a link on the way to its file changed (a directory link pointed
+// elsewhere), and when the file it ends at changed, as the system resolves
+// it: a ".." after a link goes up from where the link leads (redir/.. is
+// dir, not the directory redir is in).
+func TestDiffLinksOnTheWay(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write(".a/body.inc", "1\n2\n")
+	write(".b/body.inc", "1\ntwo\n")
+	write("body.inc", "1\n2\n")
+	write("dir/body.inc", "1\n2\n")
+	write("dir/inner/keep", "")
+	symlink(t, dir, "current", ".a")
+	symlink(t, dir, "x.go", "current/body.inc")
+	symlink(t, dir, "redir", "dir/inner")
+	symlink(t, dir, "y.go", "redir/../body.inc")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	diff := func() string {
+		t.Helper()
+		c, err := Diff(context.Background(), dir, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(c.Whole)
+	}
+	if got := diff(); got != "map[]" {
+		t.Errorf("nothing changed: whole %s", got)
+	}
+	symlink(t, dir, "current", ".b")
+	if got := diff(); got != "map[x.go:true]" {
+		t.Errorf("the directory link on the way pointed elsewhere: whole %s", got)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "b")
+	write("dir/body.inc", "1\ntwo\n") // what y.go reads; body.inc stays
+	if got := diff(); got != "map[y.go:true]" {
+		t.Errorf("the file past redir/.. changed: whole %s", got)
+	}
+}
+
+// TestDiffLinkSpelling: on a file system that does not tell names apart by
+// case, nor by how a letter with an accent is composed (macOS), a link that
+// spells its file otherwise than git does (Body.inc for body.inc, an
+// accented letter composed otherwise than on disk, either way: git keeps
+// names composed; a directory SUB for sub) points to a file git tracks:
+// nothing changed until the file does.
+func TestDiffLinkSpelling(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write("body.inc", "1\n")
+	if _, err := os.Lstat(filepath.Join(dir, "BODY.INC")); err != nil {
+		t.Skip("names differ by case on this file system")
+	}
+	composed, decomposed := "caf"+string(rune(0xe9))+".inc", "cafe"+string(rune(0x301))+".inc"
+	composed2, decomposed2 := "na"+string(rune(0xef))+"ve.inc", "nai"+string(rune(0x308))+"ve.inc"
+	write(composed, "1\n")
+	if _, err := os.Lstat(filepath.Join(dir, decomposed)); err != nil {
+		t.Skip("names differ by composition on this file system")
+	}
+	// The other way: decomposed on disk, which git keeps composed.
+	write(decomposed2, "1\n")
+	write("sub/d.inc", "1\n")
+	symlink(t, dir, "x.go", "Body.inc")
+	symlink(t, dir, "y.go", decomposed)
+	symlink(t, dir, "w.go", composed2)
+	symlink(t, dir, "z.go", "SUB/d.inc")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Whole) != 0 {
+		t.Errorf("nothing changed: whole %v", c.Whole)
+	}
+	write("body.inc", "one\n")
+	if c, err := Diff(context.Background(), dir, "HEAD"); err != nil || fmt.Sprint(c.Whole) != "map[x.go:true]" {
+		t.Errorf("body.inc changed: whole %v, %v", c.Whole, err)
+	}
+}
+
+// TestDiffLinkAsksOnlyItsPaths: with a linked Go file, git is asked about
+// the paths the link goes through, not the whole repository: a file outside
+// the module whose clean filter fails, and a branch named as a file, stop
+// nothing.
+func TestDiffLinkAsksOnlyItsPaths(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write(".gitattributes", "outside/data.txt filter=bad\n")
+	write("outside/data.txt", "1\n")
+	write("mod/base", "1\n") // where git runs: base names a file there too
+	write("mod/body.inc", "1\n")
+	symlink(t, dir, "mod/x.go", "body.inc")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	git("branch", "base")
+	git("config", "filter.bad.clean", "false")
+	git("config", "filter.bad.required", "true")
+	write("outside/data.txt", "2\n")
+	write("mod/y.go", "1\n")
+	c, err := Diff(context.Background(), filepath.Join(dir, "mod"), "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(c.Whole) != "map[y.go:true]" {
+		t.Errorf("whole %v", c.Whole)
+	}
+}

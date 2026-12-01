@@ -166,11 +166,15 @@ func nul(out []byte) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 }
 
+// gitFunc runs git with stdin and args (Diff's git).
+type gitFunc func(stdin string, args ...string) ([]byte, error)
+
 // linkedFiles counts as changed all over the Go files that are links (git
-// tracks what they point to, and diffs that) to a file that changed, through
-// links too, or to one git does not track (outside the repository, ignored),
-// whose changes it does not see.
-func linkedFiles(git func(stdin string, args ...string) ([]byte, error), ref, dir string, c *Changes) error {
+// tracks what they point to, and diffs that) whose file, or a link on the
+// way to it, changed, or is one git does not track (outside the repository,
+// ignored), whose changes it does not see. Git is asked about those paths
+// only: a file elsewhere whose clean filter fails stops nothing.
+func linkedFiles(git gitFunc, ref, dir string, c *Changes) error {
 	out, err := git("", "ls-files", "-s", "-z", "--", "*.go")
 	if err != nil {
 		return err
@@ -192,64 +196,141 @@ func linkedFiles(git func(stdin string, args ...string) ([]byte, error), ref, di
 	if err != nil {
 		return err
 	}
-	// From the top: the names of the whole repository.
-	tracked, changed := map[string]bool{}, map[string]bool{}
-	out, err = git("", "ls-files", "-z", "--full-name", "--", ":/")
-	if err != nil {
-		return err
-	}
-	for _, n := range nul(out) {
-		tracked[n] = true
-	}
-	out, err = git("", "diff", "--no-relative", "--name-only", "-z", ref)
-	if err != nil {
-		return err
-	}
-	for _, n := range nul(out) {
-		changed[n] = true
-	}
+	top = onDisk(top)
 	for _, l := range links {
-		if linkChanged(filepath.Join(dir, filepath.FromSlash(l)), top, tracked, changed) {
+		changed, err := linkChanged(git, ref, top, filepath.Join(dir, filepath.FromSlash(l)))
+		if err != nil {
+			return err
+		}
+		if changed {
 			c.Whole[l] = true
 		}
 	}
 	return nil
 }
 
-// linkChanged reports whether the file the link path points to, or a link
-// on the way, is one git does not track (under top) or one that changed.
-// What cannot be followed (a link to nothing, a loop) counts as changed.
-func linkChanged(path, top string, tracked, changed map[string]bool) bool {
-	for range 255 {
-		st, err := os.Lstat(path)
+// linkChanged reports whether the link at path leads, as the system
+// resolves it (resolve), through a link or to a file that git does not
+// track (outside top, ignored) or that changed since ref. What cannot be
+// followed (a link to nothing, a loop) counts as changed.
+func linkChanged(git gitFunc, ref, top, path string) (bool, error) {
+	visited, ok := resolve(path)
+	if !ok {
+		return true, nil
+	}
+	var specs []string
+	for _, p := range visited {
+		rel, err := filepath.Rel(top, onDisk(p))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true, nil // outside the repository
+		}
+		specs = append(specs, ":(top,literal)"+filepath.ToSlash(rel))
+	}
+	exit := func(err error) int {
+		var e *exec.ExitError
+		if errors.As(err, &e) {
+			return e.ExitCode()
+		}
+		return -1
+	}
+	// Every one tracked (none unmatched), none changed.
+	if _, err := git("", append([]string{"ls-files", "-z", "--error-unmatch", "--"}, specs...)...); exit(err) == 1 {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	_, err := git("", append([]string{"diff", "--quiet", "--no-ext-diff", "--no-textconv", ref, "--"}, specs...)...)
+	switch {
+	case err == nil:
+		return false, nil
+	case exit(err) == 1:
+		return true, nil
+	}
+	return false, err
+}
+
+// resolve follows path as the system does, a name at a time: a link's
+// target goes in its place (a ".." after it goes up from where it leads,
+// not from where the link is), and returns the links on the way and the
+// file it ends at, as physical paths (no link in their directories). ok is
+// false where a name is missing, or after too many links (a loop).
+func resolve(path string) (visited []string, ok bool) {
+	cur, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return nil, false
+	}
+	todo := []string{filepath.Base(path)}
+	for hops := 0; len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, name)
+		st, err := os.Lstat(next)
 		if err != nil {
-			return true
+			return nil, false
 		}
 		if st.Mode()&fs.ModeSymlink == 0 {
-			return false
+			cur = next
+			if len(todo) == 0 {
+				visited = append(visited, next)
+			}
+			continue
 		}
-		to, err := os.Readlink(path)
+		if hops++; hops > 255 {
+			return nil, false
+		}
+		visited = append(visited, next)
+		to, err := os.Readlink(next)
 		if err != nil {
-			return true
+			return nil, false
 		}
-		if !filepath.IsAbs(to) {
-			to = filepath.Join(filepath.Dir(path), to)
+		if filepath.IsAbs(to) {
+			vol := filepath.VolumeName(to)
+			cur, to = vol+string(filepath.Separator), to[len(vol):]
 		}
-		// The directory as git names it: its links resolved.
-		d, err := filepath.EvalSymlinks(filepath.Dir(to))
-		if err != nil {
-			return true
-		}
-		path = filepath.Join(d, filepath.Base(to))
-		rel, err := filepath.Rel(top, path)
-		if err != nil {
-			return true
-		}
-		if rel = filepath.ToSlash(rel); !tracked[rel] || changed[rel] {
-			return true
+		todo = append(strings.Split(filepath.ToSlash(to), "/"), todo...)
+	}
+	return visited, true
+}
+
+// onDisk spells the absolute path p as its directories hold its names: on a
+// file system that does not tell names apart by case or by how an accented
+// letter is composed (macOS), a path can spell them otherwise than the
+// names on disk, which git names files by. A name not found stays as it is.
+func onDisk(p string) string {
+	vol := filepath.VolumeName(p)
+	cur := vol + string(filepath.Separator)
+	for _, name := range strings.Split(filepath.ToSlash(p[len(vol):]), "/") {
+		if name != "" {
+			cur = filepath.Join(cur, entryName(cur, name))
 		}
 	}
-	return true
+	return cur
+}
+
+// entryName returns the name in directory dir of the file dir/name: name if
+// dir holds it so, else the one that is the same file.
+func entryName(dir, name string) string {
+	ents, err := os.ReadDir(dir)
+	if err != nil || slices.ContainsFunc(ents, func(e fs.DirEntry) bool { return e.Name() == name }) {
+		return name
+	}
+	want, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		return name
+	}
+	for _, e := range ents {
+		if st, err := os.Lstat(filepath.Join(dir, e.Name())); err == nil && os.SameFile(st, want) {
+			return e.Name()
+		}
+	}
+	return name
 }
 
 // Parse parses a unified diff produced with --no-prefix.

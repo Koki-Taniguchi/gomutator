@@ -51,4 +51,32 @@ func TestSinceLinkedFile(t *testing.T) {
 	if inScope() == 0 {
 		t.Error("the file it points to changed: no mutant of B in scope")
 	}
+	// Through a directory link (cur, to .a), which then points elsewhere.
+	edit(t, filepath.Join(dir, "calc", "v1.inc"), "x + 4", "x + 2")
+	for d, n := range map[string]int{".a": 2, ".b": 3} {
+		if err := os.MkdirAll(filepath.Join(dir, "calc", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "calc", d, "b.inc"), fmt.Appendf(nil, src, n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(".a", filepath.Join(dir, "calc", "cur")); err != nil {
+		t.Fatal(err)
+	}
+	point("cur/b.inc")
+	git(t, dir, "add", "-A")
+	git(t, dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "through cur")
+	if n := inScope(); n != 0 {
+		t.Errorf("nothing changed: %d mutants of B in scope", n)
+	}
+	if err := os.Remove(filepath.Join(dir, "calc", "cur")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".b", filepath.Join(dir, "calc", "cur")); err != nil {
+		t.Fatal(err)
+	}
+	if inScope() == 0 {
+		t.Error("the directory link on the way points elsewhere: no mutant of B in scope")
+	}
 }
