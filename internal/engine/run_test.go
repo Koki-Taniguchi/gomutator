@@ -610,3 +610,23 @@ func TestHitLimitsBySite(t *testing.T) {
 		t.Errorf("limits of Pos's mutants: %v", f.ran("limit Pos "))
 	}
 }
+
+// TestOptionsAfterCachedRun: options that change the mutants or what the
+// tests see are not answered with the last run's verdicts.
+func TestOptionsAfterCachedRun(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.mustRun(nil)
+	exclude := func(c *Config) { c.ExcludeMutators = []string{"FnValue"} }
+	for _, m := range f.mustRun(exclude).Mutants {
+		if m.Mutator == "FnValue" {
+			t.Errorf("an excluded mutator: %s %s", m.Func, m.Replacement)
+		}
+	}
+	f.mustRun(func(c *Config) {
+		exclude(c)
+		c.WorkerEnv = []string{"POLICY=strict"}
+	})
+	if len(f.ran("run ")) == 0 {
+		t.Error("another --worker-env ran no mutant")
+	}
+}

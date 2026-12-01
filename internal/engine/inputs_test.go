@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -254,5 +255,45 @@ func TestHashInputs(t *testing.T) {
 	}
 	if _, err := e.hashInputs(); err == nil {
 		t.Error("a file of the package missing: no error")
+	}
+}
+
+// TestLocalDeps: a package of a module replaced by a directory counts by its
+// files; one of a module with a version by the version.
+func TestLocalDeps(t *testing.T) {
+	dir := t.TempDir()
+	write := func(src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "lib.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := &listPkg{ImportPath: "dep.example/lib", Dir: dir, GoFiles: []string{"lib.go"},
+		Module: &listModule{Path: "dep.example/lib", Version: "v1.0.0", Replace: &listModule{Path: "../lib"}}}
+	pinned := &listPkg{ImportPath: "x.org/y", Module: &listModule{Path: "x.org/y", Version: "v1.0.0", Replace: &listModule{Path: "x.org/z", Version: "v1.1.0"}}}
+	modOf := func() map[string]string {
+		t.Helper()
+		e := &engine{root: dir, snap: newSnapshot(), next: newSnapshot()}
+		if err := e.readPackages([]*listPkg{local, pinned}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.hashLocalDeps(); err != nil {
+			t.Fatal(err)
+		}
+		return e.modOf
+	}
+	write("package lib\n")
+	before := modOf()
+	write("package lib\n\nconst X = 1\n")
+	after := modOf()
+	if before[local.ImportPath] == after[local.ImportPath] || !strings.HasPrefix(after[local.ImportPath], "dep.example/lib@v1.0.0=>../lib@ ") {
+		t.Errorf("the local module before and after an edit: %q, %q", before[local.ImportPath], after[local.ImportPath])
+	}
+	if before[pinned.ImportPath] != "x.org/y@v1.0.0=>x.org/z@v1.1.0" || after[pinned.ImportPath] != before[pinned.ImportPath] {
+		t.Errorf("a module with a version: %q, %q", before[pinned.ImportPath], after[pinned.ImportPath])
+	}
+	local.GoFiles = []string{"missing.go"}
+	if err := (&engine{root: dir, snap: newSnapshot(), next: newSnapshot(), modOf: map[string]string{}, localDeps: []*listPkg{local}}).hashLocalDeps(); err == nil {
+		t.Error("a file that is gone: no error")
 	}
 }

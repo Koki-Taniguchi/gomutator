@@ -663,3 +663,31 @@ func TestHotSiteNotTimedOut(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalReplaceRunsAgain: an edit to a module replaced by a directory is
+// not answered with the last run's verdicts: here it breaks the tests, as
+// it does without the cache.
+func TestLocalReplaceRunsAgain(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"lib/go.mod":        "module dep.example/lib\n\ngo 1.27\n",
+		"lib/lib.go":        "package lib\n\nfunc Double(x int) int { return 2 * x }\n",
+		"calc/calc.go":      "package calc\n\nimport \"dep.example/lib\"\n\nfunc F(x int) int { return lib.Double(x) + 1 }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(2) != 5 {\n\t\tt.Fatal(F(2))\n\t}\n}\n",
+	})
+	f, err := os.OpenFile(filepath.Join(dir, "go.mod"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\nrequire dep.example/lib v0.0.0\n\nreplace dep.example/lib => ./lib\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, nil)
+	edit(t, filepath.Join(dir, "lib", "lib.go"), "2 * x", "3 * x")
+	if _, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 4}); err == nil {
+		t.Error("tests that fail without mutants: no error")
+	}
+}

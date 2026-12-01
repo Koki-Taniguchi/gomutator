@@ -140,7 +140,8 @@ skipped code has no calls or receives; otherwise they always run.
   the binary's tests read while they ran (files outside the temporary
   directories, GOROOT and the module cache, and environment variables, from
   `-test.testlogfile`; per binary, since the log is per process), and the
-  versions of the modules the binary links. A change in a function
+  versions of the modules the binary links (the files of a package, for a
+  module replaced by a directory: it has no version that changes with them). A change in a function
   initialization runs, in what the tests read or in a linked module collects
   every test of the binary again.
 
@@ -149,10 +150,12 @@ The module's packages that a run is only given as dependencies are probed
 whichever packages a run is given; packages that cannot be instrumented
 (cgo) count by their files, in the binaries that link them. The cache key of
 the whole snapshot is only what changes what a mutant does in a test: the Go
-version, the platform, `GOFLAGS`, the build tags, `--cache-key`, and the
-`module`/`go`/`toolchain`/`godebug` lines of go.mod. The packages given and
-the instrumentation options (`--exclude-mutator`, `--arid-callee`) change
-which mutants there are, and key the instrumentation of each package. What
+version, the platform, `GOFLAGS`, the build tags, `--cache-key`, the
+variables of `--worker-env` (left out of what the tests read, since their
+values differ by worker), and the `module`/`go`/`toolchain`/`godebug` lines
+of go.mod. The packages given and the instrumentation options
+(`--exclude-mutator`, `--arid-callee`, `--serial-on`) change which mutants there
+are, and key the instrumentation of each package. What
 the snapshot knows of packages a run was not given is kept for a run on them.
 
 A verdict is reused when the function's hash is unchanged and the

@@ -161,6 +161,7 @@ type engine struct {
 	scopes    map[string]instrument.Scope
 	testWords map[string]map[string]bool // import path -> identifiers in its test files
 	modOf     map[string]string          // import path of a non-main package -> its module (moduleOf)
+	localDeps []*listPkg                 // packages of modules replaced by a directory
 	testDeps  map[string][]string        // import path -> the packages linked into its test binary
 	goroot    string
 	modCache  string
@@ -370,13 +371,33 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	goWork, _ := os.ReadFile(filepath.Join(e.root, "go.work")) // nil if absent: hashed as empty
-	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey}, e.cfg.Short, b, goWork)
+	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00")}, e.cfg.Short, b, goWork)
 	e.snap = newSnapshot()
 	if !e.cfg.NoCache {
 		e.snap = cachedSnapshot(loadSnapshot(filepath.Join(e.cache, "snapshot.json")), e.envHash)
 	}
 	e.next = newSnapshot()
 	e.next.Env = e.envHash
+	return e.hashLocalDeps()
+}
+
+// hashLocalDeps adds to the module of each package of a module replaced by a
+// directory the hash of the package's files: it has no version that changes
+// with them.
+func (e *engine) hashLocalDeps() error {
+	for _, p := range e.localDeps {
+		var parts []string
+		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.EmbedFiles} {
+			for _, n := range names {
+				h, err := e.fileHash(filepath.Join(p.Dir, n))
+				if err != nil {
+					return err
+				}
+				parts = append(parts, n, h)
+			}
+		}
+		e.modOf[p.ImportPath] += " " + hashStrings(parts...)
+	}
 	return nil
 }
 
@@ -418,6 +439,9 @@ func (e *engine) readPackages(list []*listPkg) error {
 		}
 		if m := moduleOf(p); m != "" && p.ForTest == "" {
 			e.modOf[p.ImportPath] = m
+			if r := p.Module.Replace; r != nil && r.Version == "" {
+				e.localDeps = append(e.localDeps, p)
+			}
 		}
 		if base, ok := strings.CutSuffix(p.ImportPath, ".test"); ok && p.Module != nil && p.Module.Main {
 			e.testDeps[base] = p.Deps
@@ -466,7 +490,7 @@ func (e *engine) readPackages(list []*listPkg) error {
 
 // envHash hashes what every verdict depends on: gomutator's verdict
 // revision, then fields (the Go version and platform, GOFLAGS, the build
-// tags, the cache key), --short, go.mod without its requirements (they count
+// tags, the cache key, the variables of --worker-env), --short, go.mod without its requirements (they count
 // by binary, inputs.go) and go.work. The packages given and the
 // instrumentation options are not here: they change which mutants there
 // are, not what a mutant does in a test.
@@ -531,7 +555,8 @@ func (e *engine) rel(abs string) string {
 	return filepath.ToSlash(r)
 }
 
-// hashInputs hashes every file a run depends on.
+// hashInputs hashes every file a run depends on, and the options that
+// change which mutants there are.
 func (e *engine) hashInputs() (string, error) {
 	var lines []string
 	add := func(path string) error {
@@ -569,6 +594,9 @@ func (e *engine) hashInputs() (string, error) {
 			})
 		}
 	}
+	// What changes which mutants there are, beyond the files.
+	lines = append(lines, "options "+hashStrings("arid", strings.Join(e.cfg.AridCallees, ","),
+		"exclude", strings.Join(e.cfg.ExcludeMutators, ","), "serial-on", strings.Join(e.cfg.SerialOn, ",")))
 	sort.Strings(lines)
 	return hashStrings(append([]string{e.envHash}, lines...)...), nil
 }
