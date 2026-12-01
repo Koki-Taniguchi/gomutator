@@ -377,9 +377,17 @@ func BenchmarkA(b *testing.B) {}
 			t.Errorf("same hash %v, want %v, after:\n%s", got == h, same, change)
 		}
 	}
-	// A directive, which no token shows.
-	embed := strings.Replace(base, "var x = 1", "//go:embed x.txt\nvar x string", 1)
-	if instrumentTest(t, embed).SupportHash == instrumentTest(t, strings.Replace(embed, "x.txt", "y.txt", 1)).SupportHash {
-		t.Error("an embed directive changed nothing")
+	// A file with a directive, which no token shows, counts by its bytes:
+	// //go:embed binds the next var past comments and blank lines.
+	embed := strings.Replace(base, "var x = 1", "//go:embed x.txt\nvar x string\n\nvar y string", 1)
+	eh := instrumentTest(t, embed).SupportHash
+	for _, change := range []string{
+		strings.Replace(embed, "x.txt", "y.txt", 1),
+		strings.Replace(embed, "//go:embed x.txt\nvar x string\n\nvar y string", "var x string\n\n//go:embed x.txt\n// y\nvar y string", 1),
+		strings.Replace(embed, "_ = helper()", "_ = helper() + 1", 1), // a test's own function too
+	} {
+		if instrumentTest(t, change).SupportHash == eh {
+			t.Errorf("same hash after:\n%s", change)
+		}
 	}
 }

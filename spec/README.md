@@ -63,8 +63,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   test's fingerprint hashes: the test (an example with its expected output,
   read as `go/doc` reads it), its support code and testdata, the
   functions it ran, and the declarations of its binary's packages with
-  their compiler directives (`//go:embed`, `//line`, each with the code it
-  comes before). Where code is, which a test can see (`runtime.Caller`), is
+  the whole of a file with a compiler directive (`//go:embed`, `//line`,
+  ...: what one applies to rests on the comments and blank lines around it).
+  Where code is, which a test can see (`runtime.Caller`), is
   in no hash: a verdict that depends on it is outside the model. A file's
   hash is its content's, taken again when its size, modification time or
   change time differ (an edit whose modification time is set back changes

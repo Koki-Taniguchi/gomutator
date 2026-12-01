@@ -548,8 +548,10 @@ func F() int { return k }
 			t.Errorf("%s -> %s: hash %s, before %s", c.old, c.new, got, base)
 		}
 	}
-	// Compiler directives, which no token shows: what they say, and the
-	// code they come before, not where it is.
+	// Compiler directives, which no token shows: a file with one that binds
+	// to code (//go:embed binds the next var past comments and blank lines)
+	// or moves positions (//line) counts by its bytes; //go:build and
+	// //go:generate do neither, and leave the tokens to count.
 	const dsrc = `package p
 
 import _ "embed"
@@ -570,11 +572,25 @@ func F() int {
 		strings.NewReplacer("one.txt", "two.txt", "two.txt", "one.txt").Replace(dsrc):                    false, // A and B swap files
 		strings.Replace(dsrc, "magic.go:77:1", "magic.go:78:1", 1):                                       false,
 		strings.Replace(dsrc, "//line magic.go:77:1\n\treturn 1", "\treturn 1\n//line magic.go:77:1", 1): false,
-		strings.Replace(dsrc, `import _ "embed"`, "import _ \"embed\"\n\n// A comment.", 1):              true,
-		strings.Replace(dsrc, "var A string", "var A string // A", 1):                                    true,
+		strings.Replace(dsrc, `import _ "embed"`, "import _ \"embed\"\n\n// A comment.", 1):              false,
+		strings.Replace(dsrc, "var A string", "var A string // A", 1):                                    false,
+		// //go:embed moved past a comment: A gets nothing, B gets two.txt.
+		strings.Replace(dsrc, "//go:embed one.txt\nvar A string\n\n//go:embed two.txt\nvar B string", "//go:embed one.txt\n// A\nvar A string\n\n// B\n//go:embed two.txt\nvar B string", 1): false,
+		strings.Replace(dsrc, "//line magic.go:77:1\n\treturn 1", "//line magic.go:77:1\n\n\treturn 1", 1):                                                                                   false, // a line later
+		strings.Replace(dsrc, "//line magic.go:77:1", " //line magic.go:77:1", 1):                                                                                                            false, // no directive
 	} {
 		if got := instrumentSrc(t, change, nil).DeclHash; (got == dbase) != same {
 			t.Errorf("same hash %v, want %v, after:\n%s", got == dbase, same, change)
+		}
+	}
+	const bsrc = "//go:build !windows\n\n//go:generate stringer -type T\n\npackage p\n\ntype T int\n"
+	bbase := instrumentSrc(t, bsrc, nil).DeclHash
+	for change, same := range map[string]bool{
+		strings.Replace(bsrc, "type T int", "// T.\ntype T int", 1): true,
+		strings.Replace(bsrc, "type T int", "type T uint", 1):       false,
+	} {
+		if got := instrumentSrc(t, change, nil).DeclHash; (got == bbase) != same {
+			t.Errorf("build and generate: same hash %v, want %v, after:\n%s", got == bbase, same, change)
 		}
 	}
 }

@@ -110,7 +110,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	}
 	support := sha256.New()
 	support.Write([]byte(f.Name.Name))
-	support.Write([]byte(directivesHash(f, src, off)))
+	support.Write([]byte(directivesHash(f, src)))
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok {

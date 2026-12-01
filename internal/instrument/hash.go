@@ -1,7 +1,6 @@
 package instrument
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"go/ast"
@@ -86,8 +85,8 @@ func code(src []byte) string {
 }
 
 // declHash hashes the file's declarations other than functions (package
-// clause, imports, types, constants and variables), and its compiler
-// directives.
+// clause, imports, types, constants and variables), and the whole file if it
+// has a compiler directive (directivesHash).
 func (c *collector) declHash() string {
 	h := sha256.New()
 	h.Write([]byte(c.file.AST.Name.Name))
@@ -97,32 +96,41 @@ func (c *collector) declHash() string {
 		}
 		h.Write([]byte(tokenHash(c.file.Src[c.fileOff(d.Pos()):c.fileOff(d.End())])))
 	}
-	h.Write([]byte(directivesHash(c.file.AST, c.file.Src, c.fileOff)))
+	h.Write([]byte(directivesHash(c.file.AST, c.file.Src)))
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// directivesHash hashes the compiler directives of file f (//go:embed,
-// //line, /*line, //go:noinline, ...), which no token shows, each with the
-// tokens of the code it comes before (on the line after a //, after a /*),
-// what it applies to: which variable embeds which file, which lines a
-// //line renumbers. Where that code is does not count.
-func directivesHash(f *ast.File, src []byte, off func(token.Pos) int) string {
-	h := sha256.New()
+// directivesHash hashes the source of file f as it is when it holds a
+// compiler directive that binds to code or moves positions (//go:embed,
+// //go:linkname, //go:noinline, ..., //line, /*line), which no token shows:
+// what one applies to rests on the comments and blank lines around it (a
+// //go:embed binds the next var past them) and on where code is (a //line
+// counts the lines after it). "" for a file with none, or with //go:build
+// and //go:generate only, which do neither. A file with one counts by its
+// bytes: any edit of it, a comment's too, makes the tests whose hashes take
+// it run again.
+func directivesHash(f *ast.File, src []byte) string {
 	for _, g := range f.Comments {
 		for _, cm := range g.List {
-			if !strings.HasPrefix(cm.Text, "//go:") && !strings.HasPrefix(cm.Text, "//line ") && !strings.HasPrefix(cm.Text, "/*line ") {
-				continue
+			if directive(cm.Text) {
+				sum := sha256.Sum256(src)
+				return hex.EncodeToString(sum[:8])
 			}
-			next := bytes.TrimLeft(src[off(cm.End()):], " \t\r\n")
-			if i := bytes.IndexByte(next, '\n'); i >= 0 {
-				next = next[:i]
-			}
-			h.Write([]byte(cm.Text))
-			h.Write([]byte{0})
-			h.Write([]byte(tokenHash(next)))
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)[:8])
+	return ""
+}
+
+// directive reports whether comment text is a compiler directive that
+// binds to code or moves positions. Where it starts on its line is not
+// looked at: an indented one, which is no directive, counts too.
+func directive(text string) bool {
+	for _, d := range []string{"//go:build", "//go:generate"} {
+		if text == d || strings.HasPrefix(text, d+" ") {
+			return false
+		}
+	}
+	return strings.HasPrefix(text, "//go:") || strings.HasPrefix(text, "//line ") || strings.HasPrefix(text, "/*line ")
 }
 
 // TokenHash is tokenHash for callers outside the package.
