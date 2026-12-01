@@ -226,7 +226,7 @@ func TestTextWhole(t *testing.T) {
 
 	r = result(t)
 	r.Only = true
-	r.Since = "main"
+	r.Since, r.Shard = "main", "2/4"
 	b.Reset()
 	if err := Text(&b, r); err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestTextWhole(t *testing.T) {
 	if first != "gomutator "+engine.Version+": 4 mutants (--only)" || strings.Contains(second, "pending") || strings.Contains(second, "accepted") {
 		t.Errorf("--only summary:\n%s", b.String())
 	}
-	r.Only, r.Since = false, ""
+	r.Only, r.Since, r.Shard = false, "", ""
 	b.Reset()
 	if err := Text(&b, r); err != nil {
 		t.Fatal(err)
@@ -251,6 +251,74 @@ func TestTextWhole(t *testing.T) {
 	}
 	if first, _, _ := strings.Cut(b.String(), "\n"); first != "gomutator "+engine.Version+": 4 mutants (in git diff main) (shard 2/4)" {
 		t.Errorf("first line with a shard %q", first)
+	}
+}
+
+// TestTextSections: a gap without mutants in scope has no section, and the
+// sections after it are still written; a mutant out of scope is not listed.
+func TestTextSections(t *testing.T) {
+	r := result(t)
+	r.Mutants[1].InScope = false // the only one not detected
+	var b bytes.Buffer
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if strings.Contains(out, "not detected (") || strings.Contains(out, "[k2]") || !strings.Contains(out, "not infected (1)") || !strings.Contains(out, "not reached (1)") {
+		t.Errorf("sections:\n%s", out)
+	}
+	b.Reset()
+	if err := Agent(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), `"k2"`) {
+		t.Errorf("agent report lists a mutant out of scope:\n%s", b.String())
+	}
+}
+
+// TestMTEUnwritable: a report directory that cannot be made is an error.
+func TestMTEUnwritable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MTE(filepath.Join(file, "dir"), result(t)); err == nil {
+		t.Error("no error for a directory under a file")
+	}
+}
+
+// TestAgentSourceBounds: the source of a function on the first line, and of
+// one on the last line of a file without a final line break.
+func TestAgentSourceBounds(t *testing.T) {
+	r := result(t)
+	if err := os.WriteFile(filepath.Join(r.Root, "a.go"), []byte("package a; func F(x int) bool { return x > 0 }"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.Scopes["a.go#F"] = instrument.Scope{Key: "a.go#F", Line: 1, EndLine: 1}
+	var b bytes.Buffer
+	if err := Agent(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Gaps []AgentGap }
+	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range out.Gaps {
+		if g.FunctionSource != "package a; func F(x int) bool { return x > 0 }" {
+			t.Errorf("gap %s: source %q", g.ID, g.FunctionSource)
+		}
+	}
+}
+
+// TestPct: a percentage is rounded half up to 0.1, and 0 of none.
+func TestPct(t *testing.T) {
+	for _, c := range []struct {
+		a, b int
+		want float64
+	}{{0, 0, 0}, {1, 16, 6.3}, {2, 3, 66.7}, {1, 3, 33.3}, {3, 3, 100}, {1, 2000, 0.1}, {1, 2001, 0}} {
+		if got := pct(c.a, c.b); got != c.want {
+			t.Errorf("pct(%d, %d) = %v, want %v", c.a, c.b, got, c.want)
+		}
 	}
 }
 
@@ -288,6 +356,9 @@ func TestMTEWhole(t *testing.T) {
 	r.Mutants[0].KilledBy = []string{"m#TestF"}
 	r.Tests["m#TestB"] = &engine.TestState{Name: "TestB", File: "b_test.go", Line: 7}
 	r.Tests["m#TestA"] = &engine.TestState{Name: "TestA", File: "a_test.go", Line: 9}
+	for _, n := range []string{"TestC", "TestD", "TestE", "TestG", "TestH"} {
+		r.Tests["m#"+n] = &engine.TestState{Name: n, File: "c_test.go", Line: 1}
+	}
 	path, err := MTE(filepath.Join(t.TempDir(), "new", "dir"), r)
 	if err != nil {
 		t.Fatal(err)
@@ -326,12 +397,13 @@ func TestMTEWhole(t *testing.T) {
 		t.Errorf("a timeout's reason: %s", b)
 	}
 	var tests []string
-	for _, f := range []string{"a_test.go", "b_test.go"} {
+	for _, f := range []string{"a_test.go", "b_test.go", "c_test.go"} {
 		for _, tt := range rep.TestFiles[f].Tests {
 			tests = append(tests, f+" "+tt.ID+" "+tt.Name+" "+strconv.Itoa(tt.Location.Start.Line)+":"+strconv.Itoa(tt.Location.Start.Column))
 		}
 	}
-	if strings.Join(tests, ", ") != "a_test.go m#TestA TestA 9:1, a_test.go m#TestF TestF 3:1, b_test.go m#TestB TestB 7:1" {
+	if strings.Join(tests, ", ") != "a_test.go m#TestA TestA 9:1, a_test.go m#TestF TestF 3:1, b_test.go m#TestB TestB 7:1, "+
+		"c_test.go m#TestC TestC 1:1, c_test.go m#TestD TestD 1:1, c_test.go m#TestE TestE 1:1, c_test.go m#TestG TestG 1:1, c_test.go m#TestH TestH 1:1" {
 		t.Errorf("tests: %v", tests)
 	}
 }

@@ -140,7 +140,9 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	}
 	cfg.Patterns = fs.Args()
 	if shard != "" {
-		if _, err := fmt.Sscanf(shard, "%d/%d", &cfg.Shard, &cfg.Shards); err != nil || cfg.Shard < 1 || cfg.Shard > cfg.Shards || fmt.Sprintf("%d/%d", cfg.Shard, cfg.Shards) != shard {
+		// What Sscanf cannot read does not print back the same.
+		_, _ = fmt.Sscanf(shard, "%d/%d", &cfg.Shard, &cfg.Shards)
+		if cfg.Shard < 1 || cfg.Shard > cfg.Shards || fmt.Sprintf("%d/%d", cfg.Shard, cfg.Shards) != shard {
 			_, _ = fmt.Fprintf(stderr, "gomutator: -shard %q: want k/n with 1 <= k <= n\n", shard)
 			return cfg, opts, exitError, false
 		}

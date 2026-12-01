@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,7 +144,8 @@ func TestParseArgs(t *testing.T) {
 	}
 
 	cfg, opts, _, ok = parseArgs([]string{"-q"}, &stderr)
-	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.TestCPU != 0 || cfg.MutateNoise || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 {
+	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.TestCPU != 0 || cfg.MutateNoise || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 ||
+		cfg.Since != "" || cfg.Tags != "" || cfg.CacheKey != "" || cfg.CacheDir != "" || opts.reportDir != "" {
 		t.Errorf("defaults: %+v %+v", cfg, opts)
 	}
 }
@@ -312,14 +314,32 @@ func TestRunErrors(t *testing.T) {
 // TestShardFlag: -shard k/n with 1 <= k <= n, nothing else.
 func TestShardFlag(t *testing.T) {
 	var stderr strings.Builder
-	cfg, _, _, ok := parseArgs([]string{"-shard", "2/3"}, &stderr)
-	if !ok || cfg.Shard != 2 || cfg.Shards != 3 {
-		t.Errorf("2/3: ok %v, shard %d/%d, %s", ok, cfg.Shard, cfg.Shards, stderr.String())
+	for _, good := range [][3]any{{"2/3", 2, 3}, {"1/2", 1, 2}, {"2/2", 2, 2}} {
+		cfg, _, _, ok := parseArgs([]string{"-shard", good[0].(string)}, &stderr)
+		if !ok || cfg.Shard != good[1] || cfg.Shards != good[2] {
+			t.Errorf("%s: ok %v, shard %d/%d, %s", good[0], ok, cfg.Shard, cfg.Shards, stderr.String())
+		}
 	}
-	for _, bad := range []string{"0/2", "3/2", "a/b", "1/2x", "1", "-1/2"} {
+	for _, bad := range []string{"0/2", "3/2", "a/b", "1/2x", "1", "-1/2", "1/", "/2", "01/2"} {
 		stderr.Reset()
 		if _, _, code, ok := parseArgs([]string{"-shard", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "want k/n") {
 			t.Errorf("%q: ok %v, code %d, %q", bad, ok, code, stderr.String())
 		}
+	}
+}
+
+// TestMainExits: main exits with run's code for the arguments after the
+// program's name. It runs in a process of its own.
+func TestMainExits(t *testing.T) {
+	if os.Getenv("GOMUTATOR_TEST_MAIN") != "" {
+		os.Args = []string{"-x", "-h", "-y"} // only "-h -y": the usage, and 0
+		main()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainExits$")
+	cmd.Env = append(os.Environ(), "GOMUTATOR_TEST_MAIN=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(out), "usage: gomutator") {
+		t.Errorf("exit %v, output %q", err, out)
 	}
 }

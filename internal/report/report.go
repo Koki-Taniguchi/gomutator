@@ -34,7 +34,7 @@ func Gap(m *engine.MutantResult) string {
 	switch {
 	case m.Status == engine.NoCoverage:
 		return NotReached
-	case m.Status == engine.Survived && m.Reason == engine.ReasonNotInfected:
+	case m.Reason == engine.ReasonNotInfected: // a survivor's reason only
 		return NotInfected
 	case m.Status == engine.Survived && len(m.CoveredBy) == 0:
 		return NotReached // run by --only, though no test reaches it
@@ -91,17 +91,19 @@ func Count(r *engine.Result) Counts {
 	}
 	valid := c.Killed + c.Timeout + c.NotDetected + c.NotInfected + c.NotReached
 	reached := valid - c.NotReached
-	if valid > 0 {
-		c.Score = pct(c.Killed+c.Timeout, valid)
-		c.Reach = pct(reached, valid)
-	}
-	if reached > 0 {
-		c.Strength = pct(c.Killed+c.Timeout, reached)
-	}
+	c.Score = pct(c.Killed+c.Timeout, valid)
+	c.Reach = pct(reached, valid)
+	c.Strength = pct(c.Killed+c.Timeout, reached)
 	return c
 }
 
-func pct(a, b int) float64 { return float64(int(float64(a)*1000/float64(b)+0.5)) / 10 }
+// pct is a of b in percent, rounded half up to 0.1; 0 of none.
+func pct(a, b int) float64 {
+	if b == 0 {
+		return 0
+	}
+	return float64((a*1000+b/2)/b) / 10
+}
 
 // Text writes the summary.
 func Text(out io.Writer, r *engine.Result) error {
@@ -158,7 +160,7 @@ func short(s string) string {
 		return s
 	}
 	n := 57
-	for n > 0 && !utf8.RuneStart(s[n]) {
+	for !utf8.RuneStart(s[n]) { // within 3 bytes: s is source text, UTF-8
 		n--
 	}
 	return s[:n] + "..."
@@ -241,7 +243,7 @@ func MTE(dir string, r *engine.Result) (string, error) {
 		switch {
 		case Gap(m) == NotInfected:
 			mm.StatusReason = "not infected: no test reaches it with a value it changes"
-		case m.Reason != "":
+		default:
 			mm.StatusReason = m.Reason // accepted, and why; a timeout's limit
 		}
 		f.Mutants = append(f.Mutants, mm)
@@ -260,14 +262,9 @@ func MTE(dir string, r *engine.Result) (string, error) {
 		}
 		tf.Tests = append(tf.Tests, &mteTest{ID: id, Name: t.Name, Location: &mteLoc{Start: mtePos{t.Line, 1}}})
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
+	_ = os.MkdirAll(dir, 0o755) // if it fails, so does the write below
 	path := filepath.Join(dir, "mutation.json")
-	b, err := json.Marshal(rep)
-	if err != nil {
-		return "", err
-	}
+	b, _ := json.Marshal(rep) // strings and ints: it cannot fail
 	return path, os.WriteFile(path, b, 0o644)
 }
 
@@ -309,14 +306,14 @@ func Agent(w io.Writer, r *engine.Result) error {
 			ID: m.Key, Gap: gap, Fix: fixes[gap], File: m.File, Line: m.Line, Column: m.Col, EndLine: m.EndLine, EndColumn: m.EndCol,
 			Function: m.Func, Mutator: m.Mutator, Original: m.Original, Replacement: m.Replacement, CoveredBy: m.CoveredBy,
 		}
-		if sc, ok := r.Scopes[m.Scope]; ok {
+		if sc := r.Scopes[m.Scope]; sc.Line >= 1 { // none for a scope not known
 			lines, ok := sources[m.File]
 			if !ok {
 				b, _ := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(m.File)))
 				lines = strings.Split(string(b), "\n")
 				sources[m.File] = lines
 			}
-			if sc.Line >= 1 && sc.EndLine <= len(lines) {
+			if sc.EndLine <= len(lines) {
 				g.FunctionSource = strings.Join(lines[sc.Line-1:sc.EndLine], "\n")
 			}
 		}
