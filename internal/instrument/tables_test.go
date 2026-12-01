@@ -725,7 +725,7 @@ func TestLogicalOperands(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := "[a && b|a || b|true a && b|a|true a && b|b|true f() && b|b|false f() && b|f() || b|true f() && b|f()|true f() || f()|f() && f()|false f() || f()|f()|false f() || f()|f()|false]"
+	want := "[a && b|a || b|true a && b|a|true a && b|b|true f() && b|b|false f() && b|f() || b|true f() && b|f()|true f() || f()|f() && f()|false f() || f()|left operand: f()|false f() || f()|right operand: f()|false]"
 	if fmt.Sprint(got) != want {
 		t.Errorf("logical mutants:\n%v\nwant:\n%s", got, want)
 	}

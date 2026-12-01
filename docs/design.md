@@ -180,10 +180,14 @@ always run.
   mutator, the tokens of the code it replaces, and replacement text. No line
   or column. With the original's tokens, a mutant accepted as equivalent is
   another mutant once the code it replaces changes, and is looked at again.
-  The replacement text collapses white space, in literals too: each mutant
-  of a site that shows alike as another (the left and the right operand
-  alone of `(s == "a  b") && (s == "a b")`) gets a number in its key, the
-  first too, so that the key they would share names none of them.
+  The replacement text collapses white space, in literals too: mutants of a
+  site that show alike (the left and the right operand alone of
+  `(s == "a  b") && (s == "a b")`, or of `f() && f()`, two calls) get their
+  role in the key under a part no earlier key had (`alike`, `left` or
+  `right`), so that neither the key they would share nor a numbered one of
+  an earlier version names either (an accepted one is told gone, not moved
+  to the other operand), and in the text, first (`left operand: f()`), so
+  that a report that cuts it still shows them apart.
 - Scope hash: hash of the function's tokens (comments and formatting
   ignored). A semicolon written and a line break that inserts one are the
   same token, and one before `)` or `}` is left out; others count

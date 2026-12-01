@@ -536,7 +536,7 @@ func TestOperandsShownAlike(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := `[eq(s, "a b") Killed eq(s, "a b") Survived eq(s, "a b") || eq(s, "a b") Killed]`; fmt.Sprint(got) != want {
+	if want := `[eq(s, "a b") || eq(s, "a b") Killed left operand: eq(s, "a b") Survived right operand: eq(s, "a b") Killed]`; fmt.Sprint(got) != want {
 		t.Errorf("logical mutants %v, want %s", got, want)
 	}
 }

@@ -595,9 +595,11 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	if logical != 3 {
 		t.Errorf("%d LogicalOperator mutants, want 3", logical)
 	}
-	// Each of the two that show alike gets a number, the first too: the
-	// key they shared (before the numbers) is gone, so that an accepted one
-	// is told gone rather than taken for the left operand alone.
+	// The two that show alike get their role in the key, under a part no
+	// earlier key had: neither the key they shared before numbers (plain),
+	// nor the numbered ones of 6824146 (the second "1") or of 9951b27 ("1",
+	// "2") name either of them, so that an accepted one is told gone rather
+	// than moved to the other operand. Their texts tell them apart too.
 	key := func(display string, n ...string) string {
 		// the return's operand in F (ast.Inspect's child indices)
 		return hashKey(append([]string{"p/p.go", "F", "0.2.0.0", "LogicalOperator", tokenHash([]byte(`(s == "a  b") && (s == "a b")`)), display}, n...)...)
@@ -605,8 +607,51 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	if !keys[key(`(s == "a b") || (s == "a b")`)] {
 		t.Fatal("the swap's key is not as the test makes it")
 	}
-	if alike := `(s == "a b")`; keys[key(alike)] || !keys[key(alike, "1")] || !keys[key(alike, "2")] {
-		t.Errorf("keys of the operands alone: shared %v, 1 %v, 2 %v", keys[key(alike)], keys[key(alike, "1")], keys[key(alike, "2")])
+	alike := `(s == "a b")`
+	for _, old := range [][]string{nil, {"1"}, {"2"}} {
+		if keys[key(alike, old...)] {
+			t.Errorf("an earlier key of the operands alone, %q, names one", old)
+		}
+	}
+	if !keys[key(alike, "alike", "left")] || !keys[key(alike, "alike", "right")] {
+		t.Errorf("keys of the operands alone: left %v, right %v", keys[key(alike, "alike", "left")], keys[key(alike, "alike", "right")])
+	}
+	shown := map[string]bool{}
+	for _, m := range res.Mutants {
+		shown[m.Replacement] = true
+	}
+	if !shown[`left operand: (s == "a b")`] || !shown[`right operand: (s == "a b")`] {
+		t.Errorf("texts %v", shown)
+	}
+}
+
+// TestCallsAlikeKeys: two calls written alike, which are apart, give the
+// operands alone keys and texts of their own; the texts differ where they
+// start, so that a report that cuts them (60 bytes in the text one) shows
+// them apart.
+func TestCallsAlikeKeys(t *testing.T) {
+	long := "atAVeryLongNameForAnOperandThatTheTextReportCuts(1234567890)"
+	res := instrumentSrc(t, "package p\n\nvar n int\n\nfunc at() bool { n++; return n > 1 }\n\nfunc F() bool { return at() &&\n\tat() }\n\n"+
+		"func "+long[:strings.Index(long, "(")]+"(int) bool { return at() }\n\nfunc G() bool { return "+long+" || "+long+" }\n", nil)
+	keys, shown := map[string]bool{}, map[string]bool{}
+	var cut []string
+	for _, m := range res.Mutants {
+		if m.Mutator != "LogicalOperator" {
+			continue
+		}
+		if keys[m.Key] {
+			t.Errorf("key %s twice", m.Key)
+		}
+		keys[m.Key], shown[m.Replacement] = true, true
+		if m.Func == "G" && strings.HasSuffix(m.Replacement, long) {
+			cut = append(cut, m.Replacement[:20])
+		}
+	}
+	if len(keys) != 6 || !shown["left operand: at()"] || !shown["right operand: at()"] {
+		t.Errorf("%d keys, texts %v", len(keys), shown)
+	}
+	if len(cut) != 2 || cut[0] == cut[1] {
+		t.Errorf("the long ones as cut: %q", cut)
 	}
 }
 

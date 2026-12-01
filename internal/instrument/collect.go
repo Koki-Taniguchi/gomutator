@@ -586,10 +586,12 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	// same mutant once the code it replaces changed.
 	origHash := tokenHash(c.src(n))
 	// What is shown collapses white space, in literals too: the left and the
-	// right operand alone of (s == "a  b") && (s == "a b") show alike. Each
-	// of those gets a number in its key, the first too: the key they would
-	// share names none of them (an accepted one is told gone). Keys are then
-	// unique: a node has one site, and its path is its own.
+	// right operand alone of (s == "a  b") && (s == "a b") show alike, and
+	// so do two calls written alike (at() && at()). Those get their role in
+	// the key and the text, under a part ("alike") no earlier key had: the
+	// key they shared, and the numbered ones of earlier versions ("1", "2"),
+	// name neither (an accepted one is told gone, not moved to the other).
+	// Keys are then unique: a node has one site, and its path is its own.
 	alike := map[string]int{}
 	for _, v := range kept {
 		alike[v.mutator+"\x00"+v.display]++
@@ -597,14 +599,25 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	nth := map[string]int{}
 	for _, v := range kept {
 		key := hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display)
+		shown := cut(v.display)
 		if k := v.mutator + "\x00" + v.display; alike[k] > 1 {
 			nth[k]++
-			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, strconv.Itoa(nth[k]))
+			role := strconv.Itoa(nth[k])
+			switch {
+			case v.drop && s.kind == skLogical:
+				role = "left"
+			case v.right:
+				role = "right"
+			}
+			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, "alike", role)
+			if role == "left" || role == "right" {
+				shown = role + " operand: " + shown
+			}
 		}
 		m := &Mutant{
 			Key:  key,
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
-			Mutator: v.mutator, Original: cut(orig), Replacement: cut(v.display),
+			Mutator: v.mutator, Original: cut(orig), Replacement: shown,
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
 			Weak: v.weak,
 		}
