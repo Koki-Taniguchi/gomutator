@@ -162,7 +162,8 @@ last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay, in a file of a
 name no file of the directory has, in its external test package if it has
 only external tests or another declaration named `TestMain` in the package
-(a test `TestMain(t *testing.T)`, a variable), else in the package.
+(a test `TestMain(t *testing.T)`, a variable, in a test file or not, an
+import named so in any of its files), else in the package.
 
 Processes the tests start: a binary whose tests can start one (its package,
 or a dependency outside the standard library, imports `os/exec`) is in scope
@@ -247,11 +248,16 @@ always run.
   (`switch f(); {` is not `switch f() {`).
 - Test hash: the test function's tokens (and for an example, what go test
   checks it prints, read as `go/doc` reads it: the output, in order or not,
-  or none) plus the package's test support code (helpers, `TestMain`, the
-  tests and benchmarks a test file uses by name, as a helper or given to
-  `t.Run`, `testdata`, embedded test files, and the whole file if it has a compiler
-  directive that binds to code or moves positions, else its `//go:build`
-  lines).
+  or none) with the file it is in (whose imports and build line say what
+  the code means), of each test of its name (one in the package and one in
+  the external package run as one), plus the package's test support code
+  (helpers, `TestMain`, the tests and benchmarks a test file uses by name,
+  as a helper or given to `t.Run`, each with its file: all of them if a test
+  file has a `//go:linkname`, which can bind a name to one without naming it
+  in code; a name a function declares, which hides the package's, is no
+  use), `testdata`, embedded test files, and the whole file if it has a
+  compiler directive that binds to code or moves positions, else its
+  `//go:build` lines).
 - Test fingerprint: the test hash plus the hashes of every function the test
   ran or the binary's initialization ran, the declaration hashes (types,
   constants, variables, embedded files, and the whole file if it has a

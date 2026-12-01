@@ -578,6 +578,73 @@ func TestBodiesAndUses(t *testing.T) {
 	if edited.Bodies["BenchmarkHelper"] == res.Bodies["BenchmarkHelper"] || edited.Bodies["BenchmarkUnused"] != res.Bodies["BenchmarkUnused"] {
 		t.Errorf("bodies after an edit of BenchmarkHelper: %v, were %v", edited.Bodies, res.Bodies)
 	}
+	if res.Linkname {
+		t.Error("a file without //go:linkname has one")
+	}
+}
+
+// TestUsesHiddenByLocals: a name the file declares in a function (a
+// variable, a parameter, a type, a range variable, a label) hides the
+// package's test or benchmark of the name: no use of it. A name of another
+// file, of the file's top level, or after a package's name is one.
+func TestUsesHiddenByLocals(t *testing.T) {
+	src := `package p
+
+import (
+	"testing"
+
+	q "example.com/q"
+)
+
+func TestF(t *testing.T) {
+	BenchmarkLocal := 0
+	_ = BenchmarkLocal
+	type TestType int
+	var _ TestType
+	for TestRange := range 3 {
+		_ = TestRange
+	}
+TestLabel:
+	for {
+		break TestLabel
+	}
+	param(0)
+	BenchmarkOther(nil)
+	TestTop(t)
+	_ = TestVar
+	q.TestExported(t)
+}
+
+func param(BenchmarkParam int) { _ = BenchmarkParam }
+
+func TestTop(t *testing.T) {}
+
+var TestVar = 1
+`
+	res := instrumentTest(t, src)
+	if got := strings.Join(res.Uses, ","); got != "BenchmarkOther,TestExported,TestTop,TestVar" {
+		t.Errorf("uses %s", got)
+	}
+}
+
+// TestLinkname: a //go:linkname in a test file, which can bind a name to
+// any of the package's bodies, is flagged.
+func TestLinkname(t *testing.T) {
+	src := "package p\n\nimport (\n\t\"testing\"\n\t_ \"unsafe\"\n)\n\n//go:linkname callHelper example.com/p.BenchmarkHelper\nfunc callHelper(*testing.B)\n\nfunc TestF(t *testing.T) { callHelper(nil) }\n"
+	if res := instrumentTest(t, src); !res.Linkname || len(res.Uses) != 0 {
+		t.Errorf("linkname %v, uses %v", res.Linkname, res.Uses)
+	}
+}
+
+// TestRecoverInParenthesizedSubtest: a literal given to t.Run in
+// parentheses is a subtest's function as a bare one is.
+func TestRecoverInParenthesizedSubtest(t *testing.T) {
+	res := instrumentTest(t, "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tt.Run(\"s\", (func(u *testing.T) {}))\n\tt.Run(\"r\", ((func(v *testing.T) {})))\n}\n")
+	for _, name := range []string{"u", "v"} {
+		if want := "{_gmrt.Enter(" + name + "); defer _gmrt.Recover(" + name + ", _gmrt.Runner()); }"; !strings.Contains(string(res.Out), want) {
+			t.Errorf("no %q in\n%s", want, res.Out)
+		}
+	}
 }
 
 // TestRunUnseen: m.Run() called where the file does not show it (through an

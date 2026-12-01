@@ -1183,6 +1183,32 @@ func TestTestMainTakingT(t *testing.T) {
 	}
 }
 
+// TestTestMainNamedElsewhere: the name TestMain taken in the package by a
+// file that is no test file (var TestMain), or by an import's name in a
+// file of the package (a test file's, a non-test file's): gomutator's
+// TestMain goes into the external test package, and the test kills the
+// mutant.
+func TestTestMainNamedElsewhere(t *testing.T) {
+	endToEnd(t)
+	for name, files := range map[string]map[string]string{
+		"a variable":                    {"calc/var.go": "package calc\n\nvar TestMain = 1\n"},
+		"an import of a test file":      {"calc/imp_test.go": "package calc\n\nimport TestMain \"fmt\"\n\nvar _ = TestMain.Sprint\n"},
+		"an import of a file not tests": {"calc/imp.go": "package calc\n\nimport TestMain \"fmt\"\n\nvar _ = TestMain.Sprint\n"},
+	} {
+		files["calc/calc.go"] = "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n"
+		files["calc/calc_test.go"] = "package calc\n\nimport \"testing\"\n\nfunc TestZ(t *testing.T) {\n\tif Pos(0) {\n\t\tt.Fatal(0)\n\t}\n}\n"
+		dir := module(t, files)
+		res, err := Run(context.Background(), Config{Dir: dir, CacheDir: filepath.Join(dir, ".gomutator"), Jobs: 4, NoCache: true})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
+			t.Errorf("%s: x >= 0: %s/%s, want Killed", name, m.Status, m.Reason)
+		}
+	}
+}
+
 // TestKillerNotFromPrintedResults: a test that prints the results of a
 // test binary it ran (a failing TestGhost, no test here; TestInner, a test
 // here that passed) is the killer, not the tests those results name.

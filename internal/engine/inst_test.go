@@ -58,6 +58,25 @@ func TestDeclares(t *testing.T) {
 	}
 }
 
+// TestNamesTestMain: an import named TestMain takes the name from the
+// package block too (a file block's name may not be declared there).
+func TestNamesTestMain(t *testing.T) {
+	for src, want := range map[string]bool{
+		"var TestMain = 1": true,
+		"import TestMain \"fmt\"\n\nvar _ = TestMain.Sprint": true,
+		"import other \"fmt\"\n\nvar _ = other.Sprint":       false,
+		"import \"fmt\"\n\nvar _ = fmt.Sprint":               false,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package p\n\n"+src+"\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := namesTestMain(f); got != want {
+			t.Errorf("%q: %v", src, got)
+		}
+	}
+}
+
 // TestTestStates: a test's hash changes with its own code and with what the
 // package's tests share, and not with the rest.
 func TestTestStates(t *testing.T) {

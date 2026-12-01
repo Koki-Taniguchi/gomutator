@@ -39,8 +39,14 @@ type TestFileResult struct {
 	// functions the file uses besides their declarations: a test that calls
 	// another, or a benchmark, as a helper (BenchmarkHelper(nil)) depends on
 	// its body, which the engine adds to the support of the package's tests.
+	// A name the file declares in a function (a variable BenchmarkHelper)
+	// is no use of the package's.
 	Bodies map[string]string
 	Uses   []string
+	// Linkname: the file has a //go:linkname directive, which can bind a
+	// name to any of the package's functions without naming it in code
+	// (Uses cannot see it): the engine takes all the bodies as used.
+	Linkname bool
 }
 
 // insertion replaces src[at:end] (nothing when end is at) with text.
@@ -174,7 +180,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				}
 			case *ast.CallExpr:
 				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && len(n.Args) == 2 {
-					if lit, ok := n.Args[1].(*ast.FuncLit); ok {
+					if lit, ok := ast.Unparen(n.Args[1]).(*ast.FuncLit); ok { // t.Run("s", (func(t *testing.T) {...}))
 						subtests[lit] = true
 					}
 				}
@@ -291,15 +297,46 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	})
 	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
 	// The names of tests, benchmarks, fuzz targets and examples the file
-	// uses (of this file or another): not where they are declared.
+	// uses (of this file or another): not where they are declared, nor a
+	// name the file declares in a function, which hides the package's
+	// (decls: a top-level function or declaration of the file, or none it
+	// shows, is the package's, or another file's).
+	topLevel := map[any]bool{}
+	for _, d := range f.Decls {
+		if gd, ok := d.(*ast.GenDecl); ok {
+			for _, spec := range gd.Specs {
+				topLevel[spec] = true
+			}
+		}
+	}
 	uses := map[string]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && !declared[id] && testPrefix(id.Name) {
-			uses[id.Name] = true
+		id, ok := n.(*ast.Ident)
+		if !ok || declared[id] || !testPrefix(id.Name) {
+			return true
 		}
+		switch d := decls[off(id.Pos())].(type) {
+		case nil, *ast.FuncDecl:
+		case *ast.ValueSpec, *ast.TypeSpec:
+			if !topLevel[d] {
+				return true
+			}
+		default: // a parameter, a :=, a label, a range variable
+			return true
+		}
+		uses[id.Name] = true
 		return true
 	})
 	res.Uses = slices.Sorted(maps.Keys(uses))
+	for _, g := range f.Comments {
+		for _, cm := range g.List {
+			// Indented too, which is no directive: where it starts is not
+			// looked at (directive).
+			if strings.HasPrefix(cm.Text, "//go:linkname") {
+				res.Linkname = true
+			}
+		}
+	}
 	if len(ins) == 0 {
 		return res
 	}

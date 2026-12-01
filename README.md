@@ -328,10 +328,13 @@ what `golang.org/x/tools/go/packages` does internally.
   coverage at every run and its verdicts are not reused, and the mutant
   runs' `-test.failfast` keeps a later call from running the tests after a
   failure.
-- A package whose test files declare `TestMain` otherwise than as
+- A package whose files take the name `TestMain` otherwise than as
   `func TestMain(m *testing.M)` in both the package and its external test
-  package (a test `TestMain(t *testing.T)`, a variable) stops the run:
-  gomutator's own `TestMain` has nowhere to go.
+  package (a test `TestMain(t *testing.T)`, a variable, an import named so)
+  stops the run: gomutator's own `TestMain` has nowhere to go. An import
+  that takes the name without naming it (a dot import of a package that
+  exports `TestMain`, a package named so imported by its path) is not
+  looked at, and the build fails.
 - The test files' `os.Exit` and `m.Run` taken as values (`e := os.Exit`)
   are wrapped: a test that looks at which function such a value is
   (`runtime.FuncForPC`) sees the wrapper.

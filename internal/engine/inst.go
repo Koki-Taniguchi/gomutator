@@ -413,7 +413,7 @@ func (e *engine) instrumentTests() error {
 				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
-				testNamedMain[i] = testNamedMain[i] || declares(f, "TestMain")
+				testNamedMain[i] = testNamedMain[i] || namesTestMain(f)
 				if r.Out != nil {
 					out := overlayFile(r.Rel)
 					if err := e.writeCache(out, r.Out); err != nil {
@@ -424,6 +424,18 @@ func (e *engine) instrumentTests() error {
 			}
 		}
 		if !hasMain {
+			// The package's other files share its package block (and their
+			// imports' names may not be declared there).
+			for _, n := range slices.Concat(d.list.GoFiles, d.list.CgoFiles) {
+				if testNamedMain[0] {
+					break
+				}
+				f, err := parser.ParseFile(fset, filepath.Join(d.list.Dir, n), nil, parser.SkipObjectResolution)
+				if err != nil {
+					return err
+				}
+				testNamedMain[0] = namesTestMain(f)
+			}
 			pkg, ok := testMainPackage(d.list, testNamedMain)
 			if !ok {
 				return fmt.Errorf("%s: a test named TestMain in both test packages leaves no package for gomutator's TestMain", ip)
@@ -443,6 +455,17 @@ func (e *engine) instrumentTests() error {
 		d.tests = e.testStates(ip, d, extFiles)
 	}
 	return nil
+}
+
+// namesTestMain reports whether file f takes the name TestMain from a
+// TestMain gomutator would add to its package: a declaration of the
+// package block, or an import's name in the file block, which may not be
+// both (an import of a package named so without a name, or with a dot, is
+// not looked at).
+func namesTestMain(f *ast.File) bool {
+	return declares(f, "TestMain") || slices.ContainsFunc(f.Imports, func(spec *ast.ImportSpec) bool {
+		return spec.Name != nil && spec.Name.Name == "TestMain"
+	})
 }
 
 // declares reports whether file f declares name at its top level (not as a
@@ -520,20 +543,30 @@ func (e *engine) externalFiles() map[string][]string {
 }
 
 // testStates returns the tests of package ip, instrumented, with their
-// hashes: a test's own code, and what all the package's tests share, the
-// support code of the test files (helpers, TestMain, and the tests and
-// benchmarks the test files call as helpers), testdata, the files the
-// tests embed, and the files of the packages not instrumented linked into
-// the binary (extFiles).
+// hashes: a test's own code, with the file it is in (whose imports and
+// build line, in the file's support hash, decide what the code means), and
+// what all the package's tests share, the support code of the test files
+// (helpers, TestMain, and the tests and benchmarks the test files call as
+// helpers, or a //go:linkname can bind, each with its file), testdata, the
+// files the tests embed, and the files of the packages not instrumented
+// linked into the binary (extFiles). A test of the package and one of the
+// external package of the same name are one: go test runs both for it.
 func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string) []*TestState {
 	var support []string
 	bodies, uses := map[string][]string{}, map[string]bool{}
+	linkname := false
 	for _, r := range d.testFiles {
 		support = append(support, r.Rel, r.SupportHash)
 		for name, h := range r.Bodies { // a name of the package and of the external one: both
-			bodies[name] = append(bodies[name], h)
+			bodies[name] = append(bodies[name], r.Rel+" "+h)
 		}
 		for _, name := range r.Uses {
+			uses[name] = true
+		}
+		linkname = linkname || r.Linkname
+	}
+	if linkname {
+		for name := range bodies {
 			uses[name] = true
 		}
 	}
@@ -562,10 +595,17 @@ func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string)
 	}
 	supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)
 	var tests []*TestState
+	own := map[string][]string{} // by name: the files and hashes of its declarations
 	for _, r := range d.testFiles {
 		for _, tf := range r.Tests {
-			tests = append(tests, &TestState{Pkg: ip, Name: tf.Name, File: tf.File, Line: tf.Line, Hash: hashStrings(tf.Hash, supportHash)})
+			if own[tf.Name] == nil {
+				tests = append(tests, &TestState{Pkg: ip, Name: tf.Name, File: tf.File, Line: tf.Line})
+			}
+			own[tf.Name] = append(own[tf.Name], tf.File, tf.Hash)
 		}
+	}
+	for _, t := range tests {
+		t.Hash = hashStrings(append(own[t.Name], supportHash)...)
 	}
 	return tests
 }
