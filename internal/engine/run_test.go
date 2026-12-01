@@ -188,13 +188,20 @@ func TestCompileErrorRun(t *testing.T) {
 	}
 }
 
-// TestDryRunFails: a test that fails without any mutant stops the run.
+// TestDryRunFails: a test that fails without any mutant stops the run; so
+// does a dry run that does not end.
 func TestDryRunFails(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.dryFails = []string{"TestPos"}
 	_, err := f.run(nil)
 	if !errors.Is(err, ErrBaseline) || !strings.Contains(err.Error(), "failing tests: TestPos") {
 		t.Errorf("error %v", err)
+	}
+
+	// One that does not end is killed a minute after its tests' timeout.
+	f.dryFails, f.dryHangs = nil, true
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "did not end within 1h1m0s") || fmt.Sprint(f.ran("dry")) != "[dry calc hangs, killed after 1h1m0s]" {
+		t.Errorf("a dry run that hangs: %v, %v", err, f.ran("dry"))
 	}
 }
 

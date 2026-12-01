@@ -225,6 +225,11 @@ func dryName(ip string) string {
 	return strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip) + "-" + hashStrings(ip)
 }
 
+// dryTimeout limits a dry run's tests (-test.timeout); the process gets a
+// minute more, for what the test timeout does not cover (a TestMain that
+// hangs before m.Run).
+const dryTimeout = time.Hour
+
 func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, worker int) (*dryResult, error) {
 	d := e.pkgs[ip]
 	out := filepath.Join(e.cache, "dry", dryName(ip)+".txt")
@@ -239,17 +244,20 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		}
 	}
 	testLog := strings.TrimSuffix(out, ".txt") + ".log"
-	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.v=test2json", "-test.timeout=1h", "-test.testlogfile=" + testLog}
+	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.v=test2json", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
 	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out)
 	start := time.Now()
 	e.processes.Add(1)
-	r := e.runBin(ctx, bin, e.withShort(args), d.list.Dir, env, 0)
+	r := e.runBin(ctx, bin, e.withShort(args), d.list.Dir, env, dryTimeout+time.Minute)
 	wall := time.Since(start).Seconds()
 	if r.err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if r.timedOut {
+		return nil, fmt.Errorf("%s: the dry run did not end within %s (a TestMain that does not reach m.Run?)\n%s", ip, dryTimeout+time.Minute, r.tail())
 	}
 	if r.exit != 0 || r.err != nil {
 		failing := ""

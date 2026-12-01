@@ -51,6 +51,7 @@ type fakeModule struct {
 	// the test uses): without it, the test fails, with a mutant or not.
 	needs    map[string]string
 	dryFails []string // tests that fail in the dry run
+	dryHangs bool     // the dry run does not end
 	// compileError names a mutant ("Func Mutator Replacement") whose site
 	// the compiler rejects, until it is left out.
 	compileError string
@@ -334,7 +335,7 @@ func (f *fakeModule) tests(dir string) []string {
 
 // runBin runs a fake test binary of the package in dir: a dry run writes the
 // records the runtime would, a mutant run fails the tests fails says.
-func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir string, env []string, _ time.Duration) *procResult {
+func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir string, env []string, timeout time.Duration) *procResult {
 	f.mu.Lock()
 	e := f.e
 	f.mu.Unlock()
@@ -375,6 +376,9 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
 	w := &lineWriter{res: res}
 	switch {
+	case getenv("GOMUTATOR_MODE") == "dry" && f.dryHangs:
+		f.record(fmt.Sprintf("dry %s hangs, killed after %s", rel, timeout))
+		return &procResult{exit: -1, timedOut: true}
 	case getenv("GOMUTATOR_MODE") == "dry":
 		f.record("dry " + rel)
 		if err := f.dry(e, rel, run, getenv("GOMUTATOR_OUT")); err != nil {
