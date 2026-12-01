@@ -476,7 +476,7 @@ func Marker() {}
 		}
 	}
 	// The dropped call returns s before next() is evaluated.
-	if !strings.Contains(out, "if _gmk == 1 { return (s) }; _gm1 := next()") {
+	if !strings.Contains(out, "if _gmk == 2 { return (s) }; _gm1 := next()") {
 		t.Errorf("drop variant does not return before the other arguments:\n%s", out)
 	}
 	weak := map[string]bool{}

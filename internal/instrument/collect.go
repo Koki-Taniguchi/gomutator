@@ -986,8 +986,15 @@ var (
 		"strings.HasPrefix": "HasSuffix", "strings.HasSuffix": "HasPrefix",
 		"strings.ToUpper": "ToLower", "strings.ToLower": "ToUpper",
 		"strings.Index": "LastIndex", "strings.LastIndex": "Index",
+		"strings.IndexByte": "LastIndexByte", "strings.LastIndexByte": "IndexByte",
+		"strings.IndexAny": "LastIndexAny", "strings.LastIndexAny": "IndexAny",
+		"strings.TrimPrefix": "TrimSuffix", "strings.TrimSuffix": "TrimPrefix",
 		"bytes.HasPrefix": "HasSuffix", "bytes.HasSuffix": "HasPrefix",
+		"bytes.ToUpper": "ToLower", "bytes.ToLower": "ToUpper",
+		"bytes.Index": "LastIndex", "bytes.LastIndex": "Index",
+		"bytes.TrimPrefix": "TrimSuffix", "bytes.TrimSuffix": "TrimPrefix",
 		"math.Min": "Max", "math.Max": "Min", "math.Floor": "Ceil", "math.Ceil": "Floor",
+		"slices.Min": "Max", "slices.Max": "Min",
 	}
 	callDrops = map[string]bool{
 		"strings.TrimSpace": true, "strings.Trim": true, "strings.TrimLeft": true, "strings.TrimRight": true,

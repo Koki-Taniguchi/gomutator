@@ -77,12 +77,19 @@ func TestCallSwaps(t *testing.T) {
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strings"
 )
 
 func Swaps(s, u string, b []byte, x, y float64, i, j int) (bool, bool, string, string, int, int, bool, bool, float64, float64, float64, float64, int, int) {
 	return strings.HasPrefix(s, u), strings.HasSuffix(s, u), strings.ToUpper(s), strings.ToLower(s), strings.Index(s, u), strings.LastIndex(s, u),
 		bytes.HasPrefix(b, b), bytes.HasSuffix(b, b), math.Min(x, y), math.Max(x, y), math.Floor(x), math.Ceil(x), min(i, j), max(i, j)
+}
+
+func More(s, u string, b []byte, xs []int) (int, int, int, int, string, string, []byte, []byte, int, int, []byte, []byte, int, int) {
+	return strings.IndexByte(s, 'a'), strings.LastIndexByte(s, 'a'), strings.IndexAny(s, u), strings.LastIndexAny(s, u),
+		strings.TrimPrefix(s, u), strings.TrimSuffix(s, u), bytes.ToUpper(b), bytes.ToLower(b), bytes.Index(b, b), bytes.LastIndex(b, b),
+		bytes.TrimPrefix(b, b), bytes.TrimSuffix(b, b), slices.Min(xs), slices.Max(xs)
 }
 `, nil))
 	for _, pair := range [][2]string{
@@ -93,9 +100,16 @@ func Swaps(s, u string, b []byte, x, y float64, i, j int) (bool, bool, string, s
 		{"math.Min(x, y)", "math.Max(x, y)"},
 		{"math.Floor(x)", "math.Ceil(x)"},
 		{"min(i, j)", "max(i, j)"},
+		{"strings.IndexByte(s, 'a')", "strings.LastIndexByte(s, 'a')"},
+		{"strings.IndexAny(s, u)", "strings.LastIndexAny(s, u)"},
+		{"strings.TrimPrefix(s, u)", "strings.TrimSuffix(s, u)"},
+		{"bytes.ToUpper(b)", "bytes.ToLower(b)"},
+		{"bytes.Index(b, b)", "bytes.LastIndex(b, b)"},
+		{"bytes.TrimPrefix(b, b)", "bytes.TrimSuffix(b, b)"},
+		{"slices.Min(xs)", "slices.Max(xs)"},
 	} {
-		for _, k := range []string{"Swaps|MethodExpression|" + pair[0] + "|" + pair[1], "Swaps|MethodExpression|" + pair[1] + "|" + pair[0]} {
-			if !got[k] {
+		for _, k := range []string{"|MethodExpression|" + pair[0] + "|" + pair[1], "|MethodExpression|" + pair[1] + "|" + pair[0]} {
+			if !got["Swaps"+k] && !got["More"+k] {
 				t.Errorf("no %s", k)
 			}
 		}
