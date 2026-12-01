@@ -116,8 +116,9 @@ reached, though `--only` runs it).
 
 In generic code, an operator on a type parameter is mutated when the
 replacement is valid for every type of its type set (`a + b`→`a - b` for
-`T ~int | ~float64`, not for `T ~int | ~string`), and FnValue returns a value
-of every type of it.
+`T ~int | ~float64`, not for `T ~int | ~string`; for `interface{ A | ~int;
+B | ~int }` with `type A string`, `type B string`, the set is `~int`), and
+FnValue returns a value of every type of it.
 
 Literals returned beside an error that is not nil are not mutated: a caller
 that checks the error never looks at them. The error is known not to be nil

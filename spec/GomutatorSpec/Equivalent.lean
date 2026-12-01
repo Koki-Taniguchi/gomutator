@@ -95,9 +95,12 @@ theorem lit_zero_elements (zero : K → Nat) (elts : List (K × Nat)) (h : ∀ e
 /-- Not for a field of an interface type: its zero value is `nil`, and the
 constant 0 put there is an `int` in it, which `!= nil` tells apart
 (`S{V: 0}` with `V any`). Values: 0 for `nil`, `n + 1` for the boxed `n`.
-A field of a type parameter's type is not one: it holds a value of a type of
-the parameter's set, none of which is an interface, so `lit_zero_elements`
-holds for each of them (`S[T]{V: 0}` with `T ~int | ~float64`). -/
+A field of a type parameter's type (or an alias of it) that takes the
+constant written there is not one: a constant (or `nil`) is put into a type
+parameter only when its constraint lists the types it can be, and no
+interface is among them (`T any` and `T comparable`, which an interface can
+instantiate, take none), so `lit_zero_elements` holds for each of them
+(`S[T]{V: 0}` with `T ~int | ~float64`). -/
 theorem iface_zero_element : lit (fun _ : Unit => 0) [((), 0 + 1)] ≠ lit (fun _ => 0) [] := by
   intro h
   have := congrFun h ()

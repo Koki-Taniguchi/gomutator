@@ -695,17 +695,26 @@ func allBasic(t types.Type, info types.BasicInfo) bool {
 // kinds is a set of basic types, by kind.
 type kinds uint64
 
-// basicsOf returns the basic types t can be: its underlying type, or the
-// terms of a type parameter's type set; false when one is not basic, or the
-// set has no terms (any, a method set).
+// basicsOf returns the basic types t can be: its underlying type, or those
+// of the terms of a type parameter's type set; false when one is not basic,
+// or the set lists no types (any, a method set) or is empty.
 func basicsOf(t types.Type) (kinds, bool) {
+	t = types.Unalias(t) // type U = T
 	if tp, ok := t.(*types.TypeParam); ok {
 		iface, ok := tp.Constraint().Underlying().(*types.Interface)
 		if !ok {
 			return 0, false
 		}
 		s := typeSetOf(iface, map[*types.Interface]typeSet{})
-		return s.basics, s.only && s.restricted && s.basics != 0
+		var bs kinds
+		for _, tm := range s.terms {
+			b := underBasic(tm.typ)
+			if b == nil {
+				return 0, false
+			}
+			bs |= 1 << b.Kind()
+		}
+		return bs, !s.all && bs != 0
 	}
 	if b := underBasic(t); b != nil {
 		return 1 << b.Kind(), true
@@ -713,57 +722,88 @@ func basicsOf(t types.Type) (kinds, bool) {
 	return 0, false
 }
 
-// typeSet is what typeSetOf finds of an interface's type set.
+// typeSet is what typeSetOf finds of an interface's type set: all types (no
+// element restricts it: a method set, a union with any as a term), or those
+// its terms list.
 type typeSet struct {
-	basics     kinds // its basic types
-	only       bool  // it holds basic types only
-	restricted bool  // an element restricts it at all (a method set does not)
+	all   bool
+	terms []term
 }
 
-// typeSetOf returns the basic types of iface's type set, the intersection
-// of its embedded elements' (interface{ ~int | ~string; ~int } is ~int).
-// An element that restricts nothing (a method set, a union with any as a
-// term) leaves the others'. memo holds the interfaces walked: a constraint
-// can be met again through others, as many times as there are paths to it.
+// term is a term of a type set: the type, or (tilde) every type whose
+// underlying type it is.
+type term struct {
+	tilde bool
+	typ   types.Type
+}
+
+// meet returns the intersection of terms x and y, if any: ~int and ~int is
+// ~int, ~string and A (type A string) is A, A and B are none.
+func meet(x, y term) (term, bool) {
+	switch {
+	case x.tilde && y.tilde, !x.tilde && !y.tilde:
+		return x, types.Identical(x.typ, y.typ)
+	case x.tilde:
+		return y, types.Identical(x.typ, y.typ.Underlying())
+	default:
+		return x, types.Identical(x.typ.Underlying(), y.typ)
+	}
+}
+
+// addTerm adds t to ts unless it is there.
+func addTerm(ts []term, t term) []term {
+	for _, u := range ts {
+		if u.tilde == t.tilde && types.Identical(u.typ, t.typ) {
+			return ts
+		}
+	}
+	return append(ts, t)
+}
+
+// typeSetOf returns iface's type set, the intersection of its embedded
+// elements' (interface{ ~int | ~string; ~int } is ~int, interface{ A | ~int;
+// B | ~int } is ~int for type A string, type B string). memo holds the
+// interfaces walked: a constraint can be met again through others, as many
+// times as there are paths to it.
 func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSet {
 	if s, ok := memo[iface]; ok {
 		return s
 	}
-	var s typeSet
+	s := typeSet{all: true}
 	for e := range iface.EmbeddedTypes() {
-		es := typeSet{only: true, restricted: true}
-		term := func(t types.Type) {
-			switch u := t.Underlying().(type) {
-			case *types.Basic:
-				es.basics |= 1 << u.Kind()
-			case *types.Interface: // a constraint as a term (Floats | ~int): its types
+		var es typeSet
+		add := func(t types.Type, tilde bool) {
+			if u, ok := t.Underlying().(*types.Interface); ok { // a constraint as a term (Floats | ~int): its types
 				ts := typeSetOf(u, memo)
-				es.basics |= ts.basics
-				es.only = es.only && ts.only
-				es.restricted = es.restricted && ts.restricted // with any, any type
-			default:
-				es.only = false
+				es.all = es.all || ts.all // with any, any type
+				for _, tm := range ts.terms {
+					es.terms = addTerm(es.terms, tm)
+				}
+				return
 			}
+			es.terms = addTerm(es.terms, term{tilde, t})
 		}
-		switch e := e.(type) {
-		case *types.Union:
-			for t := range e.Terms() {
-				term(t.Type())
+		if u, ok := e.(*types.Union); ok {
+			for t := range u.Terms() {
+				add(t.Type(), t.Tilde())
 			}
-		default:
-			if sub, ok := e.Underlying().(*types.Interface); ok {
-				es = typeSetOf(sub, memo)
-			} else {
-				term(e)
-			}
+		} else {
+			add(e, false)
 		}
 		switch {
-		case !es.restricted:
-		case !s.restricted:
+		case es.all:
+		case s.all:
 			s = es
 		default:
-			s.basics &= es.basics
-			s.only = s.only || es.only // the intersection is within an element of basic types
+			var both []term
+			for _, x := range s.terms {
+				for _, y := range es.terms {
+					if t, ok := meet(x, y); ok {
+						both = addTerm(both, t)
+					}
+				}
+			}
+			s.terms = both
 		}
 	}
 	memo[iface] = s
@@ -1009,8 +1049,9 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 // zeroElements reports whether x, of a struct or an array type t, gives its
 // elements their zero values (S{X: 0}, [2]string{"", ""}): it is t{}. A
 // constant put into an interface is not the interface's zero value (nil);
-// into a type parameter, it is a value of each type of its set, which holds
-// no interface.
+// into a type parameter (or an alias of one), it is a value of each type of
+// its set, where no interface is: a constant or nil is put into one only
+// when its constraint lists types (not into T any, nor T comparable).
 func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
 	var into func(i int, key ast.Expr) types.Type // the element's type
 	switch u := t.Underlying().(type) {
@@ -1033,7 +1074,7 @@ func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
 		}
 		tv := c.info.Types[e]
 		et := into(i, key)
-		_, param := et.(*types.TypeParam) // holds a value of a type of its set, none an interface
+		_, param := types.Unalias(et).(*types.TypeParam) // takes a constant: no interface is in its set
 		switch {
 		case types.IsInterface(et) && !param && !tv.IsNil():
 			return false
