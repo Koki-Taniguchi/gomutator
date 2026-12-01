@@ -808,6 +808,94 @@ func TestEnteredOnlyUnderMutant(t *testing.T) {
 	}
 }
 
+// TestWhatOnlyTheMutantRuns: a verdict that went through what only the
+// mutant runs is decided again once that changes, as without the cache:
+// a function the mutant run panics in, one in a file whose name holds a
+// space, one a command the test runs enters, a file only the mutant run
+// reads; and a function a covering test that is gone ran too.
+func TestWhatOnlyTheMutantRuns(t *testing.T) {
+	endToEnd(t)
+	f := "package calc\n\nfunc F(x int) int {\n\tif x == 0 {\n\t\treturn hidden()\n\t}\n\treturn 1\n}\n"
+	testF := "package calc\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) != 1 {\n\t\tt.Fatal(F(1))\n\t}\n}\n"
+	for _, c := range []struct {
+		name        string
+		files       map[string]string
+		file        string // edited: old -> new
+		old, new    string
+		first, then string
+	}{
+		{"panic", map[string]string{"calc/calc.go": f, "calc/hidden.go": "package calc\n\nfunc hidden() int { panic(\"bad\") }\n", "calc/calc_test.go": testF},
+			"calc/hidden.go", `panic("bad")`, "return 1", Killed, Survived},
+		{"space", map[string]string{"calc/calc.go": f, "calc/hidden value.go": "package calc\n\nfunc hidden() int { return 2 }\n", "calc/calc_test.go": testF},
+			"calc/hidden value.go", "return 2", "return 1", Killed, Survived},
+		{"command", map[string]string{"calc/calc.go": f, "calc/hidden.go": "package calc\n\nfunc hidden() int { return 2 }\n",
+			"cmd/probe/main.go":       "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/calc\"\n)\n\nfunc main() { fmt.Print(calc.F(1)) }\n",
+			"cmd/probe/probe_test.go": "package main\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestProbe(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \".\").CombinedOutput()\n\tif err != nil || string(out) != \"1\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n"},
+			"calc/hidden.go", "return 2", "return 1", Killed, Survived},
+		{"read", map[string]string{"calc/calc.go": f, "calc/mode.txt": "a",
+			"calc/hidden.go":    "package calc\n\nimport \"os\"\n\nfunc hidden() int {\n\tif b, _ := os.ReadFile(\"mode.txt\"); string(b) == \"a\" {\n\t\treturn 2\n\t}\n\treturn 1\n}\n",
+			"calc/calc_test.go": testF},
+			"calc/mode.txt", "a", "b", Killed, Survived},
+		{"gone", map[string]string{"calc/calc.go": f, "calc/hidden.go": "package calc\n\nfunc hidden() int { return 1 }\n",
+			"calc/calc_test.go": testF + "\nfunc TestB(t *testing.T) {\n\thidden()\n\tF(1)\n}\n"},
+			"calc/calc_test.go", "\nfunc TestB(t *testing.T) {\n\thidden()\n\tF(1)\n}\n", "", Survived, Killed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := module(t, c.files)
+			if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != c.first {
+				t.Fatalf("x != 0: %s/%s, want %s", m.Status, m.Reason, c.first)
+			}
+			edit(t, filepath.Join(dir, c.file), c.old, c.new)
+			if c.name == "gone" {
+				edit(t, filepath.Join(dir, "calc", "hidden.go"), "return 1", "return 2")
+			}
+			if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Status != c.then {
+				t.Errorf("x != 0 after the edit: %s/%s, want %s", m.Status, m.Reason, c.then)
+			}
+		})
+	}
+}
+
+// TestSelectionThatFailsAlone: when the tests selected for a mutant fail
+// without it (a test the selection left out prepared what they use, or one
+// it kept leaves behind what another trips on), all the binary's tests
+// decide, as go test with the mutant written in would; the verdict holds
+// while they all are the same.
+func TestSelectionThatFailsAlone(t *testing.T) {
+	endToEnd(t)
+	add := "package calc\n\nfunc Add(a, b int) int { return a + b }\n"
+	dir := module(t, map[string]string{
+		"calc/calc.go": add,
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nvar ready, check bool\n\n" +
+			"func TestPrepare(t *testing.T) { ready, check = true, false }\n\n" +
+			"func TestUse(t *testing.T) {\n\tgot := Add(2, 3)\n\tif !ready || check && got != 5 {\n\t\tt.Fatal(got)\n\t}\n}\n",
+		"flag/calc.go": strings.Replace(add, "package calc", "package flag", 1),
+		"flag/calc_test.go": "package flag\n\nimport \"testing\"\n\nvar set bool\n\n" +
+			"func TestA(t *testing.T) { Add(1, 1); set = true }\n\n" +
+			"func TestBetween(t *testing.T) { set = false }\n\n" +
+			"func TestUse(t *testing.T) {\n\tAdd(2, 3)\n\tif set {\n\t\tt.Fatal(\"set\")\n\t}\n}\n",
+	})
+	verdict := func(res *Result, file string) string {
+		for _, m := range res.Mutants {
+			if m.File == file && m.Replacement == "a - b" {
+				return m.Status
+			}
+		}
+		t.Fatalf("no a - b in %s", file)
+		return ""
+	}
+	res := run(t, dir, nil)
+	for _, file := range []string{"calc/calc.go", "flag/calc.go"} {
+		if got := verdict(res, file); got != Survived {
+			t.Errorf("%s a - b: %s, want Survived", file, got)
+		}
+	}
+	edit(t, filepath.Join(dir, "calc", "calc_test.go"), "ready, check = true, false", "ready, check = true, true")
+	if got := verdict(run(t, dir, nil), "calc/calc.go"); got != Killed {
+		t.Errorf("a - b once TestPrepare checks: %s, want Killed", got)
+	}
+}
+
 // TestGenericsRun: the operators valid for every type of a type parameter's
 // type set are mutated in generic code, which compiles and runs.
 func TestGenericsRun(t *testing.T) {

@@ -112,8 +112,17 @@ type MutantState struct {
 	Duration  float64           `json:"duration,omitempty"`
 	Hits      int64             `json:"hits,omitempty"`
 	// Entered are the scopes its runs entered beyond what the fingerprints
-	// of its killer or covering tests hash, with their hashes then.
+	// of its killer or covering tests hash, with their hashes then; Blind is
+	// set when a run did not record them (the verdict is not reused).
 	Entered map[string]string `json:"entered,omitempty"`
+	Blind   bool              `json:"blind,omitempty"`
+	// Reads are what its runs read beyond what the dry run saw its tests'
+	// binaries read, with their hashes then.
+	Reads map[string]string `json:"reads,omitempty"`
+	// Whole is set when the binary's tests all ran (the tests selected
+	// failed without the mutant): Covering holds them all, and the verdict
+	// holds while they are the same.
+	Whole bool `json:"whole,omitempty"`
 }
 
 func newSnapshot() *Snapshot {

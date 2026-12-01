@@ -182,9 +182,19 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 	if old == nil || old.ScopeHash != scopeHash {
 		return false
 	}
+	if old.Blind || e.readsChanged(old.Reads) {
+		return false
+	}
 	for s, h := range old.Entered {
 		if e.scopeHash[s] != h {
 			return false
+		}
+	}
+	if old.Whole {
+		for id, h := range old.Covering {
+			if t := e.next.Tests[id]; t == nil || t.Fingerprint != h {
+				return false
+			}
 		}
 	}
 	for _, id := range cands {
@@ -295,6 +305,9 @@ type job struct {
 	scopeHash string
 	cost      float64
 	entered   map[string]bool // scope keys the mutant runs entered
+	blind     bool            // a run did not record what it entered
+	reads     map[string]bool // what the mutant runs read (testLogReads)
+	whole     map[string]bool // binaries whose tests all ran (runMutant)
 	reason    string          // of a timeout
 }
 
@@ -641,10 +654,21 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		st.Covering[id] = e.next.Tests[id].Fingerprint
 	}
 	start := time.Now()
-	j.entered = map[string]bool{}
+	j.entered, j.reads, j.whole = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	defer func() {
 		st.Duration = time.Since(start).Seconds()
+		for pkg := range j.whole {
+			// The verdict holds while all the binary's tests are the same.
+			st.Whole = true
+			for _, t := range e.next.Tests {
+				if t.Pkg == pkg {
+					st.Covering[testID(pkg, t.Name)] = t.Fingerprint
+				}
+			}
+		}
 		st.Entered = e.enteredBeyond(j.entered, st)
+		st.Blind = j.blind
+		st.Reads = e.readsBeyond(j.reads, st)
 	}()
 	for _, r := range e.plan(j) {
 		status, killer := e.runTests(ctx, j, r, worker, serial[r.pkg])
@@ -915,6 +939,7 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	limit := max(e.hits[j.m.Key]*100, 1_000_000)
 	args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + filter}
 	entered := filepath.Join(e.cache, "entered", strconv.Itoa(worker))
+	testLog := entered + ".log"
 	env := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10),
@@ -928,9 +953,12 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		if !mutant {
 			return e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
 		}
-		_ = os.Remove(entered) // a run that writes none (a panic, a timeout) adds nothing
-		r := e.runOn(ctx, worker, pkg, args, env, timeout)
-		e.readEntered(entered, j.entered)
+		_ = os.Remove(entered) // the runtime creates it as it starts
+		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
+		if !e.readEntered(entered, j.entered) {
+			j.blind = true
+		}
+		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
 		return r
 	}
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
@@ -953,6 +981,17 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			// without them (the lock, if any, is held).
 			return e.runMutant(ctx, j, pkg, names, filter, secs, worker, nil)
 		}
+		if !alone && len(names) > 1 {
+			// The test passes on its own; with the tests run before it, it
+			// can still fail without the mutant (one leaves behind what it
+			// trips on).
+			before, secs := e.testsUpTo(pkg, names, v.killer)
+			l := lock
+			if held {
+				l = nil
+			}
+			alone = len(before) > 1 && !e.baseline(ctx, pkg, before, runFilter(before), secs, worker, l)
+		}
 		if !alone {
 			break
 		}
@@ -964,24 +1003,57 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 			if held {
 				lock = nil
 			}
+			j.whole[pkg] = true
 			return e.runMutant(ctx, j, pkg, all, runFilter(all), allSecs, worker, lock)
 		}
 	}
 	return v.status, v.killer, v.own
 }
 
+// testsUpTo returns, with their dry-run seconds, the tests among names that
+// go test runs before test, and test: the tests, then the fuzz targets'
+// seeds, then the examples, each in the order of the source.
+func (e *engine) testsUpTo(pkg string, names []string, test string) ([]string, float64) {
+	pos := map[string]int{}
+	for i, t := range e.pkgs[pkg].tests {
+		pos[t.Name] = i
+		switch {
+		case strings.HasPrefix(t.Name, "Fuzz"):
+			pos[t.Name] += len(e.pkgs[pkg].tests)
+		case strings.HasPrefix(t.Name, "Example"):
+			pos[t.Name] += 2 * len(e.pkgs[pkg].tests)
+		}
+	}
+	var out []string
+	secs := 0.0
+	for _, n := range names {
+		if pos[n] <= pos[test] {
+			out = append(out, n)
+			if t := e.next.Tests[testID(pkg, n)]; t != nil {
+				secs += t.Duration
+			}
+		}
+	}
+	return out, secs
+}
+
 // readEntered adds to entered the scopes a mutant run wrote to path (see
-// GOMUTATOR_ENTERED in rt.go).
-func (e *engine) readEntered(path string, entered map[string]bool) {
+// GOMUTATOR_ENTERED in rt.go); false if it wrote none: the process did not
+// start the runtime (or could not create the file).
+func (e *engine) readEntered(path string, entered map[string]bool) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return false
 	}
 	byRel := map[string][]string{}
 	for line := range strings.SplitSeq(string(b), "\n") {
-		rel, probe, ok := strings.Cut(line, " ")
-		p, err := strconv.Atoi(probe)
-		if !ok || err != nil {
+		i := strings.LastIndexByte(line, ' ') // a file name can hold spaces
+		if i < 0 {
+			continue
+		}
+		rel := line[:i]
+		p, err := strconv.Atoi(line[i+1:])
+		if err != nil {
 			continue
 		}
 		scopes, ok := byRel[rel]
@@ -993,31 +1065,42 @@ func (e *engine) readEntered(path string, entered map[string]bool) {
 			entered[scopes[p]] = true
 		}
 	}
+	return true
 }
 
 // enteredBeyond returns, with their hashes, the scopes the mutant runs
 // entered that the fingerprints st's verdict is reused by do not hash: those
-// of the killer, or of the covering tests. A mutant can take its tests into
-// code the original never runs (a branch it turns), and the verdict holds
-// only while that code is the same.
+// of the killer, or of the covering tests; for a survivor, which any of its
+// covering tests reuse, of every one of them. A mutant can take its tests
+// into code the original never runs (a branch it turns), and the verdict
+// holds only while that code is the same.
 func (e *engine) enteredBeyond(entered map[string]bool, st *MutantState) map[string]string {
-	tests := slices.Collect(maps.Keys(st.Covering))
+	tests := slices.Sorted(maps.Keys(st.Covering))
 	if st.Killer != "" {
 		tests = []string{st.Killer}
 	}
-	known := map[string]bool{}
+	var known map[string]bool
 	for _, id := range tests {
 		t := e.next.Tests[id]
 		if t == nil {
 			continue
 		}
+		hashed := map[string]bool{}
 		for _, s := range t.Scopes {
-			known[s] = true
+			hashed[s] = true
 		}
 		if b := e.next.Binaries[t.Pkg]; b != nil {
 			for _, s := range b.Scopes {
-				known[s] = true
+				hashed[s] = true
 			}
+		}
+		switch {
+		case known == nil:
+			known = hashed
+		case st.Status == Survived:
+			maps.DeleteFunc(known, func(s string, _ bool) bool { return !hashed[s] })
+		default:
+			maps.Copy(known, hashed)
 		}
 	}
 	var out map[string]string
@@ -1027,6 +1110,32 @@ func (e *engine) enteredBeyond(entered map[string]bool, st *MutantState) map[str
 				out = map[string]string{}
 			}
 			out[s] = e.scopeHash[s]
+		}
+	}
+	return out
+}
+
+// readsBeyond returns, with their hashes, what the mutant runs read (files,
+// environment variables) that the binaries of st's covering tests did not
+// read in the dry run: a mutant can make its tests read what they did not.
+func (e *engine) readsBeyond(reads map[string]bool, st *MutantState) map[string]string {
+	known := map[string]bool{}
+	for id := range st.Covering {
+		if t := e.next.Tests[id]; t != nil {
+			if b := e.next.Binaries[t.Pkg]; b != nil {
+				for k := range b.Reads {
+					known[k] = true
+				}
+			}
+		}
+	}
+	var out map[string]string
+	for k := range reads {
+		if !known[k] {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = e.readHash(k)
 		}
 	}
 	return out

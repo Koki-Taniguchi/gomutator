@@ -12,7 +12,7 @@
 //	GOMUTATOR_ACTIVE=<f>#<i> activate mutant i of file f
 //	GOMUTATOR_HITLIMIT=<n>  exit with code 97 once the active mutant ran n times
 //	GOMUTATOR_ENTERED=<file> outside the dry run, append to file the functions
-//	                        entered ("<file key> <probe>" lines) when TestMain ends
+//	                        entered ("<file key> <probe>" lines), as they are
 //
 // In the dry run, a process the tests start (a command built with go build or
 // go run under the overlay, a test binary run again) finds
@@ -45,7 +45,7 @@ var (
 	activeFile  string
 	activeLocal = -1
 	hitLimit    int64
-	enteredOut  string
+	enteredOut  *os.File // GOMUTATOR_ENTERED
 	actHits     atomic.Int64
 	// noTwin turns the uninstrumented copies of the functions off, for tests
 	// that see them (GOMUTATOR_NOTWIN).
@@ -136,8 +136,10 @@ func configure() {
 		}
 	}
 	hitLimit, _ = strconv.ParseInt(os.Getenv("GOMUTATOR_HITLIMIT"), 10, 64)
-	if !Dry {
-		enteredOut = os.Getenv("GOMUTATOR_ENTERED")
+	if p := os.Getenv("GOMUTATOR_ENTERED"); p != "" && !Dry {
+		// Created here: that it is missing tells the engine the process
+		// did not get to record what it entered.
+		enteredOut, _ = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	}
 }
 
@@ -158,6 +160,7 @@ func startChild() {
 // File is the per-file state of an instrumented source file.
 type File struct {
 	idx     int32
+	key     string
 	active  int
 	seen    []atomic.Uint32
 	inf     []atomic.Uint32
@@ -168,7 +171,7 @@ type File struct {
 
 // Register is called once per instrumented file during package initialization.
 func Register(key string, mutants, scopes int) *File {
-	f := &File{active: -1}
+	f := &File{key: key, active: -1}
 	if key == activeFile {
 		f.active = activeLocal
 	}
@@ -185,12 +188,8 @@ func Register(key string, mutants, scopes int) *File {
 			_, _ = child.WriteString("F " + strconv.Itoa(int(f.idx)) + " " + key + "\n")
 		}
 		mu.Unlock()
-	} else if enteredOut != "" {
+	} else if enteredOut != nil {
 		f.entered = make([]atomic.Bool, scopes)
-		mu.Lock()
-		files = append(files, f)
-		keys = append(keys, key)
-		mu.Unlock()
 	}
 	return f
 }
@@ -228,11 +227,13 @@ func (f *File) I(i int) {
 }
 
 // S records that the current test entered scope (function) i; outside the
-// dry run, that the process entered it, with GOMUTATOR_ENTERED.
+// dry run, with GOMUTATOR_ENTERED, that the process entered it, written at
+// once: a process that panics, is killed or has no TestMain (a command the
+// tests run) has written what it entered.
 func (f *File) S(i int) {
 	if !Dry {
-		if f.entered != nil && !f.entered[i].Load() {
-			f.entered[i].Store(true)
+		if f.entered != nil && !f.entered[i].Load() && f.entered[i].CompareAndSwap(false, true) {
+			_, _ = enteredOut.WriteString(f.key + " " + strconv.Itoa(i) + "\n") // one write: the processes append to one file
 		}
 		return
 	}
@@ -468,9 +469,7 @@ var (
 )
 
 // records writes the dry run's records, final or provisional; once final,
-// it writes no more. An error is also reported on stderr. Outside the dry
-// run, it appends the functions entered to GOMUTATOR_ENTERED, if set; that
-// the file is missing tells a failure.
+// it writes no more. An error is also reported on stderr.
 func records(final bool) error {
 	flushMu.Lock()
 	defer flushMu.Unlock()
@@ -478,38 +477,13 @@ func records(final bool) error {
 		return flushErr
 	}
 	flushed = final
-	if !Dry {
-		if enteredOut != "" {
-			writeEntered()
-		}
-		return nil
-	}
-	if child != nil {
+	if !Dry || child != nil {
 		return nil
 	}
 	if flushErr = flush(os.Getenv("GOMUTATOR_OUT"), !final); flushErr != nil {
 		_, _ = os.Stderr.WriteString("gomutator: " + flushErr.Error() + "\n") // the exit code tells the same
 	}
 	return flushErr
-}
-
-func writeEntered() {
-	var b strings.Builder
-	mu.Lock()
-	for i, f := range files {
-		for j := range f.entered {
-			if f.entered[j].Load() {
-				b.WriteString(keys[i] + " " + strconv.Itoa(j) + "\n")
-			}
-		}
-	}
-	mu.Unlock()
-	out, err := os.OpenFile(enteredOut, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	_, _ = out.WriteString(b.String()) // one write: a process the tests start may append too
-	_ = out.Close()
 }
 
 func flush(path string, provisional bool) error {

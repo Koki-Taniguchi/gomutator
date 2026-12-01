@@ -175,14 +175,19 @@ the snapshot knows of packages a run was not given is kept for a run on them.
 A verdict is reused when the function's hash is unchanged and the
 fingerprints of the tests it depends on are unchanged: the killer for a kill,
 the covering tests for a survivor (any subset of the tests it survived: fewer
-tests kill no more) and the same covering tests for a timeout. A mutant can
-take its tests into code the original never runs (a branch it turns), which
-no fingerprint hashes: the runtime notes the functions a mutant run enters
-(`GOMUTATOR_ENTERED`, written when `TestMain` ends; the entry probe runs before
-the uninstrumented copy is chosen), and the verdict keeps the hashes of those
-beyond what its tests' fingerprints hash, to be reused only while they are
-the same. A run that ends without `TestMain` (a panic, a timeout) notes
-nothing. Tests whose fingerprints
+tests kill no more) and the same covering tests for a timeout; all the
+binary's tests when they all decided it (below). A mutant can take its tests
+into code the original never runs (a branch it turns), which no fingerprint
+hashes: the runtime notes the functions a mutant run enters
+(`GOMUTATOR_ENTERED`, written as each is first entered, so that a run that
+panics or is killed and the commands the tests run note theirs too; the
+entry probe runs before the uninstrumented copy is chosen), and the verdict
+keeps the hashes of those beyond what its tests' fingerprints hash (for a
+survivor, beyond what every one of its covering tests hashes, as any of them
+may be all that is left), to be reused only while they are the same. A run
+whose process did not get to create the file is not reused. The same goes
+for what a mutant run reads (`-test.testlogfile`) beyond what the dry run
+saw its binary read. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because
 reuse is checked against the stored fingerprints, a `--since` run can leave
 out-of-scope verdicts in the snapshot without them being trusted later.
@@ -275,7 +280,10 @@ every mutant. A test that failed is also run alone without the mutant, once
 per test and run (the same run tells whether the uninstrumented copies broke
 it); if it fails there too, leaving out the tests that do not reach the
 mutant broke it (an earlier test prepares what it uses), and all the
-binary's tests, which passed the dry run, decide the mutant.
+binary's tests, which passed the dry run, decide the mutant. When it passes
+alone but more tests ran, the selected tests up to it run without the
+mutant too (once per selection and run): one of them can leave behind what
+it trips on, which a test between them that the selection left out undoes.
 
 `--serial` packages never run two mutants at once (tests that share a fixed
 database name); `GOMUTATOR_WORKER` names the worker for tests that can use
