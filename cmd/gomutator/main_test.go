@@ -264,6 +264,37 @@ func TestRun(t *testing.T) {
 	if code, _, stderr := gomutator(t, "-q", "-reporter", "json", "-report-dir", filepath.Join(blocked, "dir")); code != exitError || !strings.HasPrefix(stderr, "gomutator: ") {
 		t.Errorf("unwritable report: exit %d, %q", code, stderr)
 	}
+	// So is a standard output that cannot be written to.
+	for _, reporter := range []string{"text", "agent"} {
+		ro, err := os.Open(blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errf, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldOut, oldErr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = ro, errf
+		code := run([]string{"-q", "-reporter", reporter})
+		os.Stdout, os.Stderr = oldOut, oldErr
+		_ = ro.Close() // read only
+		if err := errf.Close(); err != nil {
+			t.Fatal(err)
+		}
+		msg, _ := os.ReadFile(errf.Name())
+		if code != exitError || !strings.HasPrefix(string(msg), "gomutator: ") {
+			t.Errorf("-reporter %s to a read-only standard output: exit %d, %q", reporter, code, msg)
+		}
+	}
+}
+
+// TestMultiFlag: a repeatable flag lists its values.
+func TestMultiFlag(t *testing.T) {
+	m := multi{"text", "json"}
+	if m.String() != "text,json" {
+		t.Errorf("String() = %q", m.String())
+	}
 }
 
 // TestRunErrors: an engine error exits 1, failing tests without mutants 4.
