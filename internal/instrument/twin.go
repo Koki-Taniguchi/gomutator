@@ -3,6 +3,8 @@ package instrument
 import (
 	"go/ast"
 	"go/types"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -126,17 +128,22 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 // framesSeen returns the package's functions from which a reader of the
 // stack (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack)
 // is reached through the package's own functions: it sees their frames, and
-// a copy's is another function's. A reference counts as a call. One of
-// them, or a reader, referred to as a value (var via = where) may be called
-// through any function value: then so may every function that calls one
-// (a variable, a field, a parameter). Calls through an interface, and frames
-// a function of another package reads (a logger's source), are not followed.
+// a copy's is another function's. A reference counts as a call. A reader,
+// or a function on the way to one, may also be called through a value: one
+// referred to as a value (var via = where, L{}.Where), a function literal
+// (wherever it is: a variable, what a function returns, what init sets), a
+// method (through an interface), or a test of the package that reads the
+// stack (TestsReadFrames), and then every function that calls a function
+// value (a variable, a field, a parameter, a call's result), an interface
+// method or reflect's Call may reach one. Frames a function of another
+// package reads (a logger's source) are not followed.
 func framesSeen(pkg *Package) map[types.Object]bool {
 	callers := map[types.Object][]types.Object{} // a function -> the package's functions that refer to it
 	seen := map[types.Object]bool{}
 	valued := map[types.Object]bool{} // functions referred to other than as the one called
-	byValue := false                  // a reader, or a function on the way to one, is a value
+	byValue := pkg.TestsReadFrames    // a reader, or a function on the way to one, may be a value
 	var dynamic []types.Object        // functions that call a function value
+	var lits []*ast.FuncLit
 	var queue []types.Object
 	mark := func(fn types.Object) {
 		if !seen[fn] {
@@ -166,6 +173,8 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 					valued[g.Origin()] = true
 					byValue = byValue || readsFrames(g)
 				}
+			case *ast.FuncLit:
+				lits = append(lits, n)
 			}
 			return true
 		})
@@ -196,7 +205,18 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 	}
 	walk()
 	for fn := range seen {
-		byValue = byValue || valued[fn]
+		recv := fn.Type().(*types.Signature).Recv() != nil
+		byValue = byValue || valued[fn] || recv
+	}
+	for _, lit := range lits {
+		ast.Inspect(lit.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if g, ok := pkg.Info.Uses[id].(*types.Func); ok && (readsFrames(g) || seen[g.Origin()]) {
+					byValue = true
+				}
+			}
+			return !byValue
+		})
 	}
 	if byValue {
 		for _, fn := range dynamic {
@@ -223,9 +243,10 @@ func callee(fun ast.Expr) *ast.Ident {
 	return nil
 }
 
-// callsValue reports whether call calls a function value (a variable, a
-// field, a parameter, a call's result): not a function or method by name, a
-// function literal, a conversion or a builtin.
+// callsValue reports whether call calls a function it does not name: a
+// function value (a variable, a field, a parameter, a call's result), an
+// interface's method, or what reflect's Call calls. Not a function or a
+// concrete method by name, a function literal, a conversion or a builtin.
 func callsValue(info *types.Info, call *ast.CallExpr) bool {
 	fun := ast.Unparen(call.Fun)
 	if tv := info.Types[fun]; tv.IsType() || tv.IsBuiltin() {
@@ -234,8 +255,48 @@ func callsValue(info *types.Info, call *ast.CallExpr) bool {
 	if _, ok := fun.(*ast.FuncLit); ok {
 		return false
 	}
-	_, ok := info.Uses[callee(fun)].(*types.Func)
-	return !ok
+	f, ok := info.Uses[callee(fun)].(*types.Func)
+	if !ok {
+		return true
+	}
+	if recv := f.Type().(*types.Signature).Recv(); recv != nil && types.IsInterface(recv.Type()) {
+		return true
+	}
+	if f.Pkg() != nil && f.Pkg().Path() == "reflect" && (f.Name() == "Call" || f.Name() == "CallSlice") {
+		return true
+	}
+	return false
+}
+
+// ReadsFrames reports whether file f refers to a reader of the stack
+// (runtime.Caller, Callers, Stack; runtime/debug.Stack, PrintStack), by
+// its imports' names: for test files, which are not type-checked.
+func ReadsFrames(f *ast.File) bool {
+	readers := map[string][]string{"runtime": {"Caller", "Callers", "Stack"}, "runtime/debug": {"Stack", "PrintStack"}}
+	names := map[string][]string{} // an import's name -> its readers
+	for _, spec := range f.Imports {
+		p, _ := strconv.Unquote(spec.Path.Value)
+		name := path.Base(p)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = append(names[name], readers[p]...)
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && slices.Contains(names[x.Name], n.Sel.Name) {
+				found = true
+			}
+		case *ast.Ident:
+			if slices.Contains(names["."], n.Name) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // readsFrames reports whether f reads the stack, with the functions' names.

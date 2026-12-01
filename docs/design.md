@@ -52,12 +52,17 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   blank parameter, a direct `recover` (it only works in the deferred function
   itself) and a call that reads the stack (`runtime.Caller`, `Callers`,
   `Stack`, `debug.Stack`, `PrintStack`: the copy adds a frame), directly or
-  through calls within the package. When such a reader, or a function on the
-  way to one, is referred to as a value (`var via = where`), every function
-  that calls a function value (a variable, a field, a parameter) is taken to
-  reach it too. Calls through an interface or into
-  another package (a logger's source position) are not followed: the check
-  below catches what they make a test fail.
+  through calls within the package. A reader may also be called through a
+  value: when such a reader, or a function on the way to one, is referred to
+  as a value (`var via = where`, `L{}.Where`), when a function literal reaches
+  one (wherever it is: a variable, what a function returns, what `init`
+  sets), when a method reaches one (an interface may call it), or when a test
+  file of the package refers to one (`instrument.ReadsFrames`: a test can set
+  the package's function values or implement its interfaces), every function
+  that calls a function value (a variable, a field, a parameter, a call's
+  result), an interface method or reflect's `Call` is taken to reach it too.
+  Calls into another package (a logger's source position) are not followed:
+  the check below catches what they make a test fail.
 - A copy is still a frame of its own with a name of its own, which a test can
   see deeper down (the function of a `slog` record's source, a caller a fixed
   number of frames up). The dry run has no copies, so such a test passes
@@ -87,7 +92,10 @@ new package through the `-overlay` file; the overlay can add directories, and
 imports it, so all packages of one test binary share one state.
 
 Test files are instrumented too (syntactically): `Enter(t)` at the start of
-every function taking a `*testing.T` or `*testing.F`, `Pause(t)` before and
+every function taking a `*testing.T` or `*testing.F` (spelled `*x.T` with x
+the testing import, `*T` under a dot import or for an alias the file
+declares; a test or fuzz target, which go test finds by `*T` or `*x.T`
+alone, always), `Pause(t)` before and
 `Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush()` at the start of

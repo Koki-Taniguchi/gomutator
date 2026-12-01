@@ -47,6 +47,12 @@ type Package struct {
 	Types *types.Package
 	Info  *types.Info
 	Files []*SourceFile
+	// TestsReadFrames is whether a test file of the package (its own or
+	// an external test's) refers to a reader of the stack (ReadsFrames):
+	// a test can put one into the package's function values or have it
+	// called through the package's interfaces, which the package's files
+	// do not show.
+	TestsReadFrames bool
 }
 
 // SourceFile is one non-test source file of a package.
