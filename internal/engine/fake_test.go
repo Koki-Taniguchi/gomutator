@@ -370,7 +370,14 @@ func (f *fakeModule) build(args []string) (stderr string) {
 		if out != "" && path.Dir(rel) == strings.TrimPrefix(ip, fakeModPath+"/") {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(dir, binaryName(ip)), nil, 0o755); err != nil {
+		p := filepath.Join(dir, binaryName(ip))
+		if !filepath.IsAbs(p) {
+			// The go command runs in the module root (execGo), which a
+			// broken -o of a mutant run of these tests must not escape
+			// into the package directory.
+			p = filepath.Join(f.root, p)
+		}
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
 			f.t.Fatal(err)
 		}
 	}
