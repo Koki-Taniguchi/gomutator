@@ -140,7 +140,7 @@ func TestEnvHash(t *testing.T) {
 	goMod := []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.0.0\n")
 	base := envHash(fields, false, goMod, nil)
 	// Fixed: a change starts every cache over (bump cacheRev for that).
-	if base != "7f42b999d0ba9cd3" {
+	if base != "19e5d017ac6384e4" {
 		t.Errorf("hash %s", base)
 	}
 	differ := func(name, h string) {

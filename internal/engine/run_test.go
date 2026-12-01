@@ -859,7 +859,7 @@ func TestGoFails(t *testing.T) {
 		run  func(args ...string) ([]byte, []byte, error)
 		err  string
 	}{
-		{"go env", func(args ...string) ([]byte, []byte, error) { return nil, []byte("no go"), errors.New("exit status 1") }, "go env -json GOMOD GOVERSION GOROOT GOMODCACHE: exit status 1\nno go"},
+		{"go env", func(args ...string) ([]byte, []byte, error) { return nil, []byte("no go"), errors.New("exit status 1") }, "go env -json GOMOD GOVERSION GOROOT GOMODCACHE GOFLAGS"},
 		{"go env output", func(args ...string) ([]byte, []byte, error) { return []byte("{"), nil, nil }, "go env: unexpected end of JSON input"},
 		{"go list", nil, "go list: exit status 1\nbroken"},
 		{"go list output", nil, "go list output: "},
@@ -1572,14 +1572,17 @@ func TestWarmRunShortcut(t *testing.T) {
 	}
 }
 
-// TestEnvironmentInTheKey: GOFLAGS and a go.work change what the tests
-// build: nothing is reused after either changes.
+// TestEnvironmentInTheKey: GOFLAGS, cgo's flags, a variable the runtime
+// reads itself and a go.work change what the tests build or do: nothing is
+// reused after any changes.
 func TestEnvironmentInTheKey(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	cold := f.mustRun(nil)
-	t.Setenv("GOFLAGS", "-mod=mod")
-	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
-		t.Errorf("GOFLAGS changed: reused %d, ran %d", res.Reused, res.Ran)
+	for _, kv := range [][2]string{{"GOFLAGS", "-mod=mod"}, {"CGO_CFLAGS", "-DPICK=1"}, {"GOGC", "50"}} {
+		t.Setenv(kv[0], kv[1])
+		if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {
+			t.Errorf("%s changed: reused %d, ran %d", kv[0], res.Reused, res.Ran)
+		}
 	}
 	f.write("go.work", "go 1.27\n\nuse .\n")
 	if res := f.mustRun(nil); res.Reused != 0 || res.Ran != cold.Ran {

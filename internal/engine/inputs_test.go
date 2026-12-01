@@ -73,7 +73,7 @@ func TestReadHash(t *testing.T) {
 	if hash(env, "env:B") == hash(env, "env:A") || hash(env, "env:C") != "unset" {
 		t.Errorf("env:B %s, env:C %s", hash(env, "env:B"), hash(env, "env:C"))
 	}
-	if hash(nil, "file:missing") != "missing" || hash(nil, "file:locked") != "unreadable" {
+	if hash(nil, "file:missing") != "missing" || !strings.HasPrefix(hash(nil, "file:locked"), "unreadable ") {
 		t.Errorf("missing %s, locked %s", hash(nil, "file:missing"), hash(nil, "file:locked"))
 	}
 	if hash(nil, "file:f.txt") != hash(nil, "file:"+filepath.Join(dir, "f.txt")) {
@@ -114,6 +114,11 @@ func TestReadHash(t *testing.T) {
 		t.Error("open of a directory: its entries' kinds, or whether it can be read, do not count")
 	}
 	chmod("e", 0o755)()
+	// Why a path cannot be looked at: missing, or a directory on the way
+	// that cannot be searched (os.ReadDir's error is ENOENT, then EACCES).
+	if !changes("file:e/none", chmod("e", 0)) || !changes("stat:e/none", chmod("e", 0o755)) {
+		t.Error("the kind of a failure does not count")
+	}
 	write("g.txt", "y")
 	if err := os.Symlink("f.txt", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)

@@ -42,7 +42,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "12" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered
+const cacheRev = "13" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered; 13: failures to read by their kind (errno), cgo's and the runtime's settings in the key
 
 // Config is the configuration of a run.
 type Config struct {
@@ -178,6 +178,7 @@ type engine struct {
 	root      string
 	modPath   string
 	goVersion string
+	buildEnv  []string // NAME=value of buildEnv and runtimeEnv, for envHash
 	modGo     string
 	env       []string
 	cache     string
@@ -430,16 +431,23 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 	e.root = abs
 	// One go command for all: each costs tens of milliseconds.
-	out, err := e.goOutput(ctx, "env", "-json", "GOMOD", "GOVERSION", "GOROOT", "GOMODCACHE")
+	out, err := e.goOutput(ctx, append([]string{"env", "-json", "GOMOD", "GOVERSION", "GOROOT", "GOMODCACHE"}, buildEnv...)...)
 	if err != nil {
 		return err
 	}
-	var goEnv struct{ GOMOD, GOVERSION, GOROOT, GOMODCACHE string }
+	var goEnv map[string]string
 	if err := json.Unmarshal([]byte(out), &goEnv); err != nil {
 		return fmt.Errorf("go env: %v", err)
 	}
-	gomod := goEnv.GOMOD
-	e.goVersion, e.goroot, e.modCache = goEnv.GOVERSION, goEnv.GOROOT, goEnv.GOMODCACHE
+	gomod := goEnv["GOMOD"]
+	e.goVersion, e.goroot, e.modCache = goEnv["GOVERSION"], goEnv["GOROOT"], goEnv["GOMODCACHE"]
+	e.buildEnv = nil
+	for _, name := range buildEnv {
+		e.buildEnv = append(e.buildEnv, name+"="+goEnv[name])
+	}
+	for _, name := range runtimeEnv {
+		e.buildEnv = append(e.buildEnv, name+"="+os.Getenv(name))
+	}
 	if gomod == "" || gomod == os.DevNull {
 		return fmt.Errorf("%s is not inside a Go module", abs)
 	}
@@ -494,7 +502,7 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 
 	goWork, _ := os.ReadFile(filepath.Join(e.root, "go.work")) // nil if absent: hashed as empty
-	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00"), strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
+	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, strings.Join(e.buildEnv, "\x00"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00"), strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
 	e.snap = newSnapshot()
 	if !e.cfg.NoCache {
 		e.snap = cachedSnapshot(loadSnapshot(filepath.Join(e.cache, "snapshot.json")), e.envHash)
@@ -628,8 +636,20 @@ func (e *engine) readPackages(list []*listPkg) error {
 	return nil
 }
 
+// buildEnv are the go command's settings (go env, which takes its
+// configuration file into account) that change what a test binary is built
+// into beyond its files: GOFLAGS, the target and its architecture level,
+// experiments and FIPS mode, GODEBUG, cgo's toolchain and flags. A header a
+// C file includes that go list does not name is not among them.
+var buildEnv = []string{"GOFLAGS", "GOOS", "GOARCH", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOLOONG64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+	"GOEXPERIMENT", "GOFIPS140", "GODEBUG", "CGO_ENABLED", "CC", "CXX", "AR", "PKG_CONFIG", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS"}
+
+// runtimeEnv are the variables the Go runtime of a test binary reads itself,
+// which the test log (os.Getenv) does not record.
+var runtimeEnv = []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE"}
+
 // envHash hashes what every verdict depends on: gomutator's cacheRev,
-// then fields (the Go version and platform, GOFLAGS, the build
+// then fields (the Go version and platform, buildEnv and runtimeEnv, the build
 // tags, the cache key, the variables of --worker-env), --short, go.mod without its requirements (they count
 // by binary, inputs.go) and go.work. The packages given and the
 // instrumentation options are not here: they change which mutants there

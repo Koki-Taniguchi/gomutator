@@ -319,6 +319,10 @@ what `golang.org/x/tools/go/packages` does internally.
   coverage at every run and its verdicts are not reused, and the mutant
   runs' `-test.failfast` keeps a later call from running the tests after a
   failure.
+- A package whose test files declare `TestMain` otherwise than as
+  `func TestMain(m *testing.M)` in both the package and its external test
+  package (a test `TestMain(t *testing.T)`, a variable) stops the run:
+  gomutator's own `TestMain` has nowhere to go.
 - A test binary with no test, example or fuzz target (only a `TestMain`
   that checks something after `m.Run()`) is never run: the mutants only it
   would reach are not reached.

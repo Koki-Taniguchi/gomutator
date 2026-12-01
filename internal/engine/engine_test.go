@@ -1169,6 +1169,21 @@ func TestPanicInATestReused(t *testing.T) {
 	}
 }
 
+// TestGeneratedMainBesideItsName: a test file named as gomutator's
+// generated TestMain stays, with the test in it that kills the mutant.
+func TestGeneratedMainBesideItsName(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go":                   "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/x_test.go":                 "package calc\n\nimport \"testing\"\n\nfunc TestObserve(t *testing.T) { _ = Pos(1) }\n",
+		"calc/zz_gomutator_main_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestOnlyKiller(t *testing.T) {\n\tif Pos(0) {\n\t\tt.Fatal(0)\n\t}\n}\n",
+	})
+	res := run(t, dir, func(c *Config) { c.NoCache = true })
+	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed {
+		t.Errorf("x >= 0: %s, want Killed", m.Status)
+	}
+}
+
 // TestTestMainAndInitializers: a mutant that only TestMain's code after
 // m.Run() checks is reached and killed; so is one in an initializer that
 // hands its value to a call, which a test observes elsewhere.

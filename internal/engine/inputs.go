@@ -2,12 +2,15 @@ package engine
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // What a test binary depends on besides the module's own files: the modules
@@ -220,7 +223,7 @@ func (e *engine) readHash(key string) string {
 	if kind == "stat" {
 		lst, err := os.Lstat(p)
 		if err != nil {
-			return "missing"
+			return errHash(err)
 		}
 		parts := []string{lst.Mode().String()}
 		if st, err := os.Stat(p); err == nil { // else a link to nothing
@@ -228,7 +231,7 @@ func (e *engine) readHash(key string) string {
 			if st.Mode().IsRegular() {
 				h, err := e.fileHash(p)
 				if err != nil {
-					h = "unreadable"
+					h = "unreadable " + errHash(err)
 				}
 				parts = append(parts, h)
 			}
@@ -238,14 +241,14 @@ func (e *engine) readHash(key string) string {
 	st, err := os.Stat(p)
 	switch {
 	case err != nil:
-		return "missing"
+		return errHash(err)
 	case !st.IsDir() && !st.Mode().IsRegular():
 		return hashStrings("special", st.Mode().String())
 	case st.IsDir():
 		// What os.ReadDir gives: the names, their kinds, and whether it
 		// failed (a directory that cannot be read).
 		ents, err := os.ReadDir(p)
-		names := []string{"dir", strconv.FormatBool(err != nil)}
+		names := []string{"dir", errHash(err)}
 		for _, de := range ents {
 			names = append(names, de.Name(), de.Type().String())
 		}
@@ -253,9 +256,25 @@ func (e *engine) readHash(key string) string {
 	}
 	h, err := e.fileHash(p)
 	if err != nil {
-		return "unreadable"
+		return "unreadable " + errHash(err)
 	}
 	return h
+}
+
+// errHash names what a test can tell of a failure to read or look at a
+// path: that it does not exist ("missing"), or the errno (permission denied,
+// not a directory, ...); "" for none.
+func errHash(err error) string {
+	var errno syscall.Errno
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, fs.ErrNotExist):
+		return "missing"
+	case errors.As(err, &errno):
+		return "errno " + strconv.Itoa(int(errno))
+	}
+	return "error"
 }
 
 // readsChanged reports whether something a binary's tests read changed.

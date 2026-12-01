@@ -398,7 +398,7 @@ func (e *engine) instrumentTests() error {
 		fset := token.NewFileSet()
 		d.testFiles = nil
 		hasMain := false
-		var testNamedMain [2]bool // a test named TestMain (TestMain(t *testing.T)): in the package, in the external one
+		var testNamedMain [2]bool // a declaration named TestMain that is no TestMain(m *testing.M): in the package, in the external one
 		for i, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
 			for _, n := range names {
 				path := filepath.Join(d.list.Dir, n)
@@ -413,7 +413,7 @@ func (e *engine) instrumentTests() error {
 				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
-				testNamedMain[i] = testNamedMain[i] || slices.ContainsFunc(r.Tests, func(tf instrument.TestFunc) bool { return tf.Name == "TestMain" })
+				testNamedMain[i] = testNamedMain[i] || declares(f, "TestMain")
 				if r.Out != nil {
 					out := overlayFile(r.Rel)
 					if err := e.writeCache(out, r.Out); err != nil {
@@ -428,23 +428,63 @@ func (e *engine) instrumentTests() error {
 			if !ok {
 				return fmt.Errorf("%s: a test named TestMain in both test packages leaves no package for gomutator's TestMain", ip)
 			}
-			out := overlayFile(e.rel(filepath.Join(d.list.Dir, generatedMain)))
+			// A name no file of the directory has: the overlay would put it
+			// in place of that file.
+			path := filepath.Join(d.list.Dir, generatedMain)
+			for n := 1; fileExists(path); n++ {
+				path = filepath.Join(d.list.Dir, strings.TrimSuffix(generatedMain, "_test.go")+strconv.Itoa(n)+"_test.go")
+			}
+			out := overlayFile(e.rel(path))
 			if err := e.writeCache(out, instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
 				return err
 			}
-			e.overlay[filepath.Join(d.list.Dir, generatedMain)] = filepath.Join(e.cache, out)
+			e.overlay[path] = filepath.Join(e.cache, out)
 		}
 		d.tests = e.testStates(ip, d, extFiles)
 	}
 	return nil
 }
 
+// declares reports whether file f declares name at its top level (not as a
+// method).
+func declares(f *ast.File, name string) bool {
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name == name {
+				return true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch spec := spec.(type) {
+				case *ast.ValueSpec:
+					if slices.ContainsFunc(spec.Names, func(id *ast.Ident) bool { return id.Name == name }) {
+						return true
+					}
+				case *ast.TypeSpec:
+					if spec.Name.Name == name {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// fileExists reports whether a file (of any kind) is at path.
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 // testMainPackage returns the package of the generated TestMain: the
 // external test package when there are only external tests, so that the
 // package is not compiled again for its test binary (with the package itself
 // the tests would run the same, built more slowly); the other one when a
-// test named TestMain (testNamedMain: in the package, in the external one)
-// takes the name. ok is false when both do.
+// declaration named TestMain that is no TestMain(m *testing.M) (a test
+// TestMain(t *testing.T), a variable; testNamedMain: in the package, in the
+// external one) takes the name. ok is false when both do.
 func testMainPackage(p *listPkg, testNamedMain [2]bool) (pkg string, ok bool) {
 	names := [2]string{p.Name, p.Name + "_test"}
 	first := 0

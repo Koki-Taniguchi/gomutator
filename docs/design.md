@@ -144,9 +144,10 @@ from a coverage that may stop short (nor does an unchanged run skip it). An
 into a panic it can recover) writes the records provisional too. What runs outside
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
-package without `TestMain` gets one through the overlay, in its external
-test package if it has only external tests or a test named `TestMain` in
-the package (`TestMain(t *testing.T)`), else in the package.
+package without `TestMain` gets one through the overlay, in a file of a
+name no file of the directory has, in its external test package if it has
+only external tests or another declaration named `TestMain` in the package
+(a test `TestMain(t *testing.T)`, a variable), else in the package.
 
 Processes the tests start: a binary whose tests can start one (its package,
 or a dependency outside the standard library, imports `os/exec`) is in scope
@@ -256,7 +257,11 @@ The module's packages that a run is only given as dependencies are probed
 whichever packages a run is given; packages that cannot be instrumented
 (cgo) count by their files, in the binaries that link them. The cache key of
 the whole snapshot is only what changes what a mutant does in a test: the Go
-version, the platform, `GOFLAGS`, the build tags, `--cache-key`, the
+version, the platform, the go command's settings that change what a binary
+is built into (as `go env` gives them: `GOFLAGS`, `GOARCH` and its level,
+`GOEXPERIMENT`, `GODEBUG`, cgo's compiler and flags), the variables the Go
+runtime reads itself (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`, `GOTRACEBACK`,
+`GORACE`), the build tags, `--cache-key`, the
 variables of `--worker-env` (left out of what the tests read, since their
 values differ by worker; a temporary directory one sets is left out like the
 others), `--test-cpu`, `--short`, and the

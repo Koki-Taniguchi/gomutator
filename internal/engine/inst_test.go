@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
@@ -31,6 +33,27 @@ func TestTestMainPackage(t *testing.T) {
 	} {
 		if got, ok := testMainPackage(c.p, c.named); got != c.want || ok != (c.want != "") {
 			t.Errorf("%+v %v: %s %v, want %s", c.p, c.named, got, ok, c.want)
+		}
+	}
+}
+
+// TestDeclares: a function, a variable or a type at the top level takes a
+// name; a method does not.
+func TestDeclares(t *testing.T) {
+	for src, want := range map[string]bool{
+		"func TestMain(t *testing.T) {}":              true,
+		"var TestMain = 1":                            true,
+		"var (\n\tx, TestMain = 1, 2\n)":              true,
+		"type TestMain int":                           true,
+		"type s struct{}\n\nfunc (s) TestMain() {}":   false,
+		"func f() { var TestMain int; _ = TestMain }": false,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\n"+src+"\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := declares(f, "TestMain"); got != want {
+			t.Errorf("%q: %v", src, got)
 		}
 	}
 }
