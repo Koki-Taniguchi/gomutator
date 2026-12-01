@@ -130,8 +130,8 @@ var (
 	isChild bool // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
 	// recoverPanics has Recover recover the tests' panics (GOMUTATOR_RECOVER).
 	recoverPanics = os.Getenv("GOMUTATOR_RECOVER") != ""
-	watching      sync.Map // the tests whose failure is noted (watchFailure)
-	panicked      sync.Map // the tests a panic left (Recover), to what it failed them with
+	watching      sync.Map // the tests whose failure is noted (watchFailure), until they end
+	panicked      sync.Map // the tests a panic left (Recover), to what it failed them with, until they end
 
 	exit = os.Exit // a variable for the tests
 )
@@ -457,6 +457,9 @@ func watchFailure(t any) {
 		return
 	}
 	ft.Cleanup(func() {
+		// The test ends: kept no longer, it goes as without gomutator.
+		defer watching.Delete(t)
+		defer panicked.Delete(t)
 		if failure, ok := panicked.Load(t); ok {
 			switch {
 			case !ft.Skipped():

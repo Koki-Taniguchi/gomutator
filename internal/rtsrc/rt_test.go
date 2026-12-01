@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"weak"
 )
 
 type fakeT struct {
@@ -784,6 +785,38 @@ func TestRecover(t *testing.T) {
 	Dry, enteredOut, isChild = false, out, false
 	if got := records(); got != "" {
 		t.Errorf("records %q", got)
+	}
+}
+
+// TestWatchFailureForgets: the runtime does not keep a test once it ended
+// (the garbage collector takes it, and what it holds, as without
+// gomutator): a test can see that.
+func TestWatchFailureForgets(t *testing.T) {
+	reset(t)
+	out, err := os.OpenFile(filepath.Join(t.TempDir(), "entered"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.Close(); enteredOut = nil })
+	Dry, enteredOut, isChild = false, out, false
+	var ws []weak.Pointer[testing.T]
+	for i := range 8 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			watchFailure(t)
+			ws = append(ws, weak.Make(t))
+		})
+	}
+	for range 4 {
+		runtime.GC()
+	}
+	kept := 0
+	for _, w := range ws {
+		if w.Value() != nil {
+			kept++
+		}
+	}
+	if kept > 0 {
+		t.Errorf("%d of %d subtests kept after they ended", kept, len(ws))
 	}
 }
 
