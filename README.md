@@ -100,7 +100,7 @@ with `--only <id>` after writing a test.
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
 | StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |
 | MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s` (none with an empty prefix, suffix or cutset: the same call); `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` |
-| AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts) |
+| AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts, nor where it is the same: `x &= 0`, `x *= 0`, `x += y` right after `var x int`) |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
 | FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style); not what it returns already, nor what a literal mutant of a function that returns one constant returns (by value: `return 1.0` gets no `return 1`) |
@@ -109,7 +109,7 @@ with `--only <id>` after writing a test.
 | LoopControl | `break`↔`continue` of the innermost loop |
 | ErrorReturn | `return …, err`→`return …, nil` |
 | NumberLiteral | a number literal `n`→`n+1`, `n-1` (`0.5`→`1.5`, `-0.5`; only those its type holds and tells apart from `n`; not a `make` capacity, a file permission, a complex value, nor a value another `case` has) |
-| CompositeLiteral | a composite literal with elements and its type written out is emptied: `[]int{a, b}`→`[]int{}`, `T{X: 1}`→`T{}`, `[...]string{"a"}`→`[1]string{}` (not under `&`, nor beside an error that is not nil) |
+| CompositeLiteral | a composite literal with elements and its type written out is emptied: `[]int{a, b}`→`[]int{}`, `T{X: 1}`→`T{}`, `[...]string{"a"}`→`[1]string{}` (not under `&`, nor beside an error that is not nil, nor a struct or array of zero values: `T{X: 0}` is `T{}`) |
 | NamedConstant | the use of a constant the module declares, as its value written as a literal: `limit`→`4`, `2` (`limit = 3`), `prefix`→`""`, `debug`→`true` (not constants of other modules such as `time.Second`) |
 
 In generic code, an operator on a type parameter is mutated when the
@@ -120,7 +120,8 @@ of every type of it.
 Literals returned beside an error that is not nil are not mutated: a caller
 that checks the error never looks at them. The error is known not to be nil
 when it is new (`errors.New`, `fmt.Errorf`, a composite literal), a
-package-level variable (`io.EOF`), or returned inside `if err != nil`;
+package-level variable with a value (`io.EOF`, `var errX = errors.New(…)`),
+or made of `err` inside `if err != nil` (`err`, `fmt.Errorf("…: %w", err)`);
 `return 0, err` after `err := f()` alone may return the 0, and is mutated.
 So is the count of an io method (`Read`, `Write`, …), which holds with the
 error (`return n, io.EOF`). Constant

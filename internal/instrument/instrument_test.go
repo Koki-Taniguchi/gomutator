@@ -696,11 +696,16 @@ func Cond(a, b int) int {
 
 // TestIgnoreMutatorNames: mutator names after gomutator:ignore limit it to
 // those mutators; other words are a reason, and it ignores every mutator.
+// FnValue then returns the values the ignored literal mutants would have.
 func TestIgnoreMutatorNames(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
 func F(a, b int) bool {
 	return a+b > 0 // gomutator:ignore ArithmeticOperator
+}
+
+func Zero() int {
+	return 0 // gomutator:ignore NumberLiteral
 }
 
 func G(a, b int) bool {
@@ -720,6 +725,7 @@ func H(a, b int) bool {
 		"F ArithmeticOperator": 0, "F EqualityOperator": 2,
 		"G ArithmeticOperator": 0, "G EqualityOperator": 0,
 		"H ArithmeticOperator": 1, "H EqualityOperator": 0, "H FnValue": 0,
+		"Zero NumberLiteral": 0, "Zero FnValue": 2,
 	} {
 		if got[k] != want {
 			t.Errorf("%s: %d mutants, want %d (%v)", k, got[k], want, got)

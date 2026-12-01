@@ -118,10 +118,11 @@ type collector struct {
 	parents   []ast.Node
 	names     map[string]int
 
-	feedsLog map[ast.Stmt]bool // statements of the current function that only feed logging
-	skip     map[ast.Node]bool // expressions not to mutate
-	terminal map[ast.Stmt]bool // statements that must stay terminating (terminalStmts)
-	fnSig    *types.Signature  // the function being walked, nil in a variable's initializer
+	feedsLog map[ast.Stmt]bool   // statements of the current function that only feed logging
+	skip     map[ast.Node]bool   // expressions not to mutate
+	terminal map[ast.Stmt]bool   // statements that must stay terminating (terminalStmts)
+	fnSig    *types.Signature    // the function being walked, nil in a variable's initializer
+	valued   map[*types.Var]bool // the package's variables declared with a value (packageVar)
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
@@ -530,9 +531,15 @@ func (c *collector) stmt(s ast.Stmt) {
 			add(to)
 		}
 		// The right side alone (x += y → x = y), but for a shift, whose
-		// count is of another type.
-		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN {
+		// count is of another type, and where it is the same: x &= 0 and
+		// x *= 0 of integers, x += y right after var x int (or string).
+		same := isInteger(lt) && (s.Tok == token.AND_ASSIGN || s.Tok == token.MUL_ASSIGN) && isZero(c.info.Types[s.Rhs[0]]) ||
+			(isInteger(lt) || allBasic(lt, types.IsString)) && (s.Tok == token.ADD_ASSIGN || s.Tok == token.OR_ASSIGN || s.Tok == token.XOR_ASSIGN) && c.zeroBefore(s, s.Lhs[0])
+		if s.Tok != token.SHL_ASSIGN && s.Tok != token.SHR_ASSIGN && !same {
 			add(token.ASSIGN)
+		}
+		if len(vs) == 0 {
+			return
 		}
 		st := c.newSite(skAssignOp, s)
 		st.orig = s.Tok
@@ -681,42 +688,109 @@ func basicsOf(t types.Type) ([]*types.Basic, bool) {
 	return nil, false
 }
 
-// termBasics returns the basic types of the terms of iface's embedded
-// elements (a superset of its type set when several restrict it), or false
-// for a term that is not basic.
+// termBasics returns the basic types of iface's type set, or false when it
+// can hold a type that is not basic, or any type.
 func termBasics(iface *types.Interface) ([]*types.Basic, bool) {
-	var out []*types.Basic
+	bs, only, restricted := typeSetBasics(iface)
+	return bs, only && restricted
+}
+
+// typeSetBasics returns the basic types of iface's type set, the
+// intersection of its embedded elements' (interface{ ~int | ~string; ~int }
+// is ~int); whether the set holds basic types only; and whether an element
+// restricts it at all (a method set does not).
+func typeSetBasics(iface *types.Interface) (bs []*types.Basic, only, restricted bool) {
 	for i := range iface.NumEmbeddeds() {
-		var terms []types.Type
+		var ebs []*types.Basic
+		eonly := true
+		basic := func(t types.Type) {
+			if b, ok := t.Underlying().(*types.Basic); ok {
+				ebs = append(ebs, b)
+			} else {
+				eonly = false
+			}
+		}
 		switch e := iface.EmbeddedType(i).(type) {
 		case *types.Union:
 			for j := range e.Len() {
-				terms = append(terms, e.Term(j).Type())
+				basic(e.Term(j).Type())
 			}
 		default:
 			if sub, ok := e.Underlying().(*types.Interface); ok {
-				bs, ok := termBasics(sub)
-				if !ok {
-					return nil, false
+				var r bool
+				if ebs, eonly, r = typeSetBasics(sub); !r {
+					continue
 				}
-				out = append(out, bs...)
-				continue
+			} else {
+				basic(e)
 			}
-			terms = append(terms, e)
 		}
-		for _, t := range terms {
-			b, ok := t.Underlying().(*types.Basic)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, b)
+		if !restricted {
+			bs, only, restricted = ebs, eonly, true
+			continue
 		}
+		bs = slices.DeleteFunc(bs, func(b *types.Basic) bool {
+			return !slices.ContainsFunc(ebs, func(x *types.Basic) bool { return x.Kind() == b.Kind() })
+		})
+		only = only || eonly // the intersection is within an element of basic types
 	}
-	return out, true
+	return bs, only, restricted
 }
 
 func isZero(tv types.TypeAndValue) bool {
 	return tv.Value != nil && tv.Value.Kind() != constant.Unknown && constant.Sign(tv.Value) == 0
+}
+
+// zeroBefore reports whether the statement before s, in its list, declares
+// the variable x with its zero value: var x int, x := 0, x := "".
+func (c *collector) zeroBefore(s ast.Stmt, x ast.Expr) bool {
+	id, ok := x.(*ast.Ident)
+	obj := c.info.Uses[id]
+	if !ok || obj == nil {
+		return false
+	}
+	var list []ast.Stmt
+	switch p := c.parent(0).(type) {
+	case *ast.BlockStmt:
+		list = p.List
+	case *ast.CaseClause:
+		list = p.Body
+	case *ast.CommClause:
+		list = p.Body
+	}
+	i := slices.Index(list, s)
+	if i < 1 {
+		return false
+	}
+	zero := func(e ast.Expr) bool {
+		tv := c.info.Types[e]
+		if tv.Value != nil && tv.Value.Kind() == constant.String {
+			return constant.StringVal(tv.Value) == ""
+		}
+		return isZero(tv)
+	}
+	switch prev := list[i-1].(type) {
+	case *ast.DeclStmt:
+		if gd, ok := prev.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+			for _, sp := range gd.Specs {
+				vs := sp.(*ast.ValueSpec)
+				for j, n := range vs.Names {
+					if c.info.Defs[n] == obj {
+						return len(vs.Values) == 0 || len(vs.Values) == len(vs.Names) && zero(vs.Values[j])
+					}
+				}
+			}
+		}
+	case *ast.AssignStmt:
+		if prev.Tok == token.DEFINE && len(prev.Lhs) == len(prev.Rhs) {
+			for j, l := range prev.Lhs {
+				if lid, ok := l.(*ast.Ident); ok && c.info.Defs[lid] == obj {
+					return zero(prev.Rhs[j])
+				}
+			}
+		}
+	}
+	return false
 }
 
 var (
@@ -870,7 +944,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 // one returned beside an error that is not nil.
 func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 	c.needs = nil
-	if x.Type == nil || len(x.Elts) == 0 || c.besideError(x) {
+	if x.Type == nil || len(x.Elts) == 0 || c.besideError(x) || c.zeroElements(x, tv.Type) {
 		return
 	}
 	for up := 0; ; up++ {
@@ -892,6 +966,38 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 	s.typ = typ
 	// The type as typeExpr writes it: [...]T{a, b} is a [2]T.
 	c.addVariants(s, x, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}"})
+}
+
+// zeroElements reports whether x, of a struct or an array type t, gives its
+// elements their zero values (S{X: 0}, [2]string{"", ""}): it is t{}.
+func (c *collector) zeroElements(x *ast.CompositeLit, t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Struct, *types.Array:
+	default:
+		return false // a slice or a map has a length
+	}
+	for _, e := range x.Elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			e = kv.Value
+		}
+		tv := c.info.Types[e]
+		switch {
+		case tv.IsNil():
+		case tv.Value == nil:
+			return false
+		case tv.Value.Kind() == constant.String:
+			if constant.StringVal(tv.Value) != "" {
+				return false
+			}
+		case tv.Value.Kind() == constant.Bool:
+			if constant.BoolVal(tv.Value) {
+				return false
+			}
+		case !isZero(tv):
+			return false
+		}
+	}
+	return true
 }
 
 var pureBuiltins = map[string]bool{"len": true, "cap": true, "min": true, "max": true, "real": true, "imag": true, "complex": true}
@@ -1296,7 +1402,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 			if tv := c.info.Types[r.Results[0]]; len(r.Results) == 1 && tv.Value != nil {
 				taken = append(taken, tv.Value)
 				for _, v := range c.literalVariants(r.Results[0], tv) {
-					if !c.opts.ExcludeMutators[v.mutator] {
+					if !c.opts.ExcludeMutators[v.mutator] && !c.ignores(r.Results[0], v.mutator) {
 						taken = append(taken, literalValue(v.text))
 					}
 				}

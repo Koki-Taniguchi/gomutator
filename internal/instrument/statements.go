@@ -274,8 +274,8 @@ func isError(t types.Type) bool {
 // notNilError reports whether the error x, returned by the return statement
 // that is c's innermost parent, is not nil: a new one (errors.New,
 // fmt.Errorf, a composite literal or its address), a package-level variable
-// (a sentinel such as io.EOF), or any error returned inside if v != nil for
-// an error v.
+// with a value (a sentinel such as io.EOF), or an error made of v returned
+// inside if v != nil for an error v (v, fmt.Errorf("...: %w", v)).
 func (c *collector) notNilError(x ast.Expr) bool {
 	switch x := ast.Unparen(x).(type) {
 	case *ast.CompositeLit:
@@ -304,31 +304,81 @@ func (c *collector) notNilError(x ast.Expr) bool {
 		case nil, *ast.FuncDecl, *ast.FuncLit:
 			return false
 		case *ast.IfStmt:
-			if c.parent(up-1) == p.Body && c.checksNotNil(p.Cond) {
+			if c.parent(up-1) == p.Body && slices.ContainsFunc(c.notNilChecked(p.Cond), func(v types.Object) bool { return c.mentions(x, v) }) {
 				return true
 			}
 		}
 	}
 }
 
+// packageVar reports whether id is a package-level variable that is not
+// nil: one of another package (a sentinel such as io.EOF), or one of this
+// package declared with a value.
 func (c *collector) packageVar(id *ast.Ident) bool {
 	v, ok := c.info.Uses[id].(*types.Var)
-	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
+		return false
+	}
+	if v.Pkg() != c.pkg.Types {
+		return true
+	}
+	if c.valued == nil {
+		c.valued = map[*types.Var]bool{}
+		for _, f := range c.pkg.Files {
+			for _, d := range f.AST.Decls {
+				if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+					for _, sp := range gd.Specs {
+						vs := sp.(*ast.ValueSpec)
+						for _, n := range vs.Names {
+							if w, ok := c.info.Defs[n].(*types.Var); ok {
+								c.valued[w] = len(vs.Values) > 0
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return c.valued[v]
 }
 
-// checksNotNil reports whether cond holds only where an error is not nil
-// (err != nil, or a && with it).
-func (c *collector) checksNotNil(cond ast.Expr) bool {
+// notNilChecked returns the errors that cond holds only where they are not
+// nil (err != nil, or a && with it).
+func (c *collector) notNilChecked(cond ast.Expr) []types.Object {
 	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
 	switch {
 	case !ok:
-		return false
+		return nil
 	case b.Op == token.LAND:
-		return c.checksNotNil(b.X) || c.checksNotNil(b.Y)
+		return append(c.notNilChecked(b.X), c.notNilChecked(b.Y)...)
 	case b.Op == token.NEQ:
-		return c.info.Types[b.Y].IsNil() && isError(c.info.TypeOf(b.X)) || c.info.Types[b.X].IsNil() && isError(c.info.TypeOf(b.Y))
+		x, y := b.X, b.Y
+		if c.info.Types[x].IsNil() {
+			x, y = y, x
+		}
+		if !c.info.Types[y].IsNil() || !isError(c.info.TypeOf(x)) {
+			return nil
+		}
+		switch x := ast.Unparen(x).(type) {
+		case *ast.Ident:
+			return []types.Object{c.info.Uses[x]}
+		case *ast.SelectorExpr:
+			return []types.Object{c.info.Uses[x.Sel]}
+		}
 	}
-	return false
+	return nil
+}
+
+// mentions reports whether e refers to v.
+func (c *collector) mentions(e ast.Expr, v types.Object) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && v != nil && c.info.Uses[id] == v {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // notOtherCase drops the variants of a literal in a switch's case list that

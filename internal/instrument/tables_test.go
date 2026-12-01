@@ -411,10 +411,11 @@ func Init(f func() error) error {
 }
 
 // TestLiteralsBesideErrors: a literal returned with an error that is not nil
-// (a new one, a package-level variable, any inside if err != nil) is not
-// mutated: a caller that checks the error does not look at it. Beside an
-// error that may be nil, a nil error or a bool, it is; so is the count of an
-// io method (Read), which holds with the error.
+// (a new one, a package-level variable with a value, one made of err inside
+// if err != nil) is not mutated: a caller that checks the error does not
+// look at it. Beside an error that may be nil (a variable without a value,
+// another error than the one checked), a nil error or a bool, it is; so is
+// the count of an io method (Read), which holds with the error.
 func TestLiteralsBesideErrors(t *testing.T) {
 	res := instrumentSrc(t, `package p
 
@@ -472,6 +473,17 @@ func (R) Read(p []byte) (int, error) {
 	}
 	return 0, nil
 }
+
+var errUnset error
+
+func Unset() (int, error) { return 7, errUnset }
+
+func Other(a, b error) (int, error) {
+	if a != nil {
+		return 8, b
+	}
+	return 9, nil
+}
 `, nil)
 	byLine := map[int]int{}
 	for _, m := range res.Mutants {
@@ -480,7 +492,7 @@ func (R) Read(p []byte) (int, error) {
 			byLine[m.Line]++
 		}
 	}
-	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true, 53: true} {
+	for line, want := range map[int]bool{14: false, 17: false, 20: true, 25: true, 31: false, 35: true, 38: false, 40: true, 53: true, 60: true, 64: true} {
 		if (byLine[line] > 0) != want {
 			t.Errorf("line %d: %d literal mutants, want some: %v", line, byLine[line], want)
 		}
@@ -511,8 +523,8 @@ func TestStartingIn(t *testing.T) {
 }
 
 // TestGenericOperators: in generic code, an operator is mutated when the
-// replacement is valid for every type of the type set; FnValue returns
-// values of every type of it.
+// replacement is valid for every type of the type set (the intersection of
+// its elements); FnValue returns values of every type of it.
 func TestGenericOperators(t *testing.T) {
 	got := mutantsOf(instrumentSrc(t, `package p
 
@@ -534,6 +546,13 @@ func Quo[T ~int | ~float64](a, b T) T { return a / b }
 func Bits[T interface{ ~uint8; Stringer }](a, b T) T { return a & b }
 
 func Words[T ~string](a, b T) T { return a + b }
+
+func Both[T interface {
+	~int | ~string
+	~int
+}](a, b T) T {
+	return a - b
+}
 `, nil))
 	var ops []string
 	for k := range got {
@@ -542,7 +561,7 @@ func Words[T ~string](a, b T) T { return a + b }
 		}
 	}
 	sort.Strings(ops)
-	want := "[Bits|BitwiseOperator|a & b|a | b Quo|ArithmeticOperator|a / b|a * b Rem|ArithmeticOperator|a % b|a * b]"
+	want := "[Bits|BitwiseOperator|a & b|a | b Both|ArithmeticOperator|a - b|a + b Quo|ArithmeticOperator|a / b|a * b Rem|ArithmeticOperator|a % b|a * b]"
 	if fmt.Sprint(ops) != want {
 		t.Errorf("operators:\n%v\nwant:\n%s", ops, want)
 	}
@@ -580,7 +599,8 @@ func TestLogicalOperands(t *testing.T) {
 
 // TestAssignmentOperators: a compound assignment's operator swapped as the
 // binary operator's would be, and the right side alone (x += y → x = y),
-// but for a shift; nothing that does not fit the types.
+// but for a shift and where it is the same (x &= 0, x *= 0 of an integer,
+// right after var n int or t := ""); nothing that does not fit the types.
 func TestAssignmentOperators(t *testing.T) {
 	got := mutantsOf(instrumentSrc(t, `package p
 
@@ -595,6 +615,18 @@ func F(x, y int, f float64, s string, u uint) {
 	f /= 2
 	s += "a"
 	x *= 0
+	f *= 0
+	x &= 0
+}
+
+func G(y int, f float64, s string) (int, string, float64) {
+	var n int
+	n += y
+	t := ""
+	t += s
+	z := 0.0
+	z += f
+	return n, t, z
 }
 `, nil))
 	var as []string
@@ -604,7 +636,7 @@ func F(x, y int, f float64, s string, u uint) {
 		}
 	}
 	sort.Strings(as)
-	want := "[f /= 2|f *= 2 f /= 2|f = 2 s += \"a\"|s = \"a\" x %= y|x *= y x %= y|x = y x &= y|x = y x &= y|x |= y x &^= y|x &= y x &^= y|x = y x *= 0|x = 0 x <<= u|x >>= u x >>= u|x <<= u x ^= y|x = y x ^= y|x |= y x |= y|x &= y x |= y|x = y]"
+	want := "[f *= 0|f = 0 f /= 2|f *= 2 f /= 2|f = 2 n += y|n -= y s += \"a\"|s = \"a\" x %= y|x *= y x %= y|x = y x &= 0|x |= 0 x &= y|x = y x &= y|x |= y x &^= y|x &= y x &^= y|x = y x <<= u|x >>= u x >>= u|x <<= u x ^= y|x = y x ^= y|x |= y x |= y|x &= y x |= y|x = y z += f|z -= f z += f|z = f]"
 	if fmt.Sprint(as) != want {
 		t.Errorf("assignments:\n%v\nwant:\n%s", as, want)
 	}
@@ -634,7 +666,8 @@ func TestFloatLiterals(t *testing.T) {
 // TestCompositeLiterals: a composite literal with elements and a type
 // written out is emptied, as its type is written ([...]T{a, b} → [2]T{});
 // not under &, not with its type elided, not beside an error that is not
-// nil. Sites inside it stay.
+// nil, not a struct or an array of zero values (the same value; a slice of
+// them has a length). Sites inside it stay.
 func TestCompositeLiterals(t *testing.T) {
 	got := mutantsOf(instrumentSrc(t, `package p
 
@@ -652,7 +685,9 @@ func F(a, b int) (int, error) {
 		return 0, errors.New("x")
 	}
 	_ = []int{}
-	return len(xs) + len(m) + len(ts) + p.X + len(arr) + T{X: 3}.X, nil
+	zs := []int{0}
+	z := T{X: 0}.X + len([2]string{"", ""}[0])
+	return len(xs) + len(m) + len(ts) + p.X + len(arr) + T{X: 3}.X + len(zs) + z, nil
 }
 `, nil))
 	var cl []string
@@ -662,7 +697,7 @@ func F(a, b int) (int, error) {
 		}
 	}
 	sort.Strings(cl)
-	want := `[T{X: 3}|T{} [...]string{"a", "b"}|[2]string{} []T{{X: 1}}|[]T{} []int{a + b}|[]int{} map[string]int{"a": 1}|map[string]int{}]`
+	want := `[T{X: 3}|T{} [...]string{"a", "b"}|[2]string{} []T{{X: 1}}|[]T{} []int{0}|[]int{} []int{a + b}|[]int{} map[string]int{"a": 1}|map[string]int{}]`
 	if fmt.Sprint(cl) != want {
 		t.Errorf("composite literals:\n%v\nwant:\n%s", cl, want)
 	}
