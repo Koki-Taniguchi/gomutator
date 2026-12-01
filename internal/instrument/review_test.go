@@ -192,6 +192,36 @@ func F() string { return strings.TrimPrefix(pair()) }
 	}
 }
 
+// TestHiddenPredeclaredNames: a site whose type is written with a
+// predeclared name that a declaration hides there is left out; the
+// instrumented file compiles.
+func TestHiddenPredeclaredNames(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func F(x int) int {
+	type int = string
+	return x + x
+}
+
+func G(a, b bool) bool {
+	type bool = int
+	return a && b
+}
+
+func H(x int) int { return x + x }
+`, nil))
+	var sites []string
+	for k := range got {
+		if strings.Contains(k, "|ArithmeticOperator|") || strings.Contains(k, "|LogicalOperator|") {
+			sites = append(sites, strings.Split(k, "|")[0])
+		}
+	}
+	slices.Sort(sites)
+	if fmt.Sprint(slices.Compact(sites)) != "[H]" {
+		t.Errorf("operator sites in %v, want H only", sites)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.

@@ -35,7 +35,15 @@ func (c *collector) typeExpr(t types.Type, pos token.Pos) (s string, needs []str
 func (c *collector) nameable(t types.Type, pos token.Pos) bool {
 	switch t := t.(type) {
 	case *types.Basic:
-		return t.Info()&types.IsUntyped == 0
+		if t.Info()&types.IsUntyped != 0 {
+			return false
+		}
+		if t.Kind() == types.UnsafePointer {
+			return true // unsafe.Pointer, of a package
+		}
+		// The predeclared name, unless a declaration hides it there.
+		_, o := c.scopeAt(pos).LookupParent(t.Name(), pos)
+		return o == types.Universe.Lookup(t.Name())
 	case *types.Alias:
 		return c.objNameable(t.Obj(), pos) && c.allNameable(t.TypeArgs().Types(), pos)
 	case *types.Named:
@@ -102,10 +110,7 @@ func (c *collector) allNameable(ts iter.Seq[types.Type], pos token.Pos) bool {
 
 func (c *collector) objNameable(obj *types.TypeName, pos token.Pos) bool {
 	p := obj.Pkg()
-	if p == nil {
-		return true // universe: error, comparable, any
-	}
-	if p == c.pkg.Types {
+	if p == nil || p == c.pkg.Types { // the universe's (error, any) or the package's: by its name
 		_, o := c.scopeAt(pos).LookupParent(obj.Name(), pos)
 		return o == obj
 	}
