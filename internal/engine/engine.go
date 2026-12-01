@@ -477,7 +477,9 @@ func (e *engine) hashLocalDeps() error {
 		}
 		names := slices.Clone(p.EmbedFiles)
 		for _, de := range ents {
-			if de.Type().IsRegular() {
+			// A symbolic link counts by the file it links to (os.Stat
+			// follows it); directories and broken links are no input.
+			if st, err := os.Stat(filepath.Join(p.Dir, de.Name())); err == nil && st.Mode().IsRegular() {
 				names = append(names, de.Name())
 			}
 		}

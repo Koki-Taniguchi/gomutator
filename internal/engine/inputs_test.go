@@ -303,6 +303,21 @@ func TestLocalDeps(t *testing.T) {
 	if modOf()[local.ImportPath] == withAsm[local.ImportPath] {
 		t.Error("an edit to the assembly: the same hash")
 	}
+	// A file that is a symbolic link counts by what it links to.
+	target := filepath.Join(t.TempDir(), "impl.go")
+	if err := os.WriteFile(target, []byte("package lib\n\nfunc V() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "impl.go")); err != nil {
+		t.Skip("no symbolic links:", err)
+	}
+	linked := modOf()
+	if err := os.WriteFile(target, []byte("package lib\n\nfunc V() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if modOf()[local.ImportPath] == linked[local.ImportPath] {
+		t.Error("an edit to a linked file: the same hash")
+	}
 	local.Dir = filepath.Join(dir, "missing")
 	if err := (&engine{root: dir, snap: newSnapshot(), next: newSnapshot(), modOf: map[string]string{}, localDeps: []*listPkg{local}}).hashLocalDeps(); err == nil {
 		t.Error("a directory that is gone: no error")
