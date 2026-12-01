@@ -1,10 +1,12 @@
 package rtsrc
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +166,214 @@ func TestFlushFailsWithoutDirectory(t *testing.T) {
 	b, _ := os.ReadFile(out)
 	if !strings.HasSuffix(string(b), "E\n") {
 		t.Errorf("records lack the end marker:\n%s", b)
+	}
+}
+
+// reset restores the runtime's state after the test.
+func reset(t *testing.T) {
+	t.Helper()
+	dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas := Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit
+	t.Cleanup(func() {
+		Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit = dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas
+		actHits.Store(0)
+	})
+}
+
+// TestConfigure: what the environment sets up.
+func TestConfigure(t *testing.T) {
+	reset(t)
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	t.Setenv("GOMUTATOR_MODE", "dry")
+	t.Setenv("GOMUTATOR_OUT", out)
+	t.Setenv("GOMUTATOR_CHILD", "")
+	t.Setenv("GOMUTATOR_ACTIVE", "p/a#b.go#7")
+	t.Setenv("GOMUTATOR_HITLIMIT", "500")
+	order, recs = nil, map[string][]entry{}
+	configure()
+	if !Dry || epoch.Load() != 1 || !slices.Equal(order, []string{""}) || child != nil || os.Getenv("GOMUTATOR_CHILD") != "1" {
+		t.Errorf("dry run: Dry %v, epoch %d, order %q, child %v, GOMUTATOR_CHILD %q", Dry, epoch.Load(), order, child, os.Getenv("GOMUTATOR_CHILD"))
+	}
+	if activeFile != "p/a#b.go" || activeLocal != 7 || hitLimit != 500 {
+		t.Errorf("active %q #%d, limit %d", activeFile, activeLocal, hitLimit)
+	}
+
+	// A process the tests started writes its records as they come, credited
+	// to the tests running in its parent.
+	t.Setenv("GOMUTATOR_CREDIT", "TestA"+creditSep+"TestB/")
+	t.Setenv("GOMUTATOR_ACTIVE", "p/a.go#x")
+	activeFile, activeLocal = "", -1
+	configure()
+	if child == nil {
+		t.Fatal("no records file for the process")
+	}
+	f := Register("p/p.go", 2, 1)
+	f.V(1, 1)
+	f.I(1)
+	f.S(0)
+	Enter(newT("TestC")) // the parent's tests are what counts
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out + ".child." + strconv.Itoa(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); !strings.HasPrefix(got, "T TestA\nT TestB/\nF ") || !strings.HasSuffix(got, " p/p.go\nH "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 1 1\nI "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 1 1\nS "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 0 1\n") {
+		t.Errorf("records of the process:\n%s", got)
+	}
+	if activeFile != "" {
+		t.Errorf("a malformed GOMUTATOR_ACTIVE set %q", activeFile)
+	}
+
+	// Without a records file, the process runs on and records nothing.
+	child = nil
+	t.Setenv("GOMUTATOR_OUT", filepath.Join(t.TempDir(), "missing", "dry.txt"))
+	configure()
+	if child != nil {
+		t.Error("a records file in a missing directory")
+	}
+}
+
+// TestSwitching: which mutant a site runs, and when a function runs its
+// uninstrumented copy.
+func TestSwitching(t *testing.T) {
+	reset(t)
+	Dry, activeFile, activeLocal, noTwin = false, "p/p.go", 5, false
+	f := Register("p/p.go", 10, 0)
+	other := Register("p/q.go", 10, 0)
+	for _, c := range []struct {
+		f    *File
+		b, n int
+		want int
+	}{
+		{f, 3, 2, 0}, {f, 4, 2, 2}, {f, 5, 1, 1}, {f, 5, 3, 1}, {f, 6, 2, 0}, {other, 4, 2, 0},
+	} {
+		if got := c.f.V(c.b, c.n); got != c.want {
+			t.Errorf("V(%d, %d): %d, want %d", c.b, c.n, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		f      *File
+		lo, hi int
+		want   bool
+	}{
+		{f, 0, 5, true}, {f, 5, 6, false}, {f, 0, 6, false}, {f, 6, 9, true}, {other, 0, 9, true},
+	} {
+		if got := c.f.Off(c.lo, c.hi); got != c.want {
+			t.Errorf("Off(%d, %d): %v", c.lo, c.hi, got)
+		}
+	}
+	noTwin = true
+	if f.Off(0, 1) {
+		t.Error("copies off: Off")
+	}
+	noTwin, Dry = false, true
+	if f.Off(0, 1) {
+		t.Error("dry run: Off")
+	}
+	// Outside the dry run, nothing is recorded.
+	Dry = false
+	f.I(5)
+	f.S(0)
+}
+
+// TestHitLimit: the active mutant stops the binary once it ran past the
+// limit.
+func TestHitLimit(t *testing.T) {
+	reset(t)
+	code := -1
+	exit = func(c int) { code = c }
+	Dry, activeFile, activeLocal, hitLimit = false, "p/p.go", 0, 3
+	f := Register("p/p.go", 1, 0)
+	for range 3 {
+		f.V(0, 1)
+	}
+	if code != -1 {
+		t.Fatalf("exit %d within the limit", code)
+	}
+	f.V(0, 1)
+	if code != HitLimitExit {
+		t.Errorf("exit %d past the limit", code)
+	}
+	hitLimit, code = 0, -1
+	for range 10 {
+		f.V(0, 1)
+	}
+	if code != -1 {
+		t.Errorf("exit %d without a limit", code)
+	}
+}
+
+// TestInfectionsAndScopes: a test's infections and scope entries are
+// recorded once.
+func TestInfectionsAndScopes(t *testing.T) {
+	reset(t)
+	f := dry(t)
+	a := newT("TestA")
+	Enter(a)
+	f.I(2)
+	f.I(2)
+	f.S(0)
+	f.S(0)
+	a.finish()
+	mu.Lock()
+	got := fmt.Sprint(recs["TestA"])
+	mu.Unlock()
+	if got != "[{73 0 2 1} {83 0 0 1}]" {
+		t.Errorf("records %s", got)
+	}
+}
+
+// TestExamples: examples, which have no *testing.T, are credited one at a
+// time.
+func TestExamples(t *testing.T) {
+	reset(t)
+	f := dry(t)
+	EnterName("ExampleA")
+	f.V(1, 1)
+	EnterName("ExampleB")
+	f.V(2, 1)
+	for local, want := range map[int]string{1: "ExampleA,ExampleA/", 2: "ExampleB,ExampleB/"} {
+		if got := strings.Join(credited(local), ","); got != want {
+			t.Errorf("hit %d credited to %q, want %q", local, got, want)
+		}
+	}
+	Dry = false
+	EnterName("ExampleC")
+	if running["ExampleC"] != 0 {
+		t.Error("an example entered outside the dry run")
+	}
+}
+
+type fakeM int
+
+func (m fakeM) Run() int { return int(m) }
+
+// TestRun: Run runs the tests and, in the dry run, writes the records; a
+// run whose records cannot be written fails.
+func TestRun(t *testing.T) {
+	reset(t)
+	dry(t)
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	t.Setenv("GOMUTATOR_OUT", out)
+	if code := Run(fakeM(0)); code != 0 {
+		t.Errorf("exit %d", code)
+	}
+	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "E\n") {
+		t.Errorf("records %q, %v", b, err)
+	}
+	if code := Run(fakeM(3)); code != 3 {
+		t.Errorf("failing tests: exit %d", code)
+	}
+	t.Setenv("GOMUTATOR_OUT", "")
+	if code := Run(fakeM(0)); code != 1 {
+		t.Errorf("no GOMUTATOR_OUT: exit %d", code)
+	}
+	if code := Run(fakeM(2)); code != 2 {
+		t.Errorf("no GOMUTATOR_OUT, failing tests: exit %d", code)
+	}
+	Dry = false
+	if code := Run(fakeM(0)); code != 0 {
+		t.Errorf("a mutant run: exit %d", code)
 	}
 }

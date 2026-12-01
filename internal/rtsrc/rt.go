@@ -71,6 +71,8 @@ var (
 	hadSub  = map[string]bool{} // top-level tests that started a subtest
 
 	child *os.File // a process the tests started: where its records go
+
+	exit = os.Exit // a variable for the tests
 )
 
 // creditSep separates the tests of GOMUTATOR_CREDIT.
@@ -99,7 +101,11 @@ type entry struct {
 	n     int32
 }
 
-func init() {
+func init() { configure() }
+
+// configure sets the runtime up from the environment (see the package
+// documentation).
+func configure() {
 	if os.Getenv("GOMUTATOR_MODE") == "dry" {
 		Dry = true
 		epoch.Store(1)
@@ -244,7 +250,7 @@ func add(kind byte, file int32, local, n int) {
 func act(k int) int {
 	if hitLimit > 0 && actHits.Add(1) > hitLimit {
 		_, _ = os.Stderr.WriteString("gomutator: hit limit exceeded\n") // the exit code tells the same
-		os.Exit(HitLimitExit)
+		exit(HitLimitExit)
 	}
 	return k
 }
