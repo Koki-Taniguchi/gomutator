@@ -436,6 +436,20 @@ func TestTestBinaryFlags(t *testing.T) {
 	}
 }
 
+// TestBuildFlags: the test binaries build with the overlay, without vet,
+// into a directory of the cache, every compile error reported (-e), with
+// the build tags given; a site that does not compile is left out and its
+// package built again.
+func TestBuildFlags(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.compileError = "Add ArithmeticOperator a - b"
+	f.mustRun(func(c *Config) { c.Tags = "integration" })
+	want := "buildargs -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e -tags integration example.com/m/calc"
+	if got := f.ran("buildargs "); len(got) != 2 || got[0] != want || got[1] != want {
+		t.Errorf("builds:\n%s\nwant twice:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
 // TestRunOptions: what the configuration passes to the instrumentation and
 // to the test binaries.
 func TestRunOptions(t *testing.T) {

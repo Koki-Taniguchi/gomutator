@@ -274,6 +274,7 @@ func (f *fakeModule) build(args []string) (stderr string) {
 		}
 	}
 	f.record("build " + strings.Join(pkgs, " "))
+	f.record("buildargs " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
 	out, rel := f.rejected()
 	for _, ip := range pkgs {
 		if out != "" && path.Dir(rel) == strings.TrimPrefix(ip, fakeModPath+"/") {
