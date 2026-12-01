@@ -1258,16 +1258,16 @@ func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		switch {
-		case x.Kind == token.INT:
-			return c.numberVariants(e, tv)
-		case x.Kind == token.FLOAT:
+		case x.Kind == token.INT || x.Kind == token.FLOAT:
+			// By the number's type, not by how it is written: 255.0 as a
+			// uint8 is an integer, 100000000 as a float32 a float.
 			switch tv.Value.Kind() {
-			case constant.Int: // 255.0 as a uint8
+			case constant.Int:
 				return c.numberVariants(e, tv)
 			case constant.Float:
 				return floatVariants(tv)
 			}
-			return nil // 1.5 as a complex128
+			return nil // 1 or 1.5 as a complex128
 		case x.Kind != token.STRING || c.messageArg(e):
 			return nil
 		case constant.StringVal(tv.Value) == "":

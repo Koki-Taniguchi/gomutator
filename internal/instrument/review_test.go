@@ -222,6 +222,32 @@ func H(x int) int { return x + x }
 	}
 }
 
+// TestNumbersByType: a number literal's variants are those of its type, not
+// of how it is written: 100000000 as a float32 is a float (100000001 rounds
+// back to it), 1 as a complex128 a complex value (none).
+func TestNumbersByType(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+func F() float32 { return 100000000 }
+
+func G() complex128 { return 1 }
+
+func H() float64 { return 1 }
+
+func I() float64 { return 1000000000000000000000 }
+`, nil))
+	var ms []string
+	for k := range got {
+		if strings.Contains(k, "|NumberLiteral|") {
+			ms = append(ms, k)
+		}
+	}
+	slices.Sort(ms)
+	if fmt.Sprint(ms) != "[H|NumberLiteral|1|0.0 H|NumberLiteral|1|2.0]" {
+		t.Errorf("number variants %v", ms)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.
