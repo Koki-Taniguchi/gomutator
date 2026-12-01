@@ -32,7 +32,7 @@ func (c *Changes) Touches(file string, start, end int) bool {
 	return false
 }
 
-var hunk = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+var hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // Diff returns the changes of the working tree in dir against ref, including
 // untracked files.
@@ -49,11 +49,10 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 	// -z: the names as they are, not quoted.
 	cmd = exec.CommandContext(ctx, "git", "ls-files", "-z", "--others", "--exclude-standard")
 	cmd.Dir = dir
-	if out, err := cmd.Output(); err == nil {
-		for l := range strings.SplitSeq(string(out), "\x00") {
-			if l != "" {
-				c.Whole[l] = true
-			}
+	out, _ = cmd.Output() // none if it fails: no file counts as untracked
+	for l := range strings.SplitSeq(string(out), "\x00") {
+		if l != "" {
+			c.Whole[l] = true
 		}
 	}
 	return c, nil
@@ -63,10 +62,17 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 func Parse(diff []byte) *Changes {
 	c := &Changes{Ranges: map[string][][2]int{}, Whole: map[string]bool{}}
 	file := ""
+	left := 0 // lines of the hunk still to come: changed lines, whatever they start with
 	sc := bufio.NewScanner(bytes.NewReader(diff))
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for sc.Scan() {
 		line := sc.Text()
+		if left > 0 {
+			if !strings.HasPrefix(line, "\\") { // "\ No newline at end of file"
+				left--
+			}
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "+++ "):
 			// git ends a name with a space in it with a tab.
@@ -77,16 +83,24 @@ func Parse(diff []byte) *Changes {
 			if uq, err := strconv.Unquote(file); err == nil {
 				file = uq
 			}
-		case strings.HasPrefix(line, "@@ "):
+		default:
 			m := hunk.FindStringSubmatch(line)
-			if m == nil || file == "" {
+			if m == nil {
 				continue
 			}
-			start, _ := strconv.Atoi(m[1])
-			n := 1
-			if m[2] != "" {
-				n, _ = strconv.Atoi(m[2])
+			count := func(s string) int { // a count left out is 1
+				if s == "" {
+					return 1
+				}
+				n, _ := strconv.Atoi(s)
+				return n
 			}
+			n := count(m[3])
+			left = count(m[1]) + n
+			if file == "" {
+				continue
+			}
+			start, _ := strconv.Atoi(m[2])
 			if n == 0 {
 				// Lines removed after line start: the code around the gap changed.
 				c.Ranges[file] = append(c.Ranges[file], [2]int{start, start + 1})

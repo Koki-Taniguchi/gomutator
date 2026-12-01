@@ -16,33 +16,54 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	diff := `diff --git a.go a.go
+	diff := `@@ -1 +1 @@
+-before any file
++before any file
+diff --git a.go a.go
 --- a.go
 +++ a.go
 @@ -3 +3 @@ func F() {
 -	return 1
+\ No newline at end of file
 +	return 2
-@@ -10,2 +10,0 @@ func G() {
+@@ -10,2 +10,1 @@ func G() {
+--- removed, as if a file name
+-	b
++++ added, as if a file name
 @@ -20,0 +19,3 @@
 +x
-+y
++` + strings.Repeat("y", 100_000) + `
 +z
 diff --git old.go old.go
 --- old.go
 +++ /dev/null
 @@ -1,3 +0,0 @@
+-1
+-2
+-3
 `
 	c := Parse([]byte(diff))
+	if len(c.Ranges) != 1 || len(c.Ranges["a.go"]) != 3 {
+		t.Errorf("ranges %v", c.Ranges)
+	}
 	for _, tc := range []struct {
 		start, end int
 		want       bool
-	}{{3, 3, true}, {4, 9, false}, {10, 10, true}, {11, 11, true}, {12, 18, false}, {21, 30, true}, {22, 30, false}} {
+	}{{3, 3, true}, {4, 9, false}, {10, 10, true}, {11, 18, false}, {21, 30, true}, {22, 30, false}} {
 		if got := c.Touches("a.go", tc.start, tc.end); got != tc.want {
 			t.Errorf("Touches(%d, %d) = %v", tc.start, tc.end, got)
 		}
 	}
 	if len(c.Ranges["old.go"]) != 0 || len(c.Ranges["/dev/null"]) != 0 {
 		t.Errorf("deleted file has ranges: %v", c.Ranges)
+	}
+}
+
+// TestTouchesWhole: every line of an untracked file is changed.
+func TestTouchesWhole(t *testing.T) {
+	c := &Changes{Whole: map[string]bool{"new.go": true}}
+	if !c.Touches("new.go", 5, 6) || c.Touches("old.go", 5, 6) {
+		t.Error("untracked file")
 	}
 }
 
@@ -146,7 +167,7 @@ func TestDiff(t *testing.T) {
 	if fmt.Sprint(c.Ranges) != "map[a b.go:[[1 1]] a.go:[[2 2] [5 5]] 日本.go:[[1 1]]]" || fmt.Sprint(c.Whole) != "map[new.go:true 新 規.go:true]" {
 		t.Errorf("ranges %v, whole %v", c.Ranges, c.Whole)
 	}
-	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") {
+	if _, err := Diff(context.Background(), dir, "nope"); err == nil || !strings.Contains(err.Error(), "git diff nope") || !strings.Contains(err.Error(), "fatal:") {
 		t.Errorf("unknown ref: %v", err)
 	}
 }
