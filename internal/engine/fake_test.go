@@ -172,8 +172,14 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 		b, _ := json.Marshal(env)
 		return b, nil, nil
 	case "list":
+		if i := slices.Index(args, "-tags"); i >= 0 {
+			f.record("tags list " + args[i+1])
+		}
 		return f.list(args[1:]), nil, nil
 	case "test":
+		if i := slices.Index(args, "-tags"); i >= 0 {
+			f.record("tags test " + args[i+1])
+		}
 		if out := f.build(args[1:]); out != "" {
 			return nil, []byte(out), errors.New("exit status 1")
 		}

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -157,10 +158,14 @@ func TestCompileErrorRun(t *testing.T) {
 	if got := f.ran("build"); len(got) != 2 {
 		t.Errorf("builds %v", got)
 	}
-	// The next run knows: no failed build first.
-	f.mustRun(func(c *Config) { c.NoCache = false })
-	if got := f.ran("build"); len(got) > 1 {
+	// The next run that builds knows: no failed build first.
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	again := f.mustRun(nil)
+	if got := f.ran("build"); len(got) != 1 {
 		t.Errorf("builds after the site was left out: %v", got)
+	}
+	if s := status(again, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+		t.Errorf("the rejected site, next run: %s", s)
 	}
 }
 
@@ -389,6 +394,27 @@ func TestRunOptions(t *testing.T) {
 			t.Errorf("an excluded mutator: %s %s", m.Func, m.Replacement)
 		}
 	}
+	if got := fmt.Sprint(f.ran("tags")); got != "[tags list integration tags test integration]" {
+		t.Errorf("build tags: %s", got)
+	}
+}
+
+// TestNewEngineDefaults: what a configuration leaves out, and the
+// environment the test binaries inherit without the runtime's variables.
+func TestNewEngineDefaults(t *testing.T) {
+	t.Setenv("GOMUTATOR_ACTIVE", "p/p.go#1")
+	e := newEngine(Config{})
+	if e.cfg.Jobs != runtime.GOMAXPROCS(0) || fmt.Sprint(e.cfg.Patterns) != "[./...]" || e.log == nil || e.goRun == nil || e.runBin == nil || e.diff == nil || e.importer == nil {
+		t.Errorf("defaults: %+v", e.cfg)
+	}
+	for _, kv := range e.env {
+		if strings.HasPrefix(kv, "GOMUTATOR_") {
+			t.Errorf("inherited %s", kv)
+		}
+	}
+	if e := newEngine(Config{Jobs: 3, Patterns: []string{"./p"}}); e.cfg.Jobs != 3 || fmt.Sprint(e.cfg.Patterns) != "[./p]" {
+		t.Errorf("given: %+v", e.cfg)
+	}
 }
 
 // TestMissingOverlaysRun: instrumentation reused from the cache whose
@@ -527,5 +553,44 @@ func TestRunOutsideModule(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	if _, err := Run(context.Background(), Config{Dir: dir}); err == nil || !strings.Contains(err.Error(), "is not inside a Go module") {
 		t.Errorf("error %v", err)
+	}
+}
+
+// TestLinkedPackagesRun: a package of the module that only the tests of
+// the packages given link is probed, not mutated; --serial and --serial-on
+// keep runs from overlapping.
+func TestLinkedPackagesRun(t *testing.T) {
+	util := &fakePkg{
+		src:   map[string]string{"util.go": "package util\n\nfunc Twice(x int) int { return x * 2 }\n", "util_test.go": "package util\n\nimport \"testing\"\n\nfunc TestTwice(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestTwice": {"Twice"}},
+	}
+	p := calc()
+	p.links = []string{"util"}
+	p.calls["TestAdd"] = []string{"Add", "Twice"}
+	f := newFake(t, map[string]*fakePkg{"calc": p, "util": util})
+	f.fails = killAdd
+	res := f.mustRun(func(c *Config) {
+		c.Patterns = []string{"./calc"}
+		c.Serial = []string{"./calc"}
+		c.SerialOn = []string{"./util"}
+	})
+	for _, m := range res.Mutants {
+		if m.Func == "Twice" {
+			t.Errorf("a package only linked was mutated: %s %s", m.Func, m.Replacement)
+		}
+	}
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("a - b: %s", s)
+	}
+	// Given too, both are mutated; an edit of util runs calc's tests again.
+	all := func(c *Config) { c.Patterns = []string{"./..."} }
+	f.mustRun(all)
+	f.write("util/util.go", "package util\n\nfunc Twice(x int) int { return x + x }\n")
+	res = f.mustRun(all)
+	if s := status(res, "Twice", "ArithmeticOperator", "x - x"); s != Survived+"/" {
+		t.Errorf("x - x: %s", s)
+	}
+	if fmt.Sprint(f.ran("dry")) != "[dry calc dry util]" {
+		t.Errorf("dry runs after util's edit: %v", f.ran("dry"))
 	}
 }
