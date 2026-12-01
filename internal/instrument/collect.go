@@ -862,7 +862,7 @@ func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSe
 // strictlyComparable returns the terms whose types are strictly comparable
 // (go/types' comparableType, not dynamic): not a slice, map or function, nor
 // an interface (a field's or an element's), nor a struct or array holding
-// one.
+// one; a type parameter is when its type set is (E comparable: [1]E is).
 func strictlyComparable(ts []term) []term {
 	var out []term
 	for _, t := range ts {
@@ -874,6 +874,17 @@ func strictlyComparable(ts []term) []term {
 }
 
 func strict(t types.Type) bool {
+	return strictSeen(t, map[types.Type]bool{})
+}
+
+// strictSeen is strict, walking each type once (seen), as comparableType
+// does: a type met again (held twice, a cycle) is decided already, or
+// being decided, and a false answer ends the walk at once.
+func strictSeen(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return true
+	}
+	seen[t] = true
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		return u.Kind() != types.UntypedNil
@@ -881,13 +892,17 @@ func strict(t types.Type) bool {
 		return true
 	case *types.Struct:
 		for f := range u.Fields() {
-			if !strict(f.Type()) {
+			if !strictSeen(f.Type(), seen) {
 				return false
 			}
 		}
 		return true
 	case *types.Array:
-		return strict(u.Elem())
+		return strictSeen(u.Elem(), seen)
+	case *types.Interface:
+		// A type parameter's constraint: whether every type of its set
+		// is strictly comparable. Of an interface type, none is.
+		return u.IsComparable()
 	}
 	return false
 }

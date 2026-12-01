@@ -119,3 +119,57 @@ func BenchmarkBasicsOfWideFirst(b *testing.B) {
 		typeSets{}.basicsOf(tp)
 	}
 }
+
+// sharedStructs returns type Nd of a package where N0 is int and each Ni is
+// struct{ A, B [0]Ni-1 }: depth types, each holding the one before twice.
+func sharedStructs(tb testing.TB, depth int) types.Type {
+	tb.Helper()
+	var b strings.Builder
+	b.WriteString("package p\n\ntype N0 int\n")
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(&b, "type N%d struct{ A, B [0]N%d }\n", i, i-1)
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", b.String(), 0)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	pkg, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return pkg.Scope().Lookup(fmt.Sprintf("N%d", depth)).Type()
+}
+
+// TestStrictLinear: whether a type is strictly comparable is decided once
+// per type it holds, not again along every path to it: twice as deep takes
+// about twice as long (2^8 times, walked along every path).
+func TestStrictLinear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	best := func(depth int) time.Duration {
+		typ := sharedStructs(t, depth)
+		d := time.Duration(math.MaxInt64)
+		for range 7 {
+			start := time.Now()
+			if !strict(typ) {
+				t.Fatal("not strictly comparable")
+			}
+			d = min(d, time.Since(start))
+		}
+		return d
+	}
+	small, large := best(8), best(16)
+	t.Logf("depth 8: %v, depth 16: %v", small, large)
+	if large > 20*small+100*time.Microsecond {
+		t.Error("more than 20 times as long")
+	}
+}
+
+func BenchmarkStrictShared(b *testing.B) {
+	typ := sharedStructs(b, 20)
+	for b.Loop() {
+		strict(typ)
+	}
+}
