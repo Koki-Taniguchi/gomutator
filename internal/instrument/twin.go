@@ -70,7 +70,19 @@ func (c *collector) twin(d *ast.FuncDecl, name string) (decl, call string) {
 	}
 	src := func(n ast.Node) string { return string(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())]) }
 	body := src(d.Body)
-	if strings.Contains(body, "recover(") {
+	// A call of the builtin recover, however it is written (recover (),
+	// recover/* x */()), a literal's too; not of a function named so.
+	recovers := false
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			id, _ := ast.Unparen(call.Fun).(*ast.Ident)
+			if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "recover" {
+				recovers = true
+			}
+		}
+		return !recovers
+	})
+	if recovers {
 		return "", ""
 	}
 	if d.Recv != nil {

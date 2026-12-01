@@ -4,8 +4,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
 // A function with mutants gets an uninstrumented copy that keeps the source
@@ -37,6 +43,15 @@ func Unnamed(int) int { return g + 1 }
 func Recovers(n int) (r int) {
 	defer func() { recover() }()
 	return n + 1
+}
+
+func RecoversSpaced(n int) bool { return recover () != nil && n > 0 }
+
+func RecoversCommented(n int) bool { return recover/* x */() != nil && n > 0 }
+
+func Shadows(n int) int {
+	recover := func() int { return n }
+	return recover() + 1
 }
 
 func Caller(n int) int {
@@ -87,8 +102,9 @@ func NoMutants() {}
 			}
 		}
 	}
-	if strings.Join(withCopy, " ") != "Add Inc init Get Documented" || len(twins) != 5 {
-		t.Fatalf("copies of %v (%d), want Add, Inc, T.init, Get, Documented:\n%s", withCopy, len(twins), res.Out)
+	// A recover however it is written, the builtin's (Shadows calls its own).
+	if strings.Join(withCopy, " ") != "Add Inc Shadows init Get Documented" || len(twins) != 6 {
+		t.Fatalf("copies of %v (%d), want Add, Inc, Shadows, T.init, Get, Documented:\n%s", withCopy, len(twins), res.Out)
 	}
 	out := string(res.Out)
 	for _, want := range []string{"return _gmT", "(t, by...); return }"} {
@@ -102,5 +118,95 @@ func NoMutants() {}
 	}
 	if !lines[7] || !lines[11] {
 		t.Errorf("copies' bodies start on lines %v, want 7 and 11", lines)
+	}
+}
+
+// buildProgram builds a program of a module made of files (and the
+// runtime), and returns what runs it with env: its output and error.
+func buildProgram(t *testing.T, files map[string]string) func(env ...string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	files["go.mod"] = "module example.com/m\n\ngo 1.27\n"
+	files["gomutatorrt/rt.go"] = rtsrc.Source()
+	for name, text := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "prog")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	build.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return func(env ...string) (string, error) {
+		cmd := exec.Command(bin)
+		cmd.Env = append(cleanEnv(), env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+}
+
+// TestRecoverWrittenApart: a deferred function whose recover is written
+// with a space or a comment before its parentheses has no copy, which would
+// make the recover no longer the deferred function's own: with the mutant
+// that panics (x == 0 -> x != 0), it recovers the panic.
+func TestRecoverWrittenApart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	res := instrumentSrc(t, `package p
+
+var Seen bool
+
+func catcher(n int) {
+	if recover () != nil {
+		Seen = n > 0
+	}
+}
+
+func catcher2(n int) {
+	if recover/* x */() != nil {
+		Seen = n > 0
+	}
+}
+
+func Run(x int) int {
+	defer catcher(1)
+	if x == 0 {
+		return 0
+	}
+	panic("boom")
+}
+
+func Run2(x int) int {
+	defer catcher2(1)
+	if x == 0 {
+		return 0
+	}
+	panic("boom")
+}
+`, nil)
+	run := buildProgram(t, map[string]string{
+		"p/p.go":  string(res.Out),
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/p\"\n)\n\nfunc main() {\n\tp.Run(0)\n\tp.Run2(0)\n\tfmt.Println(p.Seen)\n}\n",
+	})
+	tried := 0
+	for _, m := range res.Mutants {
+		if m.Original != "x == 0" || m.Replacement != "x != 0" {
+			continue
+		}
+		tried++
+		if out, err := run("GOMUTATOR_ACTIVE=p/p.go#" + strconv.Itoa(m.Local)); err != nil || out != "true\n" {
+			t.Errorf("%s with x != 0: %q, %v", m.Func, out, err)
+		}
+	}
+	if tried != 2 {
+		t.Errorf("%d mutants x != 0, want 2", tried)
 	}
 }

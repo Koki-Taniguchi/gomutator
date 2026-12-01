@@ -57,8 +57,9 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   mutant run executes instrumented code only in the function that holds the
   mutant: the switches cost 2-30x in tight loops. Functions a test could tell
   from a copy get none: type parameters, a `//go:` directive, an unnamed or
-  blank parameter, a direct `recover` (it only works in the deferred function
-  itself) and a call that reads the stack (`runtime.Caller`, `Callers`,
+  blank parameter, a call of the builtin `recover` (it only works in the
+  deferred function itself; told by its type, however it is written:
+  `recover ()`), and a call that reads the stack (`runtime.Caller`, `Callers`,
   `Stack`, `debug.Stack`, `PrintStack`: the copy adds a frame), directly or
   through calls within the package. A reader may also be called through a
   value: when such a reader, or a function on the way to one, is referred to
@@ -76,7 +77,10 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   below catches what they make a test fail. Whether a function has no copy
   for this reason is in its scope's hash: an edit elsewhere (a test file
   that starts reading the stack) that gives or takes its copy decides again
-  what ran it.
+  what ran it. The other reasons are in the function's own tokens (a
+  directive, in its file's bytes), and a copy is otherwise one no test can
+  tell apart, so that whether it has mutants (and so a copy) needs no place
+  there.
 - A copy is still a frame of its own with a name of its own, which a test can
   see deeper down (the function of a `slog` record's source, a caller a fixed
   number of frames up). The dry run has no copies, so such a test passes
