@@ -95,7 +95,7 @@ with `--only <id>` after writing a test.
 | ArithmeticOperator | `+`↔`-`, `*`↔`/`, `%`→`*` (numbers) |
 | BitwiseOperator | `&`↔`\|`, `^`→`\|`, `&^`→`&`, `<<`↔`>>` |
 | EqualityOperator | `<`→`<=`,`>=`; `<=`→`<`,`>`; `>`→`>=`,`<=`; `>=`→`>`,`<`; `==`↔`!=` |
-| LogicalOperator | `&&`↔`\|\|`, and each operand alone: `a && b`→`a`, `b` (that the tests show the other one matters) |
+| LogicalOperator | `&&`↔`\|\|`, and each operand alone: `a && b`→`a`, `b` (that the tests show the other one matters); none for `a && a` |
 | ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
 | StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |

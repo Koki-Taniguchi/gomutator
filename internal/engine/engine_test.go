@@ -933,6 +933,28 @@ func TestPatternsAndOnly(t *testing.T) {
 	}
 }
 
+// TestLogicalLeftOperandLeftOut: && and || with the right operand alone
+// leave the left one out: its side effect, or its panic, which a test
+// checks, kills the mutant, though the values agree.
+func TestLogicalLeftOperandLeftOut(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nvar calls int\n\nfunc left(n int) bool {\n\tcalls++\n\treturn n > 0\n}\n\n" +
+			"func Both(n int, b bool) bool { return left(n) && b }\n\nfunc Either(n int, b bool) bool { return !left(n) || b }\n\n" +
+			"func Deref(p *int, b bool) bool { return *p > 0 && b }\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\n" +
+			"func TestBoth(t *testing.T) {\n\tcalls = 0\n\tif !Both(1, true) || calls != 1 {\n\t\tt.Fatal(calls)\n\t}\n}\n\n" +
+			"func TestEither(t *testing.T) {\n\tcalls = 0\n\tif !Either(1, true) || calls != 1 {\n\t\tt.Fatal(calls)\n\t}\n}\n\n" +
+			"func TestDeref(t *testing.T) {\n\tdefer func() {\n\t\tif recover() == nil {\n\t\t\tt.Fatal(\"no panic\")\n\t\t}\n\t}()\n\tDeref(nil, false)\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, fn := range []string{"Both", "Either", "Deref"} {
+		if m := find(t, res, fn, "LogicalOperator", "b"); m.Status != Killed {
+			t.Errorf("%s with b alone: %s/%s, want Killed", fn, m.Status, m.Reason)
+		}
+	}
+}
+
 // TestGenericsRun: the operators valid for every type of a type parameter's
 // type set are mutated in generic code, which compiles and runs.
 func TestGenericsRun(t *testing.T) {

@@ -545,13 +545,22 @@ func Words[T ~string](a, b T) T { return a + b }
 }
 
 // TestLogicalOperands: each operand of && and || alone, besides the swap;
-// once for a && a.
+// once for f() || f(), none for a || a (the same program). The right
+// operand alone is weak only when the left one, left out, has no side
+// effects.
 func TestLogicalOperands(t *testing.T) {
-	got := mutantsOf(instrumentSrc(t, "package p\n\nfunc F(a, b bool) bool { return a && b }\n\nfunc G(a bool) bool { return a || a }\n", nil))
-	for _, k := range []string{"F|LogicalOperator|a && b|a || b", "F|LogicalOperator|a && b|a", "F|LogicalOperator|a && b|b", "G|LogicalOperator|a || a|a && a", "G|LogicalOperator|a || a|a"} {
-		if !got[k] {
-			t.Errorf("missing %s in %v", k, got)
+	res := instrumentSrc(t, "package p\n\nfunc F(a, b bool) bool { return a && b }\n\nfunc G(a bool) bool { return a || a }\n\n"+
+		"func H(f func() bool) bool { return f() || f() }\n\nfunc L(f func() bool, b bool) bool { return f() && b }\n", nil)
+	var got []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "LogicalOperator" {
+			got = append(got, fmt.Sprintf("%s|%s|%v", m.Original, m.Replacement, m.Weak))
 		}
+	}
+	sort.Strings(got)
+	want := "[a && b|a || b|true a && b|a|true a && b|b|true f() && b|b|false f() && b|f() || b|true f() && b|f()|true f() || f()|f() && f()|false f() || f()|f()|false]"
+	if fmt.Sprint(got) != want {
+		t.Errorf("logical mutants:\n%v\nwant:\n%s", got, want)
 	}
 }
 

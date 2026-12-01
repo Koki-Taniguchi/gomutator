@@ -759,20 +759,26 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			if x.Op == token.LOR {
 				to = token.LAND
 			}
+			same := c.text(x.Y) == c.text(x.X)
+			if same && c.sideEffectFree(x.X) && c.panicFree(x.X) {
+				return // a && a: a || a and a are the same program
+			}
 			s = c.newSite(skLogical, x)
 			s.op = x.Op
 			s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
-			s.mayPanic = !c.panicFree(x.Y)
 			// Swapping the operator, or leaving an operand out, changes whether
 			// the right operand is evaluated: equal values decide nothing if it
-			// has side effects. Each operand left out tells whether the tests
-			// show the other one matters.
+			// has side effects, and its panic is a difference (mayPanic). The
+			// right operand alone leaves the left one out, whose side effects
+			// and panic are then differences too. Each operand left out tells
+			// whether the tests show the other one matters.
 			weak := c.sideEffectFree(x.Y)
+			s.mayPanic = !c.panicFree(x.Y) || !same && !c.panicFree(x.X)
 			vs = append(vs,
 				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: weak},
 				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
-			if c.text(x.Y) != c.text(x.X) { // a && a: the same program
-				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak})
+			if !same { // a && a: the same program
+				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak && c.sideEffectFree(x.X)})
 			}
 			break
 		}
