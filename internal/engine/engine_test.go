@@ -1074,6 +1074,82 @@ func TestTestMainTakingT(t *testing.T) {
 	}
 }
 
+// TestKillerNotFromPrintedResults: a test that prints the results of a
+// test binary it ran (a failing TestGhost, no test here; TestInner, a test
+// here that passed) is the killer, not the tests those results name.
+func TestKillerNotFromPrintedResults(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/calc.go": "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestInner(t *testing.T) { _ = Pos(1) }
+
+func TestOuter(t *testing.T) {
+	if Pos(0) {
+		fmt.Print("--- FAIL: TestGhost (0.00s)\n--- FAIL: TestInner (0.00s)\nFAIL\n")
+		t.Fatal("Pos(0)")
+	}
+}
+`,
+	})
+	res := run(t, dir, func(c *Config) { c.NoCache = true })
+	if m := find(t, res, "Pos", "EqualityOperator", "x >= 0"); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestOuter" {
+		t.Errorf("x >= 0: %s, killed by %v", m.Status, m.KilledBy)
+	}
+}
+
+// TestTestLogRemoved: a TestMain that removes the test log leaves what the
+// tests read unknown: a mutant's run is blind, and an edit to what only the
+// mutant reads (mode.txt) is seen.
+func TestTestLogRemoved(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"calc/mode.txt": "a",
+		"calc/calc.go":  "package calc\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"calc/calc_test.go": `package calc
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if f := flag.Lookup("test.testlogfile"); f != nil && f.Value.String() != "" {
+		_ = os.Remove(f.Value.String())
+	}
+	os.Exit(code)
+}
+
+func TestPos(t *testing.T) {
+	if !Pos(1) {
+		t.Fatal("Pos(1)")
+	}
+	if Pos(0) {
+		if b, _ := os.ReadFile("mode.txt"); string(b) == "a" {
+			t.Fatal("mode.txt is a")
+		}
+	}
+}
+`,
+	})
+	run(t, dir, nil)
+	edit(t, filepath.Join(dir, "calc", "mode.txt"), "a", "b")
+	cached := run(t, dir, nil)
+	fresh := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir() })
+	sameVerdicts(t, cached, fresh)
+	if s := find(t, fresh, "Pos", "EqualityOperator", "x >= 0").Status; s != Survived {
+		t.Errorf("x >= 0 without the cache: %s, want Survived", s)
+	}
+}
+
 // TestTestMainAndInitializers: a mutant that only TestMain's code after
 // m.Run() checks is reached and killed; so is one in an initializer that
 // hands its value to a call, which a test observes elsewhere.

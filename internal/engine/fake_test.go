@@ -507,6 +507,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		return &procResult{exit: -1, err: err}
 	case getenv("GOMUTATOR_MODE") == "dry":
 		f.record("dry " + rel)
+		f.testLog(args, "")
 		if err := f.dry(e, rel, run, getenv("GOMUTATOR_OUT")); err != nil {
 			f.t.Error(err)
 		}
@@ -588,19 +589,13 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			}
 			return res
 		}
+		var log strings.Builder // written out as m.Run() returns, as testing does
 		if f.reads != nil {
-			var log strings.Builder
 			for _, p := range f.reads(m) {
 				log.WriteString("open " + filepath.Join(f.root, p) + "\n")
 			}
-			for _, a := range args {
-				if path, ok := strings.CutPrefix(a, "-test.testlogfile="); ok {
-					if err := os.WriteFile(path, []byte(log.String()), 0o644); err != nil {
-						f.t.Error(err)
-					}
-				}
-			}
 		}
+		f.testLog(args, log.String())
 		var failing []string
 		if f.fails != nil {
 			failing = f.fails(m, run)
@@ -650,6 +645,18 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		}
 	}
 	return res
+}
+
+// testLog writes the test log of a run with args, if it asks for one: the
+// header testing writes, then log.
+func (f *fakeModule) testLog(args []string, log string) {
+	for _, a := range args {
+		if path, ok := strings.CutPrefix(a, "-test.testlogfile="); ok {
+			if err := os.WriteFile(path, []byte("# test log\n"+log), 0o644); err != nil {
+				f.t.Error(err)
+			}
+		}
+	}
 }
 
 // writeEntered writes what the runtime would to GOMUTATOR_ENTERED for a run

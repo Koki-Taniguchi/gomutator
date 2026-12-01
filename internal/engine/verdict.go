@@ -90,7 +90,9 @@ func confirmKill(run runs, r *procResult, timeout time.Duration, canceled func()
 		}
 		return runVerdict{status: Killed}
 	}
-	return runVerdict{status: Killed, killer: failed.failed[0], own: len(failed.subFailed) == 0}
+	// The last test that failed: a test's own result comes after what it
+	// printed, which can hold the results of a test binary it ran.
+	return runVerdict{status: Killed, killer: failed.failed[len(failed.failed)-1], own: len(failed.subFailed) == 0}
 }
 
 // mutantFacts is what execute knows of a mutant before running it.

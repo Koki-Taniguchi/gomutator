@@ -281,11 +281,12 @@ survivor, beyond what every one of its covering tests hashes, as any of them
 may be all that is left), to be reused only while they are the same. A run
 whose process did not get to create the file is not reused, nor one whose
 process could not open or write it (it removes the file), nor one whose
-record does not end with the line the process writes as it ends (`end n`,
-the lines it wrote before: a write that failed, and a removal that failed
-after it, leave fewer). The same goes
-for what a mutant run reads (`-test.testlogfile`) beyond what the dry run
-saw its binary read. Tests whose fingerprints
+record does not end with the line the process writes as it ends (`end n`
+and its line break, n the lines it wrote before: a write that failed, and a
+removal that failed after it, leave fewer, or cut the last line). The same
+goes for what a mutant run reads (`-test.testlogfile`) beyond what the dry
+run saw its binary read; a run with no log to read (`TestMain` removed it)
+is not reused, and its binary's dry run runs every time. Tests whose fingerprints
 changed get their coverage collected again; the others keep theirs. Because
 reuse is checked against the stored fingerprints, a `--since` run can leave
 out-of-scope verdicts in the snapshot without them being trusted later.

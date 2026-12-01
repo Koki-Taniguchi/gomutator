@@ -102,8 +102,9 @@ type BinaryState struct {
 	Partial bool `json:"partial,omitempty"`
 	// Children is set when its tests started instrumented processes (a
 	// command they run, the binary run again), or TestMain called m.Run()
-	// again: what those read, or the later calls, is not in the test log,
-	// so the binary collects coverage again at every run.
+	// again, or there was no test log to read (TestMain removed it): what
+	// those read, or the later calls, is not in the test log, so the binary
+	// collects coverage again at every run.
 	Children bool `json:"children,omitempty"`
 }
 

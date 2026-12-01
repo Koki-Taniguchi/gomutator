@@ -970,18 +970,25 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 	}
 	run := func(mutant bool, timeout time.Duration) *procResult {
 		if !mutant {
-			return e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
+			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout)
+			r.selectedOnly(names)
+			return r
 		}
-		cleared := removeStale(entered) // the runtime creates it as it starts
+		// The runtime creates the one as it starts, testing the other as
+		// m.Run() does: what is there from an earlier run must not pass for
+		// this one's.
+		cleared := removeStale(entered) && removeStale(testLog)
 		r := e.runOn(ctx, worker, pkg, append(slices.Clip(args), "-test.testlogfile="+testLog), env, timeout)
+		r.selectedOnly(names)
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
 		// have read what the log does not hold, and so may TestMain's code
 		// after it, if it decided the exit code (a leak check, a file).
-		if ran, ok := e.readEntered(entered, j.entered); !cleared || !ok || r.exit != ran {
+		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir)
+		if ran, ok := e.readEntered(entered, j.entered); !cleared || !ok || r.exit != ran || !logged {
 			j.blind = true
 		}
-		maps.Copy(j.reads, e.testLogReads(testLog, e.pkgs[pkg].list.Dir))
+		maps.Copy(j.reads, reads)
 		return r
 	}
 	e.mu.Lock()
@@ -1087,7 +1094,8 @@ func removeStale(path string) bool {
 // could not write it), a process the tests started wrote there (ChildMark),
 // or m.Run() did not return (a panic, a kill, an os.Exit in a test), or
 // returned more than once, or the records are not whole (EndMark is not
-// their last line, or counts other lines than are there: a write failed).
+// their last line, ending with its line break, or counts other lines than
+// are there: a write failed, or was cut short).
 func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1095,8 +1103,11 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 	}
 	child, returns, whole := false, 0, false
 	byRel := map[string][]string{}
-	for n, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-		whole = false // the end, if any, is the last line
+	n := -1
+	for line := range strings.Lines(string(b)) {
+		n++
+		whole = false // the end, if any, is the last line, with its line break
+		line, broken := strings.CutSuffix(line, "\n")
 		if line == rtsrc.ChildMark {
 			child = true
 		}
@@ -1114,7 +1125,7 @@ func (e *engine) readEntered(path string, entered map[string]bool) (ran int, ok 
 			ran, returns = p, returns+1
 			continue
 		case rtsrc.EndMark: // as many lines before it as the process wrote
-			whole = p == n
+			whole = broken && p == n
 			continue
 		}
 		scopes, ok := byRel[rel]

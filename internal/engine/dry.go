@@ -125,6 +125,7 @@ type dryResult struct {
 	partial   bool            // the records were written at m.Run(): TestMain ended another way
 	children  bool            // the tests started instrumented processes
 	again     bool            // TestMain called m.Run() again: the test log holds the first call's reads
+	unlogged  bool            // no test log to read (TestMain removed it)
 }
 
 // dryRun collects coverage for the affected tests and carries over the
@@ -280,7 +281,9 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	dr.durations = r.durations
 	dr.subDurs = r.subDurs
 	dr.wall = wall
-	dr.reads = e.testLogReads(testLog, d.list.Dir)
+	var logged bool
+	dr.reads, logged = e.testLogReads(testLog, d.list.Dir)
+	dr.unlogged = !logged
 	return dr, nil
 }
 
@@ -546,7 +549,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		reads[k] = e.readHash(k)
 	}
 	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
-		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again}
+		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again || dr.unlogged}
 	if dr.partial {
 		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))
 	}

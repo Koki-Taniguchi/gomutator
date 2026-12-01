@@ -81,10 +81,10 @@ func goModHeader(b []byte) string {
 // variables are left out. A path can be named through a symbolic link or
 // after it (filepath.EvalSymlinks: /var and /private/var on macOS): both
 // count.
-func (e *engine) testLogReads(path, dir string) map[string]bool {
+func (e *engine) testLogReads(path, dir string) (reads map[string]bool, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, false // removed, or never written: what the tests read is not known
 	}
 	e.readDirsOnce.Do(e.setReadDirs)
 	roots, skipDirs, inner := e.readRoots, e.readSkip, e.readInner
@@ -93,7 +93,7 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 		name, _, _ := strings.Cut(kv, "=")
 		skipEnv[name] = true
 	}
-	reads := map[string]bool{}
+	reads = map[string]bool{}
 	cwd := dir
 	for l := range bytes.Lines(b) { // a line of any length
 		op, arg, ok := strings.Cut(strings.TrimSuffix(string(l), "\n"), " ")
@@ -130,7 +130,7 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 			}
 		}
 	}
-	return reads
+	return reads, true
 }
 
 // setReadDirs sets, once a run, the directories testLogReads takes the
@@ -138,13 +138,24 @@ func (e *engine) testLogReads(path, dir string) map[string]bool {
 // them inside the module (the cache, a TMPDIR there). Each also as its
 // links resolve ("" where it does not: under and relTo skip it).
 func (e *engine) setReadDirs() {
-	skip := []string{e.cache, e.goroot, e.modCache, os.TempDir(), os.Getenv("GOTMPDIR"), "/dev", "/proc", "/sys"}
-	// And the temporary directories the workers' tests get (--worker-env).
+	skip := []string{e.cache, e.goroot, e.modCache, "/dev", "/proc", "/sys"}
+	// And the temporary directories the workers' tests get: of each
+	// variable, the value a worker's process sees, the last one of its
+	// environment (--worker-env after the engine's); with no TMPDIR, the
+	// default one (os.TempDir). A value it replaced is no temporary
+	// directory of the tests: what they read there counts.
 	for w := range max(e.cfg.Jobs, 1) {
+		last := map[string]string{}
 		for _, kv := range e.workerEnv(w) {
 			if name, v, _ := strings.Cut(kv, "="); name == "TMPDIR" || name == "GOTMPDIR" || name == "TMP" || name == "TEMP" {
-				skip = append(skip, v)
+				last[name] = v
 			}
+		}
+		if last["TMPDIR"] == "" {
+			last["TMPDIR"] = os.TempDir()
+		}
+		for _, v := range last {
+			skip = append(skip, v)
 		}
 	}
 	real, _ := filepath.EvalSymlinks(e.root)

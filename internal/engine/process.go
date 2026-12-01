@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,19 @@ func (r *procResult) tail() string {
 		b = b[len(b)-8000:]
 	}
 	return string(b)
+}
+
+// selectedOnly keeps of r's failures those of the tests selected (names, and
+// their subtests): a test that prints the output of a test binary it runs
+// shows that binary's results, under names that are not this one's tests or
+// that name one of them that did not fail.
+func (r *procResult) selectedOnly(names []string) {
+	other := func(name string) bool {
+		top, _, _ := strings.Cut(name, "/")
+		return !slices.Contains(names, top)
+	}
+	r.failed = slices.DeleteFunc(r.failed, other)
+	r.subFailed = slices.DeleteFunc(r.subFailed, other)
 }
 
 var resultLine = regexp.MustCompile(`^\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)

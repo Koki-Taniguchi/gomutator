@@ -250,6 +250,10 @@ func ExampleLines() {
 }
 `,
 	})
+	// The modes the toggle goes between, whatever the umask made.
+	if err := os.Chmod(filepath.Join(dir, "calc", "perm.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	type toggle struct {
 		file, a, b string
 		modes      [2]os.FileMode // a chmod between them instead

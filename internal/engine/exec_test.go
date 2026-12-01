@@ -529,9 +529,10 @@ func TestReadEntered(t *testing.T) {
 	}
 	// No m.Run() return, a child, m.Run() twice (the test log holds the
 	// first call's reads); no end, an end that counts a line not there (a
-	// write failed), lines after the end.
+	// write failed), lines after the end, an end cut short ("end 20\n"
+	// written as far as "end 2", which counts the lines there).
 	for _, s := range []string{"e.go 0\nend 1\n", "e.go 0\nchild\nran 0\nend 3\n", "ran x\nend 1\n", "ran 0\ne.go 1\nran 1\nend 3\n",
-		"e.go 0\nran 0\n", "e.go 0\nran 0\nend 3\n", "ran 0\nend 1\ne.go 0\n"} {
+		"e.go 0\nran 0\n", "e.go 0\nran 0\nend 3\n", "ran 0\nend 1\ne.go 0\n", "e.go 0\nran 0\nend 2"} {
 		write(s)
 		if _, ok := e.readEntered(path, got); ok {
 			t.Errorf("%q: not blind", s)

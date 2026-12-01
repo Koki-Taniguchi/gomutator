@@ -76,9 +76,12 @@ The model makes these assumptions explicit. The Go code has to make them true.
   makes explicit. The runtime writes a function as it enters it, so a run that
   panics or is killed and the commands the tests run note theirs too; a run
   whose runtime did not start notes none, and one that cannot open or write
-  the record removes it; as it ends it writes how many lines it wrote, so
-  that a record a write left short, which it could not remove, does not pass
-  for whole (`Blind`): its verdict is not reused. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
+  the record removes it; as it ends it writes how many lines it wrote, with
+  its line break, so that a record a write left short or cut, which it could
+  not remove, does not pass for whole (`Blind`): its verdict is not reused.
+  A process the tests started that cannot write its mark nor remove the
+  record (a test that took away gomutator's write access to its cache) is
+  outside the model. What a mutant's run reads (`-test.testlogfile`) beyond what the dry
   run saw its binary read is kept the same way (`MutantState.Reads`). The
   test log is written out as `m.Run()` returns, and holds nothing of what
   the processes the tests start read: a run that ended before (a panic, a
@@ -87,7 +90,13 @@ The model makes these assumptions explicit. The Go code has to make them true.
   instrumented process, or whose exit code `TestMain`'s code after `m.Run()`
   changed (what it read is past the log) may miss reads, and keeps `Blind`
   too, as does one that called `m.Run()` twice (the log holds the first
-  call's reads; such a binary's dry run runs every time, as with `Children`).
+  call's reads; such a binary's dry run runs every time, as with `Children`),
+  and one that left no log to read (`TestMain` removed it: the same for its
+  dry run). The failures of a run are those of the tests it selected, and
+  its killer the last of them: a test that prints the results of a test
+  binary it runs shows that binary's, before its own result (a selected
+  test's name such a test prints after another test failed, in parallel, is
+  outside the model).
   What a stat sees of a file is its kind and permissions and, for a regular
   file, its content; of a directory its kind and permissions only, not its
   times nor its entries (an editor's save changes those, and resolving a
