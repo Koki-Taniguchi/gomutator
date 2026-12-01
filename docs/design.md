@@ -308,7 +308,7 @@ lock while other mutants could run.
 ## Open issues
 
 - A compile error drops every mutant of its site, and the drop is remembered
-  by key until the function changes.
+  by key until the package's code or the types it uses change.
 - Tests that need two parallel tests to run at once can hang the dry run.
 - `//line` directives are not followed; `Example` output comments are not part
   of the test hash.

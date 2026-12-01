@@ -488,7 +488,7 @@ func TestFloatSitesRun(t *testing.T) {
 
 // TestCompileErrorLeftOut: a site that does not compile is left out and the
 // run goes on. A local variable named int hides the type the instrumented
-// site is written with.
+// site is written with. Once the package changes, the site is tried again.
 func TestCompileErrorLeftOut(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
@@ -501,6 +501,10 @@ func TestCompileErrorLeftOut(t *testing.T) {
 	}
 	if m := find(t, res, "Sum", "FnValue", "return 0"); m.Status != Killed {
 		t.Errorf("return 0: %s, want Killed", m.Status)
+	}
+	edit(t, filepath.Join(dir, "calc", "calc.go"), "int := 0\n\t_ = int", "n := 0\n\t_ = n")
+	if m := find(t, run(t, dir, nil), "Sum", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("a - b once it compiles: %s, want Killed", m.Status)
 	}
 }
 

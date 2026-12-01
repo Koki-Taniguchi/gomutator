@@ -35,15 +35,6 @@ func (e *engine) instOptions() *instrument.Options {
 // instrument instruments the target packages whose inputs changed, reusing the
 // cached instrumentation of the others, and writes the build overlay.
 func (e *engine) instrument(ctx context.Context) error {
-	for _, ps := range e.snap.Packages {
-		for _, f := range ps.Files {
-			for _, m := range f.Mutants {
-				if m.CompileError {
-					e.disabled[m.Key] = true
-				}
-			}
-		}
-	}
 	api := map[string]string{}
 	var need []*pkgData
 	for _, ip := range e.order {
@@ -65,9 +56,20 @@ func (e *engine) instrument(ctx context.Context) error {
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
 		d.inputHash = hashStrings(parts...)
-		if old := e.snap.Packages[ip]; old != nil && old.InputHash == d.inputHash && e.overlaysExist(old) {
-			d.files = old.Files
-			continue
+		if old := e.snap.Packages[ip]; old != nil && old.InputHash == d.inputHash {
+			// The sites that did not compile still do not; once the code or
+			// the types it uses change, they may.
+			for _, f := range old.Files {
+				for _, m := range f.Mutants {
+					if m.CompileError {
+						e.disabled[m.Key] = true
+					}
+				}
+			}
+			if e.overlaysExist(old) {
+				d.files = old.Files
+				continue
+			}
 		}
 		need = append(need, d)
 	}
