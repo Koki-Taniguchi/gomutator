@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -400,6 +401,38 @@ func TestNarrowedRun(t *testing.T) {
 	}
 	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
 		t.Errorf("a >= 0: %s", s)
+	}
+}
+
+// TestTestBinaryFlags: the flags of the dry run (every test once, one at a
+// time, with the test log; -test.run when it runs some of the binary's
+// tests) and of the mutant runs (the tests that reach the mutant, up to
+// the first failure, with the test log).
+func TestTestBinaryFlags(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	f.mustRun(nil)
+	const dry = `^args calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.v=test2json -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
+	mutant := regexp.MustCompile(`^args calc -test\.count=1 -test\.paniconexit0 -test\.failfast -test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
+	count := func(re *regexp.Regexp) int {
+		n := 0
+		for _, a := range f.ran("args ") {
+			if re.MatchString(a) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(regexp.MustCompile(dry + "$")); n != 1 || len(f.ran("dry")) != 1 {
+		t.Errorf("%d dry runs with the flags of %d:\n%s", n, len(f.ran("dry")), strings.Join(f.ran("args "), "\n"))
+	}
+	if n := count(mutant); n == 0 || n != len(f.ran("run ")) {
+		t.Errorf("%d mutant runs with the flags of %d:\n%s", n, len(f.ran("run ")), strings.Join(f.ran("args "), "\n"))
+	}
+	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
+	f.mustRun(nil)
+	if n := count(regexp.MustCompile(dry + ` -test\.run=\^\(TestMore\)\$$`)); n != 1 {
+		t.Errorf("the dry run of the new test only:\n%s", strings.Join(f.ran("args "), "\n"))
 	}
 }
 

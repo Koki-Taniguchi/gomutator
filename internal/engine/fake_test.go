@@ -344,6 +344,7 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		f.t.Error(err)
 	}
 	rel = filepath.ToSlash(rel)
+	f.record("args " + rel + " " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
 	filter, full, short := ".*", "", false
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
