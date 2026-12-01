@@ -1,0 +1,161 @@
+package engine
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestParseGoMod(t *testing.T) {
+	for _, c := range []struct{ src, mod, goVersion string }{
+		{"module example.com/m\n\ngo 1.27\n", "example.com/m", "1.27"},
+		{"module \"example.com/m\" // quoted\ngo 1.27.1\ntoolchain go1.27.2\n", "example.com/m", "1.27.1"},
+		{"module\ngo\n", "", ""},
+		{"go 1.27\nrequire (\n\tx.org/y v1.0.0\n)\ngodebug (\n\tdefault=go1.21\n)\n", "", "1.27"},
+		{"", "", ""},
+	} {
+		mod, goVersion := parseGoMod([]byte(c.src))
+		if mod != c.mod || goVersion != c.goVersion {
+			t.Errorf("%q: %q %q, want %q %q", c.src, mod, goVersion, c.mod, c.goVersion)
+		}
+	}
+}
+
+// TestReadPackages: which packages of go list's output are mutated, probed
+// or tested, and what else is kept of it.
+func TestReadPackages(t *testing.T) {
+	main := &listModule{Path: "m", Main: true}
+	y := &listModule{Path: "x.org/y", Version: "v1.0.0"}
+	z := &listModule{Path: "x.org/z", Version: "v1.0.0", Replace: &listModule{Path: "../z"}}
+	list := []*listPkg{
+		{ImportPath: "m/b", Dir: "/m/b", GoFiles: []string{"b.go"}, TestGoFiles: []string{"b_test.go"}, Module: main},
+		{ImportPath: "m/a", Dir: "/m/a", GoFiles: []string{"a.go"}, XTestGoFiles: []string{"x_test.go"}, Module: main},
+		{ImportPath: "m/a", Dir: "/m/a", Module: main}, // listed once more: the first counts
+		{ImportPath: "m/a [m/a.test]", Dir: "/m/a", GoFiles: []string{"a.go"}, ForTest: "m/a", Module: main},
+		{ImportPath: "m/a.test", Deps: []string{"m/a", "m/dep [m/a.test]", "x.org/y"}, Module: main},
+		{ImportPath: "m/a_test [m/a.test]", ForTest: "m/a", Module: main},
+		{ImportPath: "m/dep", Dir: "/m/dep", GoFiles: []string{"dep.go"}, DepOnly: true, Module: main},
+		{ImportPath: "m/cgo", Dir: "/m/cgo", GoFiles: []string{"c.go"}, CgoFiles: []string{"cgo.go"}, TestGoFiles: []string{"c_test.go"}, Module: main},
+		{ImportPath: "m/cgo.test", Deps: []string{"m/cgo", "m/dep"}, Module: main},
+		{ImportPath: "m/embeds", Dir: "/m/embeds", GoFiles: []string{"e.go"}, EmbedFiles: []string{"../gen/gen.go"}, Module: main},
+		{ImportPath: "m/gen", Dir: "/m/gen", GoFiles: []string{"gen.go"}, TestGoFiles: []string{"gen_test.go"}, Module: main},
+		{ImportPath: "m/gen.test", Deps: []string{"m/gen", "m/b [m/gen.test]"}, Module: main},
+		{ImportPath: "m/tembeds", Dir: "/m/tembeds", GoFiles: []string{"t.go"}, TestEmbedFiles: []string{"t.go"}, Module: main},
+		{ImportPath: "m/xembeds", Dir: "/m/xembeds", GoFiles: []string{"x.go"}, XTestEmbedFiles: []string{"x.go"}, Module: main},
+		{ImportPath: "m/shared", Dir: "/m/shared", GoFiles: []string{"s.go"}, Module: main},
+		{ImportPath: "m/broken", Dir: "/m/broken", GoFiles: []string{"broken.go"}, DepOnly: true, Module: main, Error: &struct{ Err string }{"syntax error"}},
+		{ImportPath: "m/broken [m/a.test]", ForTest: "m/a", Module: main, Error: &struct{ Err string }{"syntax error"}},
+		{ImportPath: "m/empty", Dir: "/m/empty", Module: main},
+		{ImportPath: "m/probed.test", Deps: []string{"m/probed"}, Module: main},
+		{ImportPath: "m/probed", Dir: "/m/probed", GoFiles: []string{"p.go"}, TestGoFiles: []string{"p_test.go"}, Module: main},
+		{ImportPath: "x.org/y", Dir: "/mod/y", GoFiles: []string{"y.go"}, Module: y},
+		{ImportPath: "x.org/z", Dir: "/z", GoFiles: []string{"z.go"}, Module: z},
+		{ImportPath: "x.org/z [m/a.test]", ForTest: "m/a", Module: z},
+		{ImportPath: "fmt", Standard: true},
+	}
+	e := &engine{modPath: "m", cfg: Config{SerialOn: []string{"./shared", "./probed"}}}
+	if err := e.readPackages(list); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, ip := range e.order {
+		d := e.pkgs[ip]
+		got = append(got, fmt.Sprintf("%s target=%v probe=%v shared=%v mutantless=%v tested=%v", ip, d.target, d.probeOnly, d.shared, d.mutantless, d.tested()))
+	}
+	want := []string{
+		"m/a target=true probe=false shared=false mutantless=false tested=true",
+		"m/b target=true probe=false shared=false mutantless=false tested=true",
+		"m/broken target=false probe=false shared=false mutantless=true tested=false",
+		"m/cgo target=false probe=false shared=false mutantless=true tested=false",
+		"m/dep target=true probe=true shared=false mutantless=true tested=false",
+		"m/embeds target=true probe=false shared=false mutantless=false tested=false",
+		"m/empty target=false probe=false shared=false mutantless=true tested=false",
+		"m/gen target=false probe=false shared=false mutantless=false tested=true",
+		"m/probed target=true probe=true shared=true mutantless=true tested=false",
+		"m/shared target=true probe=true shared=true mutantless=true tested=false",
+		"m/tembeds target=false probe=false shared=false mutantless=true tested=false",
+		"m/xembeds target=false probe=false shared=false mutantless=true tested=false",
+	}
+	if g, w := strings.Join(got, "\n"), strings.Join(want, "\n"); g != w {
+		t.Errorf("packages:\n%s\nwant:\n%s", g, w)
+	}
+	if !slices.Equal(e.external, []string{"m/broken", "m/cgo", "m/empty", "m/tembeds", "m/xembeds"}) {
+		t.Errorf("external %v", e.external)
+	}
+	if fmt.Sprint(e.modOf) != "map[x.org/y:x.org/y@v1.0.0 x.org/z:x.org/z@v1.0.0=>../z@]" {
+		t.Errorf("modules %v", e.modOf)
+	}
+	if fmt.Sprint(e.testDeps) != "map[m/a:[m/a m/dep [m/a.test] x.org/y] m/cgo:[m/cgo m/dep] m/gen:[m/gen m/b [m/gen.test]] m/probed:[m/probed]]" {
+		t.Errorf("test binaries' packages %v", e.testDeps)
+	}
+	if e.pkgs["m/a"].list.GoFiles == nil {
+		t.Error("m/a: the second listing replaced the first")
+	}
+}
+
+// TestReadPackagesError: a package given that go list could not load fails
+// the run, as go test fails.
+func TestReadPackagesError(t *testing.T) {
+	e := &engine{modPath: "m"}
+	err := e.readPackages([]*listPkg{
+		{ImportPath: "m/a", Dir: "/m/a", GoFiles: []string{"a.go"}, Module: &listModule{Path: "m", Main: true}},
+		{ImportPath: "m/broken", Module: &listModule{Path: "m", Main: true}, Error: &struct{ Err string }{"syntax error"}},
+	})
+	if err == nil || err.Error() != "m/broken: syntax error" {
+		t.Errorf("error %v", err)
+	}
+}
+
+// TestEnvHash: every input of the cache key changes it, and nothing else
+// does.
+func TestEnvHash(t *testing.T) {
+	fields := []string{"go1.27", "darwin", "arm64", "", "", ""}
+	goMod := []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.0.0\n")
+	base := envHash(fields, false, goMod, nil)
+	// Fixed: a change starts every cache over (bump verdictRev for that).
+	if base != "6d7381fe33c41c90" {
+		t.Errorf("hash %s", base)
+	}
+	differ := func(name, h string) {
+		t.Helper()
+		if h == base {
+			t.Errorf("%s: same hash", name)
+		}
+	}
+	for i := range fields {
+		f := slices.Clone(fields)
+		f[i] = "x"
+		differ(fmt.Sprintf("field %d", i), envHash(f, false, goMod, nil))
+	}
+	differ("fields run together", envHash([]string{"go1.27darwin", "", "arm64", "", "", ""}, false, goMod, nil))
+	differ("short", envHash(fields, true, goMod, nil))
+	differ("go line", envHash(fields, false, []byte("module m\n\ngo 1.28\n\nrequire x.org/y v1.0.0\n"), nil))
+	differ("go.work", envHash(fields, false, goMod, []byte("go 1.27\n")))
+	differ("go.mod against go.work", envHash(fields, false, nil, []byte(goModHeader(goMod))))
+	if h := envHash(fields, false, []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.1.0\n"), nil); h != base {
+		t.Errorf("requirements: hash %s, want %s", h, base)
+	}
+}
+
+// TestCachedSnapshot: a snapshot of another environment is dropped; one of
+// another coverage revision keeps the verdicts from runs only.
+func TestCachedSnapshot(t *testing.T) {
+	loaded := func(rev int) *Snapshot {
+		s := newSnapshot()
+		s.Env, s.CoverageRev = "env", rev
+		s.Mutants["run"] = &MutantState{Status: Killed}
+		s.Mutants["decided"] = &MutantState{Status: NoCoverage}
+		return s
+	}
+	same := loaded(coverageRev)
+	if got := cachedSnapshot(same, "env"); got != same {
+		t.Errorf("same environment and revision: %+v", got)
+	}
+	if got := cachedSnapshot(loaded(coverageRev), "other"); len(got.Mutants) != 0 || got.Env != "" {
+		t.Errorf("another environment: %+v", got)
+	}
+	if got := cachedSnapshot(loaded(coverageRev-1), "env"); len(got.Mutants) != 1 || got.Mutants["run"] == nil {
+		t.Errorf("another revision: %v", got.Mutants)
+	}
+}

@@ -310,15 +310,7 @@ func (e *engine) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 2 && f[0] == "module" {
-			e.modPath = strings.Trim(f[1], `"`)
-		}
-		if len(f) >= 2 && f[0] == "go" && e.modGo == "" {
-			e.modGo = f[1]
-		}
-	}
+	e.modPath, e.modGo = parseGoMod(b)
 	if e.modPath == "" {
 		return fmt.Errorf("no module path in %s", gomod)
 	}
@@ -345,6 +337,40 @@ func (e *engine) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := e.readPackages(list); err != nil {
+		return err
+	}
+
+	goWork, _ := os.ReadFile(filepath.Join(e.root, "go.work")) // nil if absent: hashed as empty
+	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey}, e.cfg.Short, b, goWork)
+	e.snap = newSnapshot()
+	if !e.cfg.NoCache {
+		e.snap = cachedSnapshot(loadSnapshot(filepath.Join(e.cache, "snapshot.json")), e.envHash)
+	}
+	e.next = newSnapshot()
+	e.next.Env = e.envHash
+	return nil
+}
+
+// parseGoMod returns the module path and the go version of a go.mod file.
+func parseGoMod(b []byte) (modPath, goVersion string) {
+	for line := range strings.SplitSeq(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[0] == "module" {
+			modPath = strings.Trim(f[1], `"`)
+		}
+		if len(f) >= 2 && f[0] == "go" {
+			goVersion = f[1]
+		}
+	}
+	return modPath, goVersion
+}
+
+// readPackages sets, from the packages go list gave, the module's packages
+// to mutate and test (pkgs, order), the module of every other package, the
+// packages linked into each test binary, and the module's packages that are
+// neither mutated nor tested (external).
+func (e *engine) readPackages(list []*listPkg) error {
 	// A Go file that is embedded must keep its content: the overlay would
 	// change what is embedded too. Its package is left as it is, like a cgo
 	// package.
@@ -407,40 +433,42 @@ func (e *engine) discover(ctx context.Context) error {
 			e.external = append(e.external, ip)
 		}
 	}
+	return nil
+}
 
+// envHash hashes what every verdict depends on: gomutator's verdict
+// revision, then fields (the Go version and platform, GOFLAGS, the build
+// tags, the cache key), --short, go.mod without its requirements (they count
+// by binary, inputs.go) and go.work. The packages given and the
+// instrumentation options are not here: they change which mutants there
+// are, not what a mutant does in a test.
+func envHash(fields []string, short bool, goMod, goWork []byte) string {
 	h := sha256.New()
-	// The packages given and the instrumentation options are not here: they
-	// change which mutants there are, not what a mutant does in a test.
-	for _, s := range []string{verdictRev, e.goVersion, runtime.GOOS, runtime.GOARCH, os.Getenv("GOFLAGS"), e.cfg.Tags, e.cfg.CacheKey} {
+	for _, s := range append([]string{verdictRev}, fields...) {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
-	if e.cfg.Short {
+	if short {
 		h.Write([]byte("short")) // only then, so that the other caches stay
 	}
-	// Requirements count by binary (inputs.go), the rest of go.mod for all.
-	if b, err := os.ReadFile(filepath.Join(e.root, "go.mod")); err == nil {
-		h.Write([]byte(goModHeader(b)))
-	}
+	h.Write([]byte(goModHeader(goMod)))
 	h.Write([]byte{0})
-	if b, err := os.ReadFile(filepath.Join(e.root, "go.work")); err == nil {
-		h.Write(b)
-	}
+	h.Write(goWork)
 	h.Write([]byte{0})
-	e.envHash = hex.EncodeToString(h.Sum(nil)[:8])
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
 
-	e.snap = newSnapshot()
-	if !e.cfg.NoCache {
-		e.snap = loadSnapshot(filepath.Join(e.cache, "snapshot.json"))
-		if e.snap.Env != e.envHash {
-			e.snap = newSnapshot()
-		} else if e.snap.CoverageRev != coverageRev {
-			e.snap = e.snap.runVerdicts()
-		}
+// cachedSnapshot returns what of the snapshot loaded holds in the
+// environment env: nothing if it was made in another, its verdicts from runs
+// if it was made with another coverage revision, else all of it.
+func cachedSnapshot(loaded *Snapshot, env string) *Snapshot {
+	switch {
+	case loaded.Env != env:
+		return newSnapshot()
+	case loaded.CoverageRev != coverageRev:
+		return loaded.runVerdicts()
 	}
-	e.next = newSnapshot()
-	e.next.Env = e.envHash
-	return nil
+	return loaded
 }
 
 // AcceptedFile, at the module root, lists the mutants accepted as
