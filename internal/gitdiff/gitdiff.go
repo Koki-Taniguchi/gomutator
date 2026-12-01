@@ -37,7 +37,8 @@ var hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 // Diff returns the changes of the working tree in dir against ref, including
 // untracked files.
 func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
-	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-prefix", "-M", "-U0", ref, "--")
+	// No context, and no hunks joined over context lines (diff.interHunkContext).
+	cmd := exec.CommandContext(ctx, "git", "diff", "--relative", "--no-color", "--no-ext-diff", "--no-prefix", "-M", "-U0", "--inter-hunk-context=0", ref, "--")
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -62,15 +63,23 @@ func Diff(ctx context.Context, dir, ref string) (*Changes, error) {
 func Parse(diff []byte) *Changes {
 	c := &Changes{Ranges: map[string][][2]int{}, Whole: map[string]bool{}}
 	file := ""
-	left := 0 // lines of the hunk still to come: changed lines, whatever they start with
+	// Lines of the hunk still to come on each side: its lines, whatever
+	// they start with ("-" old, "+" new, " " context on both).
+	oldLeft, newLeft := 0, 0
 	sc := bufio.NewScanner(bytes.NewReader(diff))
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for sc.Scan() {
 		line := sc.Text()
-		if left > 0 {
-			if !strings.HasPrefix(line, "\\") { // "\ No newline at end of file"
-				left--
-			}
+		if oldLeft > 0 || newLeft > 0 {
+			switch {
+			case strings.HasPrefix(line, "-"):
+				oldLeft--
+			case strings.HasPrefix(line, "+"):
+				newLeft--
+			case strings.HasPrefix(line, " "):
+				oldLeft--
+				newLeft--
+			} // "\ No newline at end of file" is neither side's
 			continue
 		}
 		switch {
@@ -96,7 +105,7 @@ func Parse(diff []byte) *Changes {
 				return n
 			}
 			n := count(m[3])
-			left = count(m[1]) + n
+			oldLeft, newLeft = count(m[1]), n
 			if file == "" {
 				continue
 			}

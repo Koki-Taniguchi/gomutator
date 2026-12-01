@@ -34,6 +34,18 @@ diff --git a.go a.go
 +x
 +` + strings.Repeat("y", 100_000) + `
 +z
+diff --git b.go b.go
+--- b.go
++++ b.go
+@@ -2,3 +2,3 @@ joined over a line of context (diff.interHunkContext)
+-a
++A
+ b
+-c
++C
+@@ -11 +11 @@
+-x
++X
 diff --git old.go old.go
 --- old.go
 +++ /dev/null
@@ -43,7 +55,7 @@ diff --git old.go old.go
 -3
 `
 	c := Parse([]byte(diff))
-	if len(c.Ranges) != 1 || len(c.Ranges["a.go"]) != 3 {
+	if len(c.Ranges) != 2 || len(c.Ranges["a.go"]) != 3 || fmt.Sprint(c.Ranges["b.go"]) != "[[2 4] [11 11]]" {
 		t.Errorf("ranges %v", c.Ranges)
 	}
 	for _, tc := range []struct {
@@ -148,6 +160,7 @@ func TestDiff(t *testing.T) {
 		}
 	}
 	git("init", "-q")
+	git("config", "diff.interHunkContext", "3") // ignored: hunks are not joined
 	write("p/a.go", "1\n2\n3\n4\n")
 	write("p/a b.go", "1\n")
 	write("p/日本.go", "1\n")
