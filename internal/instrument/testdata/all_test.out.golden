@@ -1,4 +1,4 @@
-TestMain true, support 560fe3b244dfe43a
+TestMain true, support cdade8e4d994a338
 TestPlain p/all_test.go:27 5712cbe3560ec6b0
 TestParallel p/all_test.go:31 e30d7158e495d0c6
 TestUnnamed p/all_test.go:40 323e500e5d2bd655

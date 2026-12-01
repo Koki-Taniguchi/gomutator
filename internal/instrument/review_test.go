@@ -595,6 +595,19 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	if logical != 3 {
 		t.Errorf("%d LogicalOperator mutants, want 3", logical)
 	}
+	// Each of the two that show alike gets a number, the first too: the
+	// key they shared (before the numbers) is gone, so that an accepted one
+	// is told gone rather than taken for the left operand alone.
+	key := func(display string, n ...string) string {
+		// the return's operand in F (ast.Inspect's child indices)
+		return hashKey(append([]string{"p/p.go", "F", "0.2.0.0", "LogicalOperator", tokenHash([]byte(`(s == "a  b") && (s == "a b")`)), display}, n...)...)
+	}
+	if !keys[key(`(s == "a b") || (s == "a b")`)] {
+		t.Fatal("the swap's key is not as the test makes it")
+	}
+	if alike := `(s == "a b")`; keys[key(alike)] || !keys[key(alike, "1")] || !keys[key(alike, "2")] {
+		t.Errorf("keys of the operands alone: shared %v, 1 %v, 2 %v", keys[key(alike)], keys[key(alike, "1")], keys[key(alike, "2")])
+	}
 }
 
 // TestSemicolons: a semicolon written is a token like one a line break
@@ -655,6 +668,70 @@ func H(v []int) int {
 `, nil)
 	if n := mutators(res)["MethodExpression"]; n != 3 {
 		t.Errorf("%d MethodExpression mutants, want 3 (Min -> Max)", n)
+	}
+}
+
+// TestCallsWrittenAlike: two calls written alike are two calls, which can
+// tell where they are (runtime.Caller): && of them keeps the right one
+// alone; operands without a call written alike are one value.
+func TestCallsWrittenAlike(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func at() bool { return true }
+
+func F() bool {
+	return at() &&
+		at()
+}
+
+func G(a, b bool) bool { return a && a || b && b }
+
+func H(p *struct{ ok bool }) bool { return p.ok && p.ok }
+`, nil)
+	n := map[string]int{}
+	for _, m := range res.Mutants {
+		if m.Mutator == "LogicalOperator" {
+			n[m.Func]++
+		}
+	}
+	// G: a && a and b && b are left out, and their || is a || b: a swap
+	// and the two operands alone. H: p.ok may panic, so && stays, without
+	// the right operand alone.
+	if n["F"] != 3 || n["G"] != 3 || n["H"] != 2 {
+		t.Errorf("LogicalOperator mutants by function %v, want F 3, G 3, H 2", n)
+	}
+}
+
+// TestCalleeWithRawString: a raw string with a line break in a callee is
+// written on one line in the generated code, which the code after it keeps
+// its lines.
+func TestCalleeWithRawString(t *testing.T) {
+	src := "package p\n\nimport \"slices\"\n\ntype V[T any] []int\n\nfunc F(v []int) int { return slices.Min[V[[len(`x\ny`)]byte]](v) }\n\nfunc Line() {}\n"
+	res := instrumentSrc(t, src, nil)
+	if n := mutators(res)["MethodExpression"]; n != 1 {
+		t.Errorf("%d MethodExpression mutants, want 1", n)
+	}
+	line := func(s string) int { return strings.Count(s[:strings.Index(s, "func Line()")], "\n") + 1 }
+	if got, want := line(string(res.Out)), line(src); got != want {
+		t.Errorf("func Line() on line %d, want %d:\n%s", got, want, res.Out)
+	}
+}
+
+// TestCode: the tokens of generated code on one line, with their values.
+func TestCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"a . b":               "a.b",
+		"f[ // c\n int]":      "f[int]",
+		"x - -y":              "x- -y",
+		"[len(`a\nb`)]byte":   `[len("a\nb")]byte`,
+		"[len(`a\r\nb`)]byte": `[len("a\nb")]byte`, // a raw string has no CR
+		"[len(`ab`)]byte":     "[len(`ab`)]byte",
+		"f(a, b)":             "f(a, b)",
+		"map[string]int":      "map[string]int",
+	} {
+		if got := code([]byte(in)); got != want {
+			t.Errorf("code(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

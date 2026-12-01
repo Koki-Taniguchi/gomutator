@@ -170,19 +170,23 @@ always run.
   mutator, the tokens of the code it replaces, and replacement text. No line
   or column. With the original's tokens, a mutant accepted as equivalent is
   another mutant once the code it replaces changes, and is looked at again.
-  The replacement text collapses white space, in literals too: a second
-  mutant of a site that shows alike (the left and the right operand alone
-  of `(s == "a  b") && (s == "a b")`) gets a number in its key.
+  The replacement text collapses white space, in literals too: each mutant
+  of a site that shows alike as another (the left and the right operand
+  alone of `(s == "a  b") && (s == "a b")`) gets a number in its key, the
+  first too, so that the key they would share names none of them.
 - Scope hash: hash of the function's tokens (comments and formatting
   ignored). A semicolon written and a line break that inserts one are the
   same token, and one before `)` or `}` is left out; others count
   (`switch f(); {` is not `switch f() {`).
-- Test hash: the test function's tokens (and for an example, the comment
-  that ends it as written: what go test checks it prints) plus the package's
-  test support code (helpers, `TestMain`, `testdata`, embedded test files).
+- Test hash: the test function's tokens (and for an example, what go test
+  checks it prints, read as `go/doc` reads it: the output, in order or not,
+  or none) plus the package's test support code (helpers, `TestMain`,
+  `testdata`, embedded test files, the file's compiler directives).
 - Test fingerprint: the test hash plus the hashes of every function the test
   ran or the binary's initialization ran, the declaration hashes (types,
-  constants, variables, embedded files) of the packages in its binary, what
+  constants, variables, embedded files, and the compiler directives no token
+  shows: `//go:embed`, `//line`, ..., each with the code it comes before) of
+  the packages in its binary, what
   the binary's tests read while they ran (files outside the temporary
   directories, GOROOT and the module cache, and environment variables, from
   `-test.testlogfile`; per binary, since the log is per process), and the
@@ -382,3 +386,7 @@ lock while other mutants could run.
   directive's position, which `disableFailingSites` cannot map to a site: the
   build fails. Generated files have no mutants, so only hand-written files
   with directives meet it.
+- Where code is, which a program can see (`runtime.Caller`, a panic's
+  stack), is in no hash: the hashes take tokens, so a verdict that depends
+  on a line number holds across a change of layout. A directive's place
+  counts only by the code it comes before.

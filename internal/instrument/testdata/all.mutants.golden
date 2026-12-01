@@ -236,7 +236,7 @@
 235 168:3-168:4 Concat NumberLiteral "1" -> "2"
 236 168:3-168:4 Concat NumberLiteral "1" -> "0"
 
-declarations bb2baf6e2574a9b7
+declarations 03ee63d57f7254d0
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
 scope p/p.go#(*T).Inc (*T).Inc c7917e30e4abcabc probe 0 lines 14-14 local false readers [] vars []
 scope p/p.go#(*T).Reset (*T).Reset e9c5824e1d6d1935 probe 1 lines 16-18 local false readers [] vars []

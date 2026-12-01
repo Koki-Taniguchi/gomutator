@@ -548,4 +548,33 @@ func F() int { return k }
 			t.Errorf("%s -> %s: hash %s, before %s", c.old, c.new, got, base)
 		}
 	}
+	// Compiler directives, which no token shows: what they say, and the
+	// code they come before, not where it is.
+	const dsrc = `package p
+
+import _ "embed"
+
+//go:embed one.txt
+var A string
+
+//go:embed two.txt
+var B string
+
+func F() int {
+//line magic.go:77:1
+	return 1
+}
+`
+	dbase := instrumentSrc(t, dsrc, nil).DeclHash
+	for change, same := range map[string]bool{
+		strings.NewReplacer("one.txt", "two.txt", "two.txt", "one.txt").Replace(dsrc):                    false, // A and B swap files
+		strings.Replace(dsrc, "magic.go:77:1", "magic.go:78:1", 1):                                       false,
+		strings.Replace(dsrc, "//line magic.go:77:1\n\treturn 1", "\treturn 1\n//line magic.go:77:1", 1): false,
+		strings.Replace(dsrc, `import _ "embed"`, "import _ \"embed\"\n\n// A comment.", 1):              true,
+		strings.Replace(dsrc, "var A string", "var A string // A", 1):                                    true,
+	} {
+		if got := instrumentSrc(t, change, nil).DeclHash; (got == dbase) != same {
+			t.Errorf("same hash %v, want %v, after:\n%s", got == dbase, same, change)
+		}
+	}
 }

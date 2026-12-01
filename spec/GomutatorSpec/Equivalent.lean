@@ -13,9 +13,12 @@ Go's integers wrap: `BitVec n` is an `n`-bit integer of either sign.
 
 namespace GomutatorSpec
 
-/-- `a && a` and `a || a` (`a` that cannot panic, so calls and receives
-nothing: no side effects): the operator swapped and either operand alone
-are all `a` (`collect.go`, the `same` operands of a logical site). -/
+/-- `a && a` and `a || a` (`a` written alike twice that calls and receives
+nothing: the same value, as two calls alike need not be, a callee seeing
+where it is): the operator swapped and either operand alone are all `a`
+(`collect.go`, the `same` operands of a logical site: with no panic, the
+whole site goes; else only the right operand alone, the left one's
+copy). -/
 theorem logical_same (a : Bool) : (a && a) = (a || a) ∧ (a || a) = a ∧ (a && a) = a := by
   cases a <;> decide
 

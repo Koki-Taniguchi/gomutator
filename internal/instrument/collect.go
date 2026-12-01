@@ -587,13 +587,23 @@ func (c *collector) addVariants(s *site, n ast.Node, needs []string, vs ...varia
 	// The original's tokens: a mutant accepted as equivalent is not the
 	// same mutant once the code it replaces changed.
 	origHash := tokenHash(c.src(n))
+	// What is shown collapses white space, in literals too: the left and the
+	// right operand alone of (s == "a  b") && (s == "a b") show alike. Each
+	// of those gets a number in its key, the first too: the key they would
+	// share names none of them (an accepted one is told gone).
+	alike := map[string]int{}
 	for _, v := range kept {
-		// What is shown collapses white space, in literals too: the left
-		// and the right operand alone of (s == "a  b") && (s == "a b")
-		// show alike. A second mutant of the key gets a number to it.
+		alike[v.mutator+"\x00"+v.display]++
+	}
+	nth := map[string]int{}
+	for _, v := range kept {
 		key := hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display)
+		if k := v.mutator + "\x00" + v.display; alike[k] > 1 {
+			nth[k]++
+			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, strconv.Itoa(nth[k]))
+		}
 		for i := 1; c.keys[key]; i++ {
-			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, strconv.Itoa(i))
+			key = hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display, "+"+strconv.Itoa(i))
 		}
 		c.keys[key] = true
 		m := &Mutant{
@@ -867,7 +877,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			if x.Op == token.LOR {
 				to = token.LAND
 			}
-			same := tokenHash(c.src(x.Y)) == tokenHash(c.src(x.X)) // the same tokens
+			// The same tokens, and no call: two calls written alike are
+			// apart, which a callee can see (runtime.Caller).
+			same := tokenHash(c.src(x.Y)) == tokenHash(c.src(x.X)) && c.sideEffectFree(x.X)
 			// What may panic includes every call and receive: what has side
 			// effects.
 			if same && c.panicFree(x.X) {

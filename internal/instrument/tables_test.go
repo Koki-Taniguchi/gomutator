@@ -712,9 +712,9 @@ func Both[T interface {
 }
 
 // TestLogicalOperands: each operand of && and || alone, besides the swap;
-// once for f() || f(), none for a || a (the same program). The right
-// operand alone is weak only when the left one, left out, has no side
-// effects.
+// for f() || f() too (two calls, which can tell where they are), none for
+// a || a (the same program). The right operand alone is weak only when the
+// left one, left out, has no side effects.
 func TestLogicalOperands(t *testing.T) {
 	res := instrumentSrc(t, "package p\n\nfunc F(a, b bool) bool { return a && b }\n\nfunc G(a bool) bool { return a || a }\n\n"+
 		"func H(f func() bool) bool { return f() || f() }\n\nfunc L(f func() bool, b bool) bool { return f() && b }\n", nil)
@@ -725,7 +725,7 @@ func TestLogicalOperands(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := "[a && b|a || b|true a && b|a|true a && b|b|true f() && b|b|false f() && b|f() || b|true f() && b|f()|true f() || f()|f() && f()|false f() || f()|f()|false]"
+	want := "[a && b|a || b|true a && b|a|true a && b|b|true f() && b|b|false f() && b|f() || b|true f() && b|f()|true f() || f()|f() && f()|false f() || f()|f()|false f() || f()|f()|false]"
 	if fmt.Sprint(got) != want {
 		t.Errorf("logical mutants:\n%v\nwant:\n%s", got, want)
 	}

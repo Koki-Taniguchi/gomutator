@@ -36,7 +36,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) and count the file's own lines (`--no-textconv`, `--text`; a changed file with a clean filter, which can change the lines git compares, is changed all over) | `gitdiff.Parse`, `Changes.Touches` |
 | `Logical` | `probes_complete`: the `inner` and `outer` probes of `&&`/`\|\|` mark every variant (swap, left alone, right alone) whose value differs | `render.go`, `skLogical` |
 | `Logical` | `right_drops_left`: the right operand alone also leaves the left one's side effect out: weak only when it has none | `collect.go`, logical site |
-| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`), under the premises the Go code checks: the same tokens (semicolons too, but one before `)` or `}`: `switch f(); {}` is not `switch f() {}`), without side effects or panics; a right side without side effects, nor later initializers of the declaration that have any; an element the zero value of its field's type, not an interface's (a type parameter is none: the zero of each type of its set) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
+| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`), under the premises the Go code checks: the same tokens (semicolons too, but one before `)` or `}`: `switch f(); {}` is not `switch f() {}`) and no call or receive (two calls written alike are apart, which a callee sees: `runtime.Caller`), and for the whole site no panic either; a right side without side effects, nor later initializers of the declaration that have any; an element the zero value of its field's type, not an interface's (a type parameter is none: the zero of each type of its set) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
 | `Equivalent` | `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`: why not for floats (`+0 + -0`), slices (a length), a field of an interface type (a boxed 0 is not `nil`), a right side that writes the variable (`zero_then_assign_needs_no_effect`), and not the condition `a && a` set to a constant | |
 | `Impossible` | `window_take`: taking a job by moving the window before it is the queue without it | `take` in `runJobs` |
 | `Impossible` | `apply_no_overlap`: insertions in order, none inside a replaced range, need no check for one | `InstrumentTestFile` |
@@ -60,9 +60,12 @@ The model makes these assumptions explicit. The Go code has to make them true.
   the other way round, the mutant is infected.
 - **The hashes are adequate** (`Adequate` in `Cache`). A test's outcome
   against a mutant depends only on the mutant's function and on what the
-  test's fingerprint hashes: the test (an example with the comment it ends
-  with, its expected output), its support code and testdata, the
-  functions it ran, and the declarations of its binary's packages. A file's
+  test's fingerprint hashes: the test (an example with its expected output,
+  read as `go/doc` reads it), its support code and testdata, the
+  functions it ran, and the declarations of its binary's packages with
+  their compiler directives (`//go:embed`, `//line`, each with the code it
+  comes before). Where code is, which a test can see (`runtime.Caller`), is
+  in no hash: a verdict that depends on it is outside the model. A file's
   hash is its content's, taken again when its size, modification time or
   change time differ (an edit whose modification time is set back changes
   the change time; Windows has none). A mutant

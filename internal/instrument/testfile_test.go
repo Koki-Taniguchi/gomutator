@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -201,6 +202,91 @@ func TestA(t *testing.T) {
 	if _, got := hashes(strings.Replace(base, "// a comment", "// Output: x", 1)); got != test {
 		t.Error("a test's comment changed its hash")
 	}
+	// What go test compares, however written: a block comment closed by
+	// the brace, CRLF line ends.
+	block := "package p\n\nimport \"fmt\"\n\nfunc ExampleB() {\n\tfmt.Println(\"a\")\n\t/* Output:\n\ta\n\tb\n\t*/}\n"
+	exB := instrumentTest(t, block).Tests[0].Hash
+	for change, same := range map[string]bool{
+		strings.Replace(block, "Output:", "Unordered output:", 1): false,
+		strings.Replace(block, "\tb\n", "\tc\n", 1):               false,
+		strings.Replace(block, "Output:\n", "Output: \n", 1):      true, // spaces before the line break go
+	} {
+		if got := instrumentTest(t, change).Tests[0].Hash; (got == exB) != same {
+			t.Errorf("same example hash %v, want %v, after:\n%s", got == exB, same, change)
+		}
+	}
+	crlf := strings.ReplaceAll(block, "\n", "\r\n")
+	exC := instrumentTest(t, crlf).Tests[0].Hash
+	if got := instrumentTest(t, strings.Replace(crlf, "\tb\r\n", "\tz\r\n", 1)).Tests[0].Hash; got == exC {
+		t.Error("CRLF: the last line of the output left out")
+	}
+}
+
+// TestExampleOutputAsGoDoc: exampleOutput reads an example's output as
+// go/doc does, which go test uses.
+func TestExampleOutputAsGoDoc(t *testing.T) {
+	src := `package p_test
+
+import "fmt"
+
+func ExampleA() {
+	fmt.Println("a")
+	// Output: a
+}
+
+func ExampleB() {
+	// a comment
+	fmt.Println("b")
+	/* unordered OUTPUT:
+	b
+	c
+	*/}
+
+func ExampleC() {
+	fmt.Println()
+	// Output:
+}
+
+func ExampleD() {
+	fmt.Println("d")
+}
+
+func ExampleE() {
+	fmt.Println("e") // Output: e
+	// not the output
+}
+
+// Output: outside
+func ExampleF() {
+	fmt.Println("f")
+	//Output:   f
+	//  g
+}
+`
+	for _, nl := range []string{"\n", "\r\n"} {
+		text := strings.ReplaceAll(src, "\n", nl)
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p_test.go", text, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies := map[string]*ast.BlockStmt{}
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				bodies[strings.TrimPrefix(fd.Name.Name, "Example")] = fd.Body
+			}
+		}
+		exs := doc.Examples(f)
+		if len(exs) != len(bodies) {
+			t.Fatalf("%d examples", len(exs))
+		}
+		for _, ex := range exs {
+			out, unordered, ok := exampleOutput(bodies[ex.Name], f.Comments)
+			if out != ex.Output || unordered != ex.Unordered || ok != (ex.Output != "" || ex.EmptyOutput) {
+				t.Errorf("%q %s: %q %v %v, go/doc %q %v %v", nl, ex.Name, out, unordered, ok, ex.Output, ex.Unordered, ex.EmptyOutput)
+			}
+		}
+	}
 }
 
 // TestSupportHash: what is not a test (helpers, types, variables, TestMain)
@@ -233,5 +319,10 @@ func BenchmarkA(b *testing.B) {}
 		if got := instrumentTest(t, change).SupportHash; (got == h) != same {
 			t.Errorf("same hash %v, want %v, after:\n%s", got == h, same, change)
 		}
+	}
+	// A directive, which no token shows.
+	embed := strings.Replace(base, "var x = 1", "//go:embed x.txt\nvar x string", 1)
+	if instrumentTest(t, embed).SupportHash == instrumentTest(t, strings.Replace(embed, "x.txt", "y.txt", 1)).SupportHash {
+		t.Error("an embed directive changed nothing")
 	}
 }

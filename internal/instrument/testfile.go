@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -114,6 +115,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	}
 	support := sha256.New()
 	support.Write([]byte(f.Name.Name))
+	support.Write([]byte(directivesHash(f, src, off)))
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok {
@@ -125,7 +127,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		case "test", "fuzz", "example":
 			h := tokenHash(src[off(fd.Pos()):off(fd.End())])
 			if kind == "example" {
-				h = exampleHash(h, fd, f.Comments, src, off)
+				h = exampleHash(h, fd, f.Comments)
 			}
 			res.Tests = append(res.Tests, TestFunc{
 				Name: fd.Name.Name, File: rel, Line: tf.PositionFor(fd.Pos(), false).Line,
@@ -288,22 +290,42 @@ func isM(t ast.Expr, testing string) bool {
 	return ok && x.Name == testing
 }
 
-// exampleHash adds to an example's token hash h the last comment of its
-// body, as written: go test compares what the example prints with it when
-// it starts "Output:" or "Unordered output:", and runs the example only
-// then (go/doc). comments are the file's, in order.
-func exampleHash(h string, fd *ast.FuncDecl, comments []*ast.CommentGroup, src []byte, off func(token.Pos) int) string {
-	var last *ast.CommentGroup
-	for _, cg := range comments {
-		if fd.Body != nil && cg.Pos() > fd.Body.Lbrace && cg.End() < fd.Body.Rbrace {
-			last = cg
-		}
-	}
-	if last == nil {
+// exampleHash adds to an example's token hash h what go test compares its
+// output with (exampleOutput), and whether it runs at all.
+func exampleHash(h string, fd *ast.FuncDecl, comments []*ast.CommentGroup) string {
+	if fd.Body == nil {
 		return h
 	}
-	sum := sha256.Sum256([]byte(h + "\x00" + string(src[off(last.Pos()):off(last.End())])))
+	output, unordered, ok := exampleOutput(fd.Body, comments)
+	if !ok {
+		return h
+	}
+	sum := sha256.Sum256([]byte(h + "\x00" + strconv.FormatBool(unordered) + "\x00" + output))
 	return hex.EncodeToString(sum[:8])
+}
+
+// outputPrefix starts the comment that holds an example's output (go/doc).
+var outputPrefix = regexp.MustCompile(`(?i)^[[:space:]]*(unordered )?output:`)
+
+// exampleOutput is what go test checks that an example prints, by go/doc's
+// rules: the text after "Output:" or "Unordered output:" in the last comment
+// of its body (ok: there is one, and the example runs), and whether in any
+// order. comments are the file's, in order.
+func exampleOutput(body *ast.BlockStmt, comments []*ast.CommentGroup) (output string, unordered, ok bool) {
+	var last *ast.CommentGroup
+	for i := sort.Search(len(comments), func(i int) bool { return comments[i].Pos() >= body.Pos() }); i < len(comments) && comments[i].End() <= body.End(); i++ {
+		last = comments[i]
+	}
+	if last == nil {
+		return "", false, false
+	}
+	text := last.Text()
+	loc := outputPrefix.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return "", false, false
+	}
+	text = strings.TrimLeft(text[loc[1]:], " ")
+	return strings.TrimPrefix(text, "\n"), loc[2] >= 0, true
 }
 
 func testKind(fd *ast.FuncDecl, testing string) string {
