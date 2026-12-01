@@ -33,6 +33,11 @@ type Options struct {
 	ExcludeMutators map[string]bool
 	// ProbesOnly adds the function entry probes and no mutant.
 	ProbesOnly bool
+	// MutateNoise mutates what is left out as noise: logging but for the
+	// AridCallees (log, log/slog, print, fmt.Fprint* to os.Stderr), error and
+	// panic messages and usage texts, literals beside an error that is not
+	// nil.
+	MutateNoise bool
 }
 
 // Package is a type-checked package to instrument.

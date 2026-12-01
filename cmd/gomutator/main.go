@@ -118,6 +118,7 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 	fs.BoolVar(&cfg.Short, "short", false, "run the tests with -test.short: what they skip under go test -short kills no mutant")
 	fs.Var(&arid, "arid-callee", "treat calls to this `pattern` (pkg/path.Func, pkg/path.Type.Method, pkg/path.*) as logging; repeatable")
 	fs.Var(&exclude, "exclude-mutator", "skip this mutator `name`; repeatable")
+	fs.BoolVar(&cfg.MutateNoise, "mutate-noise", false, "also mutate what is left out as noise: logging (but for -arid-callee), error and panic messages and usage texts, literals beside an error that is not nil")
 	fs.BoolVar(&cfg.NoCache, "no-cache", false, "ignore cached results")
 	fs.StringVar(&cfg.CacheKey, "cache-key", "", "mixed into the cache key: name what the tests depend on besides files (e.g. an environment)")
 	fs.BoolVar(&opts.failOnSurvived, "fail-on-survived", false, "exit 2 when a mutant in scope is not detected")

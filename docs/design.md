@@ -163,7 +163,7 @@ version, the platform, `GOFLAGS`, the build tags, `--cache-key`, the
 variables of `--worker-env` (left out of what the tests read, since their
 values differ by worker), and the `module`/`go`/`toolchain`/`godebug` lines
 of go.mod. The packages given and the instrumentation options
-(`--exclude-mutator`, `--arid-callee`, `--serial-on`) change which mutants there
+(`--exclude-mutator`, `--arid-callee`, `--mutate-noise`, `--serial-on`) change which mutants there
 are, and key the instrumentation of each package. What
 the snapshot knows of packages a run was not given is kept for a run on them.
 

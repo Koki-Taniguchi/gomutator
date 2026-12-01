@@ -644,3 +644,44 @@ func F(a, b int) (int, error) {
 		t.Error("the site inside a composite literal is gone")
 	}
 }
+
+// TestMutateNoise: with MutateNoise, logging (but for the arid callees
+// given), messages and literals beside an error are mutated too.
+func TestMutateNoise(t *testing.T) {
+	src := `package p
+
+import (
+	"errors"
+	"log"
+)
+
+type logger struct{}
+
+func (logger) Logf(string) {}
+
+func F(x int) (int, error) {
+	if x < 0 {
+		log.Printf("negative %d", x)
+		println("x")
+		return 1, errors.New("negative")
+	}
+	return x, nil
+}
+
+func G(l logger) { l.Logf("x") }
+`
+	for _, noise := range []bool{false, true} {
+		got := mutantsOf(instrumentSrc(t, src, &Options{AridCallees: []string{"example.com/m/p.logger.Logf"}, MutateNoise: noise}))
+		for _, k := range []string{"F|CallStatement|log.Printf(\"negative %d\", x)|(removed)", "F|CallStatement|println(\"x\")|(removed)",
+			"F|StringLiteral|\"negative\"|\"\"", "F|NumberLiteral|1|2"} {
+			if got[k] != noise {
+				t.Errorf("noise %v: %s made %v", noise, k, got[k])
+			}
+		}
+		for k := range got {
+			if strings.HasPrefix(k, "G|") && !strings.Contains(k, "|FnValue|") {
+				t.Errorf("noise %v: an arid callee given mutated: %s", noise, k)
+			}
+		}
+	}
+}

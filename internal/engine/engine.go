@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,7 +70,10 @@ type Config struct {
 	Short           bool
 	AridCallees     []string
 	ExcludeMutators []string
-	NoCache         bool
+	// MutateNoise mutates what is left out as noise by default (see
+	// instrument.Options.MutateNoise).
+	MutateNoise bool
+	NoCache     bool
 	// CacheKey is mixed into the cache key: pass what the tests depend on
 	// besides the files (environment variables, services).
 	CacheKey string
@@ -657,7 +661,8 @@ func (e *engine) hashInputs() (string, error) {
 	}
 	// What changes which mutants there are, beyond the files.
 	lines = append(lines, "options "+hashStrings("arid", strings.Join(e.cfg.AridCallees, ","),
-		"exclude", strings.Join(e.cfg.ExcludeMutators, ","), "serial-on", strings.Join(e.cfg.SerialOn, ",")))
+		"exclude", strings.Join(e.cfg.ExcludeMutators, ","), "serial-on", strings.Join(e.cfg.SerialOn, ","),
+		"noise", strconv.FormatBool(e.cfg.MutateNoise)))
 	sort.Strings(lines)
 	return hashStrings(append([]string{e.envHash}, lines...)...), nil
 }

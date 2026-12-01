@@ -55,6 +55,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--short` | run the tests with `-test.short`: slow tests that skip under `go test -short` kill no mutant, and the run is that much faster |
 | `--arid-callee pattern` | treat calls as logging (see below) |
 | `--exclude-mutator name` | skip a mutator |
+| `--mutate-noise` | also mutate what is left out as noise: logging (but for `--arid-callee`), error and panic messages and usage texts, literals beside an error that is not nil |
 | `--no-cache` | ignore cached results |
 | `--cache-key s` | mixed into the cache key: name what tests depend on besides the files and environment variables they read (those are tracked), such as `--cache-key "schema=$(git rev-parse HEAD:db)"` for a database the tests use |
 | `--fail-on-survived` | exit 2 when a mutant in scope is not detected (accepted mutants aside) |

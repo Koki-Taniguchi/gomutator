@@ -252,7 +252,7 @@ func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAnd
 // err := f()), e is what the caller gets.
 func (c *collector) besideError(e ast.Expr) bool {
 	ret, ok := c.parent(0).(*ast.ReturnStmt)
-	if !ok {
+	if !ok || c.opts.MutateNoise {
 		return false
 	}
 	sig := c.enclosingSig()

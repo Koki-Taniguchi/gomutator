@@ -29,7 +29,7 @@ func (e *engine) instOptions() *instrument.Options {
 	for _, m := range e.cfg.ExcludeMutators {
 		excl[m] = true
 	}
-	return &instrument.Options{RTImport: e.rtImport, Module: e.modPath, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl}
+	return &instrument.Options{RTImport: e.rtImport, Module: e.modPath, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl, MutateNoise: e.cfg.MutateNoise}
 }
 
 // instrument instruments the target packages whose inputs changed, reusing the
@@ -62,7 +62,8 @@ func (e *engine) instrument(ctx context.Context) error {
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
 		parts = append(parts, "probes only", strconv.FormatBool(d.probeOnly),
-			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","))
+			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
+			"noise", strconv.FormatBool(e.cfg.MutateNoise))
 		d.inputHash = hashStrings(parts...)
 		if old := e.snap.Packages[ip]; old != nil && old.InputHash == d.inputHash && e.overlaysExist(old) {
 			d.files = old.Files

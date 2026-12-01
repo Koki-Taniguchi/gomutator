@@ -129,7 +129,7 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 		pkg: pkg, info: pkg.Info, file: f, opts: opts,
 		tf:      pkg.Fset.File(f.AST.Pos()),
 		tag:     FileTag(f.Rel),
-		arid:    newAridMatcher(opts.AridCallees),
+		arid:    newAridMatcher(opts.AridCallees, !opts.MutateNoise),
 		gen:     opts.ProbesOnly || ast.IsGenerated(f.AST),
 		imports: map[string]string{},
 		aliases: map[string]string{},
@@ -1147,7 +1147,7 @@ func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant
 // messages is mostly noise.
 func (c *collector) messageArg(e ast.Expr) bool {
 	call, ok := c.parent(0).(*ast.CallExpr)
-	if !ok {
+	if !ok || c.opts.MutateNoise {
 		return false
 	}
 	if fn := c.callee(call); fn != nil {

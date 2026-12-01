@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 )
 
@@ -17,11 +18,16 @@ var DefaultAridCallees = []string{"log.*", "log/slog.*"}
 type aridMatcher struct {
 	exact    map[string]bool
 	prefixes []string
+	defaults bool // the built-in logging calls too: print, println, Fprint* to os.Stderr
 }
 
-func newAridMatcher(extra []string) *aridMatcher {
-	m := &aridMatcher{exact: map[string]bool{}}
-	for _, p := range append(append([]string(nil), DefaultAridCallees...), extra...) {
+func newAridMatcher(extra []string, defaults bool) *aridMatcher {
+	m := &aridMatcher{exact: map[string]bool{}, defaults: defaults}
+	patterns := extra
+	if defaults {
+		patterns = append(slices.Clone(DefaultAridCallees), extra...)
+	}
+	for _, p := range patterns {
 		if strings.HasSuffix(p, ".*") {
 			m.prefixes = append(m.prefixes, strings.TrimSuffix(p, "*"))
 		} else {
@@ -63,7 +69,7 @@ func (m *aridMatcher) match(fn *types.Func) bool {
 }
 
 func (c *collector) isLoggingCall(call *ast.CallExpr) bool {
-	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && c.arid.defaults {
 		if b, ok := c.info.Uses[id].(*types.Builtin); ok {
 			return b.Name() == "print" || b.Name() == "println"
 		}
@@ -75,7 +81,7 @@ func (c *collector) isLoggingCall(call *ast.CallExpr) bool {
 	if c.arid.match(fn) {
 		return true
 	}
-	if fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") && len(call.Args) > 0 {
+	if c.arid.defaults && fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") && len(call.Args) > 0 {
 		if sel, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr); ok {
 			if v, ok := c.info.Uses[sel.Sel].(*types.Var); ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stderr" {
 				return true
