@@ -255,7 +255,7 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	out = append(out, body[:at]...)
 	out = append(out, hdr.String()...)
 	out = append(out, body[at:]...)
-	if len(out) > 0 && out[len(out)-1] != '\n' {
+	if out[len(out)-1] != '\n' { // out has the imports at least
 		out = append(out, '\n')
 	}
 	out = append(out, "var "+r.file+" = "+r.rt+".Register(\""+f.Rel+"\", "+itoa(n)+", "+itoa(c.probes)+")\n"...)

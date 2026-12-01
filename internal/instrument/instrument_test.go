@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -8,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -90,7 +92,11 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	out := string(res.Out)
 	reg := strings.Index(out, ".Register(\"")
 	end := reg + strings.IndexByte(out[reg:], '\n') + 1
-	if got, want := strings.Count(out[:end], "\n"), strings.Count(src, "\n")+1; got != want {
+	want := strings.Count(src, "\n") + 1
+	if !strings.HasSuffix(src, "\n") {
+		want++ // the line break the file lacks
+	}
+	if got := strings.Count(out[:end], "\n"); got != want {
 		t.Errorf("line count = %d, want %d (lines must be kept)", got, want)
 	}
 	switched(t, res)
@@ -304,6 +310,54 @@ func F(a, b int) int {
 	}
 }
 
+// TestSitesAt: a position in the instrumented code (of a compiler error)
+// names the mutants of the innermost site whose text holds it, past the
+// imports added on the package clause's line; outside any site, none.
+func TestSitesAt(t *testing.T) {
+	res := instrumentSrc(t, "package p\n\nfunc F(a, b, c int) int {\n\treturn a + b*c\n}\n", nil)
+	keys := map[string][]string{}
+	first := map[string]int{}
+	for _, m := range res.Mutants {
+		if m.Original == "a + b*c" || m.Original == "b*c" {
+			if _, ok := first[m.Original]; !ok {
+				first[m.Original] = m.Local
+			}
+			keys[m.Original] = append(keys[m.Original], m.Key)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("sites %v", keys)
+	}
+	for orig, want := range keys {
+		off := bytes.Index(res.Out, fmt.Appendf(nil, ".V(%d, ", first[orig]))
+		line := 1 + bytes.Count(res.Out[:off], []byte{'\n'})
+		col := off - bytes.LastIndexByte(res.Out[:off], '\n')
+		got := res.SitesAt(line, col)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s at %d:%d: %v, want %v", orig, line, col, got, want)
+		}
+	}
+	if got := res.SitesAt(1, 1); got != nil {
+		t.Errorf("the package clause: %v", got)
+	}
+	if got := res.SitesAt(1000, 1); got != nil {
+		t.Errorf("past the end: %v", got)
+	}
+}
+
+// TestFileEnds: a file without a final line break still gets the
+// registration on a line of its own; a site whose type is of a package the
+// file does not import gets the import.
+func TestFileEnds(t *testing.T) {
+	res := instrumentSrc(t, "package p\n\nimport \"net/http\"\n\nfunc F() int64 { return int64(http.DefaultClient.Timeout * 2) }", nil)
+	first, _, _ := strings.Cut(string(res.Out), "\n")
+	if !strings.Contains(first, ` "time"`) {
+		t.Errorf("no import of time on the first line: %s", first)
+	}
+}
+
 func TestDisabledSiteIsLeftOut(t *testing.T) {
 	src := `package p
 
@@ -321,8 +375,8 @@ func F(a, b int) int { return a + b }
 	for _, m := range res2.Mutants {
 		if m.Key == key {
 			found = true
-			if !m.CompileError {
-				t.Errorf("disabled mutant not marked as compile error")
+			if !m.CompileError || m.Local != -1 {
+				t.Errorf("disabled mutant: compile error %v, local %d", m.CompileError, m.Local)
 			}
 		}
 	}
