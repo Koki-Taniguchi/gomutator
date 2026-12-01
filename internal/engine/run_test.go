@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
@@ -433,6 +434,20 @@ func TestTestBinaryFlags(t *testing.T) {
 	f.mustRun(nil)
 	if n := count(regexp.MustCompile(dry + ` -test\.run=\^\(TestMore\)\$$`)); n != 1 {
 		t.Errorf("the dry run of the new test only:\n%s", strings.Join(f.ran("args "), "\n"))
+	}
+}
+
+// TestSerialRuns: the mutant runs of a --serial binary never overlap; the
+// others' do.
+func TestSerialRuns(t *testing.T) {
+	pkgs := map[string]*fakePkg{"calc": calc(), "other": calc()}
+	f := newFake(t, pkgs)
+	f.runTime = 20 * time.Millisecond
+	f.mustRun(func(c *Config) { c.Serial, c.Jobs = []string{"./calc"}, 4 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.most["calc"] != 1 || f.most["other"] < 2 {
+		t.Errorf("runs at once: calc %d (--serial), other %d", f.most["calc"], f.most["other"])
 	}
 }
 

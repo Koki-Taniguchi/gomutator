@@ -68,6 +68,12 @@ type fakeModule struct {
 	listErr     string            // a package error go list reports for the packages given
 	changes     *gitdiff.Changes  // what git diff reports; an error if nil
 
+	// runTime is how long a mutant run takes; overlap counts the runs of a
+	// package going on at once, most the most there were.
+	runTime time.Duration
+	overlap map[string]int
+	most    map[string]int
+
 	mu         sync.Mutex
 	e          *engine
 	runs       []string // "build p q", "dry p", "run p <func> <mutator> <replacement> <filter>", "base p <filter>"
@@ -414,7 +420,18 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 		f.mu.Lock()
 		n := f.mutantRuns
 		f.mutantRuns++
+		if f.overlap == nil {
+			f.overlap, f.most = map[string]int{}, map[string]int{}
+		}
+		f.overlap[rel]++
+		f.most[rel] = max(f.most[rel], f.overlap[rel])
 		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			f.overlap[rel]--
+			f.mu.Unlock()
+		}()
+		time.Sleep(f.runTime)
 		if f.onRun != nil {
 			f.onRun(n)
 		}
