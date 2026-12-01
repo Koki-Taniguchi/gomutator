@@ -53,9 +53,14 @@ type fakeModule struct {
 	// breaks maps a test to one that leaves behind what it trips on, and
 	// one that cleans it up: run after the first without the second in
 	// between, the test fails, with a mutant or not.
-	breaks   map[string][2]string
-	dryFails []string // tests that fail in the dry run
-	dryHangs bool     // the dry run does not end
+	breaks map[string][2]string
+	// noRuntime: the mutant runs write nothing of what they entered (the
+	// runtime did not start). reads returns the files (relative to the
+	// root) mutant m's runs read.
+	noRuntime bool
+	reads     func(m instrument.Mutant) []string
+	dryFails  []string // tests that fail in the dry run
+	dryHangs  bool     // the dry run does not end
 	// compileError names a mutant ("Func Mutator Replacement") whose site
 	// the compiler rejects, until it is left out.
 	compileError string
@@ -480,8 +485,21 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 				return res
 			}
 		}
-		if out := getenv("GOMUTATOR_ENTERED"); out != "" {
+		if out := getenv("GOMUTATOR_ENTERED"); out != "" && !f.noRuntime {
 			f.writeEntered(e, rel, m, run, out)
+		}
+		if f.reads != nil {
+			var log strings.Builder
+			for _, p := range f.reads(m) {
+				log.WriteString("open " + filepath.Join(f.root, p) + "\n")
+			}
+			for _, a := range args {
+				if path, ok := strings.CutPrefix(a, "-test.testlogfile="); ok {
+					if err := os.WriteFile(path, []byte(log.String()), 0o644); err != nil {
+						f.t.Error(err)
+					}
+				}
+			}
 		}
 		var failing []string
 		if f.fails != nil {

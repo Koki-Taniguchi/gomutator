@@ -714,6 +714,16 @@ func TestHitLimitsBySite(t *testing.T) {
 	if fmt.Sprint(got) != "map[5000000:true]" {
 		t.Errorf("limits of Pos's mutants: %v", f.ran("limit Pos "))
 	}
+	// A site evaluated less often gets a million at least.
+	f = newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.mustRun(nil)
+	got = map[string]bool{}
+	for _, r := range f.ran("limit ") {
+		got[r[strings.LastIndexByte(r, ' ')+1:]] = true
+	}
+	if fmt.Sprint(got) != "map[1000000:true]" {
+		t.Errorf("limits of mutants evaluated once: %v", f.ran("limit "))
+	}
 }
 
 // TestOptionsAfterCachedRun: options that change the mutants or what the
@@ -797,6 +807,39 @@ func TestSelectionBrokenByAnEarlierTest(t *testing.T) {
 	f.write("calc/use_test.go", p.src["use_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
 	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Reused {
 		t.Error("a verdict of all the tests, one more test: reused")
+	}
+}
+
+// TestWhatMutantRunsReadOrMiss: a verdict whose runs read a file the dry
+// run did not see holds while the file is the same; one whose runs did not
+// write what they entered is not reused.
+func TestWhatMutantRunsReadOrMiss(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.write("calc/mode.txt", "a")
+	f.reads = func(m instrument.Mutant) []string {
+		if m.Func == "Add" {
+			return []string{"calc/mode.txt"}
+		}
+		return nil
+	}
+	f.mustRun(nil)
+	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); !m.Reused {
+		t.Error("nothing changed: not reused")
+	}
+	f.write("calc/mode.txt", "b")
+	res := f.mustRun(nil)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Reused {
+		t.Error("a file its runs read changed: reused")
+	}
+	if m := find(t, res, "Pos", "EqualityOperator", "a >= 0"); !m.Reused {
+		t.Error("a file another mutant's runs read changed: not reused")
+	}
+
+	g := newFake(t, map[string]*fakePkg{"calc": calc()})
+	g.noRuntime = true
+	g.mustRun(nil)
+	if r := g.mustRun(nil); r.Reused != 0 {
+		t.Errorf("runs that wrote nothing of what they entered: %d verdicts reused", r.Reused)
 	}
 }
 
