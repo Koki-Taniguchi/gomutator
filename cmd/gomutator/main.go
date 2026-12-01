@@ -220,11 +220,12 @@ func (p *percent) String() string { return p.text }
 
 func (p *percent) Set(s string) error {
 	// Digits with a point at most: SetString would also read a fraction, an
-	// exponent and the prefixes of other bases (010/2 is 4).
-	if digits := strings.Replace(s, ".", "", 1); digits == "" || strings.Trim(digits, "0123456789") != "" {
+	// exponent and the prefixes of other bases (010/2 is 4). It fails on
+	// a million digits after the point.
+	r, ok := new(big.Rat).SetString(s)
+	if digits := strings.Replace(s, ".", "", 1); !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
 		return errors.New("not a decimal number")
 	}
-	p.text, p.rat = s, new(big.Rat)
-	p.rat.SetString(s) // reads every such decimal
+	p.text, p.rat = s, r
 	return nil
 }

@@ -230,7 +230,7 @@ func TestGate(t *testing.T) {
 	if opts.minScore.rat.Cmp(big.NewRat(10, 1)) != 0 {
 		t.Errorf("010: %v", opts.minScore.rat)
 	}
-	for _, bad := range []string{"NaN", "+Inf", "x", "", ".", "1.2.3", "-1", "+1", "010/2", "0x40", "1e2", " 1"} {
+	for _, bad := range []string{"NaN", "+Inf", "x", "", ".", "1.2.3", "-1", "+1", "010/2", "0x40", "1e2", " 1", "0." + strings.Repeat("0", 1_000_000) + "1"} {
 		stderr.Reset()
 		if _, _, code, ok := parseArgs([]string{"-min-score", bad}, &stderr); ok || code != exitError || !strings.Contains(stderr.String(), "not a decimal number") {
 			t.Errorf("-min-score %s: ok %v, exit %d, %q", bad, ok, code, stderr.String())

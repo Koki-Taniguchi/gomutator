@@ -33,7 +33,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
 | `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate`, `percent` (the decimal as written, a `big.Rat`) |
-| `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) and count the file's own lines (`--no-textconv`) | `gitdiff.Parse`, `Changes.Touches` |
+| `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) and count the file's own lines (`--no-textconv`, `--text`; a changed file with a clean filter, which can change the lines git compares, is changed all over) | `gitdiff.Parse`, `Changes.Touches` |
 | `Logical` | `probes_complete`: the `inner` and `outer` probes of `&&`/`\|\|` mark every variant (swap, left alone, right alone) whose value differs | `render.go`, `skLogical` |
 | `Logical` | `right_drops_left`: the right operand alone also leaves the left one's side effect out: weak only when it has none | `collect.go`, logical site |
 | `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`: the variants not made compute what the original does (`a && a`; `x &= 0`, `x *= 0`; `x += y` after `var x int`; `S{X: 0}`; `TrimPrefix(s, "")`), under the premises the Go code checks: the same tokens (semicolons too, but one before `)` or `}`: `switch f(); {}` is not `switch f() {}`), without side effects or panics; a right side without side effects, nor later initializers of the declaration that have any; an element the zero value of its field's type, not an interface's (a type parameter is none: the zero of each type of its set) | `collect.go` (`same`, `zeroBefore`, `zeroElements`), `callSite` |
@@ -131,8 +131,7 @@ The model makes these assumptions explicit. The Go code has to make them true.
   most three bytes to a character (`cut`); the `mutation.json` report holds
   strings and integers, which `json.Marshal` does not fail on, and a report
   directory that cannot be made fails the write into it (`MTE`); a `--shard`
-  that `Sscanf` cannot read does not print back the same (`parseArgs`);
-  `big.Rat` reads every string of digits with one point at most (`percent`).
+  that `Sscanf` cannot read does not print back the same (`parseArgs`).
 
 ## What is not modeled
 
@@ -141,8 +140,11 @@ The model makes these assumptions explicit. The Go code has to make them true.
 - Attribution of hits to the running tests in the runtime (`rt.go`), which
   the dry run's coverage depends on. The model assumes the coverage of each
   test is exact. Where the engine knows it is not, it does not decide from
-  it: the records of a binary whose `TestMain` goes on after `m.Run()`
-  returns stop there (`Partial`), so the mutants its tests link are run.
+  it: the records of a binary whose `TestMain` ends without reaching the
+  runtime's final write (an `os.Exit` in a test file, or its return: a
+  helper elsewhere calls `os.Exit`, or a test or example recovered an
+  `os.Exit(0)` and m.Run() was called outside the test files) stop where
+  they were last written (`Partial`), so the mutants its tests link are run.
   Nor does it carry over the coverage of a binary whose tests started
   instrumented processes (`Children`): what those read, which can change
   what they reach, is not in the test log; its dry run runs every time.
