@@ -601,7 +601,7 @@ func (e *engine) needsLock(pkg string, names []string) bool {
 			continue
 		}
 		for _, s := range t.Scopes {
-			if i := strings.IndexByte(s, '#'); i >= 0 && e.sharedDirs[path.Dir(s[:i])] {
+			if file, _, _ := strings.Cut(s, "#"); e.sharedDirs[path.Dir(file)] {
 				return true
 			}
 		}
@@ -765,11 +765,6 @@ func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
 	e.mu.Unlock()
 }
 
-// runOn runs pkg's test binary for worker w. A process killed on timeout can
-// leave work going on outside it, such as a database statement that runs on
-// after its client is gone, and the worker's next process can trip over it
-// (create what is still being created): a failure right after a kill is run
-// again.
 // withShort adds -test.short for --short.
 func (e *engine) withShort(args []string) []string {
 	if e.cfg.Short {
@@ -778,6 +773,11 @@ func (e *engine) withShort(args []string) []string {
 	return args
 }
 
+// runOn runs pkg's test binary for worker w. A process killed on timeout can
+// leave work going on outside it, such as a database statement that runs on
+// after its client is gone, and the worker's next process can trip over it
+// (create what is still being created): a failure right after a kill is run
+// again.
 func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []string, timeout time.Duration) *procResult {
 	e.mu.Lock()
 	if e.noTwin[pkg] {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/gitdiff"
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
@@ -250,5 +251,104 @@ func TestCoverageIndex(t *testing.T) {
 	}
 	if got := fmt.Sprint(c.testsOf); got != "map[m/p:[m/p#TestA m/p#TestB] m/q:[m/q#TestQ]]" {
 		t.Errorf("tests of binaries %s", got)
+	}
+}
+
+// TestTimeouts: a run's time limit is twice its tests' dry-run time with the
+// binary's startup, scaled by the 90th percentile of the slowdowns of
+// passing runs of a second or more, plus 5 s.
+func TestTimeouts(t *testing.T) {
+	setSlowTest(t, 1)
+	next := newSnapshot()
+	next.Binaries["m/p"] = &BinaryState{Startup: 0.5}
+	e := &engine{next: next}
+	if got := e.timeout("m/p", 2); got != 10*time.Second {
+		t.Errorf("no slowdown seen: %s", got)
+	}
+	if got := e.timeout("m/q", 2); got != 9*time.Second {
+		t.Errorf("a binary without a dry run: %s", got)
+	}
+	e.observe("m/q", 0.99, 50*time.Second) // under a second: not counted
+	e.observe("m/p", 0.5, 30*time.Second)  // 1 s with the startup: 30 times slower
+	if got := e.timeout("m/p", 2); got != 155*time.Second {
+		t.Errorf("one slowdown of 30: %s", got)
+	}
+	for _, f := range []float64{0.5, 2, 2, 2, 2, 2, 2, 2, 2} {
+		e.observe("m/q", 1, time.Duration(f*float64(time.Second)))
+	}
+	// Ten slowdowns, 0.5 to 30: the 90th percentile is the tenth, 30.
+	if fmt.Sprint(e.slowdowns) != "[0.5 2 2 2 2 2 2 2 2 30]" {
+		t.Errorf("slowdowns %v", e.slowdowns)
+	}
+	e.observe("m/q", 1, 3*time.Second)
+	// Eleven: the tenth, 3.
+	if got := e.timeout("m/q", 1); got != 11*time.Second {
+		t.Errorf("slowdowns %v: %s", e.slowdowns, got)
+	}
+	e.slowdowns = []float64{0.2, 0.5}
+	if got := e.timeout("m/q", 1); got != 7*time.Second {
+		t.Errorf("only speedups: %s", got)
+	}
+}
+
+// TestNeedsLock: runs of a binary given to --serial are never in parallel,
+// nor runs of tests that ran code of a --serial-on package.
+func TestNeedsLock(t *testing.T) {
+	next := newSnapshot()
+	next.Tests["m/p#TestShared"] = &TestState{Scopes: []string{"p/p.go#F", "db/db.go#Open"}}
+	next.Tests["m/p#TestOwn"] = &TestState{Scopes: []string{"p/p.go#F", "db/sub/x.go#G"}}
+	e := &engine{next: next, serialAll: map[string]bool{"m/serial": true}, sharedDirs: map[string]bool{"db": true}}
+	for _, c := range []struct {
+		pkg   string
+		names []string
+		want  bool
+	}{
+		{"m/serial", nil, true},
+		{"m/p", []string{"TestOwn"}, false},
+		{"m/p", []string{"TestGone", "TestOwn", "TestShared"}, true},
+	} {
+		if got := e.needsLock(c.pkg, c.names); got != c.want {
+			t.Errorf("%s %v: %v", c.pkg, c.names, got)
+		}
+	}
+	e.sharedDirs = nil
+	if e.needsLock("m/p", []string{"TestShared"}) {
+		t.Error("no --serial-on: locked")
+	}
+}
+
+// TestNarrowings: the subtests a slow test is narrowed to for a mutant.
+func TestNarrowings(t *testing.T) {
+	next := newSnapshot()
+	next.Binaries["m/p"] = &BinaryState{Reached: []string{"init"}}
+	e := &engine{next: next}
+	subs := []SubTest{
+		{Name: "setup", Reached: []string{"a"}},
+		{Name: "x", Reached: []string{"a", "k"}, Infected: []string{"k"}},
+		{Name: "y", Reached: []string{"k", "w"}},
+		{Name: "z", Reached: []string{"b"}},
+	}
+	test := &TestState{Pkg: "m/p", Subs: subs, Body: []string{"body"}}
+	for _, c := range []struct {
+		t    *TestState
+		m    instrument.Mutant
+		want string
+	}{
+		{test, instrument.Mutant{Key: "k"}, "[[x y] [setup x y]]"},
+		{test, instrument.Mutant{Key: "k", Weak: true}, "[[x] [setup x]]"},
+		{test, instrument.Mutant{Key: "a"}, "[[setup x]]"}, // the first subtest is in it
+		{test, instrument.Mutant{Key: "w"}, "[[y] [setup y]]"},
+		{&TestState{Pkg: "m/p", Subs: subs[1:]}, instrument.Mutant{Key: "k"}, "[[x y]]"}, // with the first: all but none
+		{test, instrument.Mutant{Key: "body"}, "[]"},                                     // the test's own code
+		{test, instrument.Mutant{Key: "init"}, "[]"},                                     // initialization
+		{test, instrument.Mutant{Key: "none"}, "[]"},                                     // no subtest reaches it
+		{&TestState{Pkg: "m/p", Subs: subs[:2]}, instrument.Mutant{Key: "k"}, "[[x]]"},
+		{&TestState{Pkg: "m/p", Subs: subs[1:3]}, instrument.Mutant{Key: "k"}, "[]"}, // all of them
+		{&TestState{Pkg: "m/p", Subs: subs[:1]}, instrument.Mutant{Key: "a"}, "[]"},  // one subtest
+		{&TestState{Pkg: "m/q", Subs: subs}, instrument.Mutant{Key: "k"}, "[]"},      // no dry run of the binary
+	} {
+		if got := fmt.Sprint(e.narrowings(c.t, &c.m)); got != c.want {
+			t.Errorf("%s in %v: %s, want %s", c.m.Key, c.t.Subs, got, c.want)
+		}
 	}
 }
