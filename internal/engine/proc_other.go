@@ -2,10 +2,7 @@
 
 package engine
 
-import (
-	"os"
-	"os/exec"
-)
+import "os/exec"
 
 func setProcessGroup(*exec.Cmd) {}
 
@@ -14,6 +11,3 @@ func killProcessGroup(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
-
-// lockFile does not lock: the cache is not guarded on this platform.
-func lockFile(*os.File) error { return nil }

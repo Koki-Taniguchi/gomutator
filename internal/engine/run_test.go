@@ -419,6 +419,9 @@ func TestDiscoverFails(t *testing.T) {
 // gomutator, or one a test starts on the module under a mutant) stops before
 // it writes there, and a run that ends, failing or not, lets go of it.
 func TestCacheInUse(t *testing.T) {
+	if !canLock {
+		t.Skip("no file lock on this platform")
+	}
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.listErr = "syntax error"
 	if _, err := f.run(nil); err == nil {
