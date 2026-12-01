@@ -105,6 +105,13 @@ func TestParseDry(t *testing.T) {
 		t.Errorf("counts %v", dr.counts)
 	}
 
+	if dr.partial {
+		t.Error("final records read as provisional")
+	}
+	write(path, "F 0 p/a.go", "T TestA", "H 0 0 1", "P", "E")
+	if dr, err := e.parseDry(path); err != nil || !dr.partial {
+		t.Errorf("provisional records (written at m.Run()): %v", err)
+	}
 	write(path, "F 0 p/a.go", "T TestA", "H 0 0 1")
 	if _, err := e.parseDry(path); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Errorf("records without their end: %v", err)
@@ -316,5 +323,39 @@ func TestMergeDry(t *testing.T) {
 	bin = merge([]string{"TestA", "TestB", "TestC"}, 2).next.Binaries["m/p"]
 	if _, ok := bin.Reads["env:OLD"]; ok || bin.Startup != 0 {
 		t.Errorf("all tests: reads %v, startup %v", bin.Reads, bin.Startup)
+	}
+}
+
+// TestPartialRecords: records written at m.Run() (TestMain ended another
+// way) mark the binary: a warning, coverage collected again on every run,
+// and its tests' verdicts not reused.
+func TestPartialRecords(t *testing.T) {
+	e := &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
+		modOf: map[string]string{}, testDeps: map[string][]string{},
+		pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{{Name: "TestA"}}}}}
+	empty := &dryTest{reached: map[string]bool{}, infected: map[string]bool{}, scopes: map[string]bool{}}
+	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, partial: true})
+	bin := e.next.Binaries["m/p"]
+	if !bin.Partial || len(e.result.Warnings) != 1 || !strings.HasPrefix(e.result.Warnings[0], "m/p: TestMain ended neither") {
+		t.Errorf("partial %v, warnings %q", bin.Partial, e.result.Warnings)
+	}
+	none := func(map[string]string) bool { return false }
+	if !(staleCode{}).staleBinary(bin, bin.Modules, none) {
+		t.Error("a binary with provisional records is not collected again")
+	}
+	bin.Partial = false
+	if (staleCode{}).staleBinary(bin, bin.Modules, none) {
+		t.Error("a binary with final records, unchanged, is collected again")
+	}
+	bin.Partial = true
+	e.scopeHash = map[string]string{}
+	e.next.Tests["m/p#TestA"].Fingerprint = "f"
+	old := &MutantState{Status: Survived, ScopeHash: "h", Covering: map[string]string{"m/p#TestA": "f"}}
+	if e.reusable(old, "h", []string{"m/p#TestA"}) {
+		t.Error("the verdict of a binary with provisional records is reused")
+	}
+	bin.Partial = false
+	if !e.reusable(old, "h", []string{"m/p#TestA"}) {
+		t.Error("the verdict of an unchanged binary is not reused")
 	}
 }
