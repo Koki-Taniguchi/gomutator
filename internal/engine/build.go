@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,15 +33,15 @@ func binaryName(ip string) string {
 
 var errLine = regexp.MustCompile(`^(\S+?\.go):(\d+):(\d+): (.*)$`)
 
-// build builds the test binaries of pkgs (import paths) with the overlay. A
-// site that does not compile is left out and its mutants are reported as
-// compile errors; the packages are then instrumented again and rebuilt.
+// build builds the test binaries of pkgs (import paths, sorted) with the
+// overlay. A site that does not compile is left out and its mutants are
+// reported as compile errors; the packages are then instrumented again and
+// rebuilt.
 func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, error) {
 	start := time.Now()
 	defer func() { e.result.Timing.Build += time.Since(start) }()
 	bins := map[string]string{}
-	todo := append([]string(nil), pkgs...)
-	sort.Strings(todo)
+	todo := pkgs
 	for attempt := 0; len(todo) > 0; attempt++ {
 		if attempt > 0 {
 			e.logf("rebuilding %d test binaries without the sites that did not compile", len(todo))
@@ -185,10 +184,10 @@ func (e *engine) allErrors() []string {
 			return nil
 		}
 	}
-	mods := map[string]bool{}
+	mods := map[string]struct{}{}
 	for _, d := range e.pkgs {
-		if d.target && d.list.Module != nil {
-			mods[d.list.Module.Path] = true
+		if d.target { // of the main module (listPkg.main): it has one
+			mods[d.list.Module.Path] = struct{}{}
 		}
 	}
 	var flags []string

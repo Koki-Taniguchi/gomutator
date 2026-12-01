@@ -62,14 +62,17 @@ type fakeModule struct {
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
 	// compileError names a mutant ("Func Mutator Replacement") whose site
-	// the compiler rejects, until it is left out.
-	compileError string
+	// the compiler rejects, until it is left out. buildFails is what the go
+	// command prints when it builds no binary at all ("ROOT" is the root).
+	compileError, buildFails string
 	// noStart names a mutant ("Func Mutator Replacement") whose runs do not
 	// start (a binary that cannot be executed); flaky, one that fails the
 	// first test run once, then passes.
 	noStart, flaky string
-	// onRun is called before each mutant run, with how many came before.
-	onRun func(n int)
+	// onRun is called before each mutant run, with how many came before;
+	// onStart as it starts, with its package (the directory).
+	onRun   func(n int)
+	onStart func(rel string)
 	// evaluations is how many times the dry run evaluates each site reached.
 	evaluations int
 	ctx         context.Context   // of the runs; Background if nil
@@ -332,6 +335,9 @@ func (f *fakeModule) build(args []string) (stderr string) {
 	}
 	f.record("build " + strings.Join(pkgs, " "))
 	f.recordFlags("build " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	if f.buildFails != "" {
+		return strings.ReplaceAll(f.buildFails, "ROOT", f.root)
+	}
 	out, rel := f.rejected()
 	for _, ip := range pkgs {
 		if out != "" && path.Dir(rel) == strings.TrimPrefix(ip, fakeModPath+"/") {
@@ -485,6 +491,9 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			f.overlap[rel]--
 			f.mu.Unlock()
 		}()
+		if f.onStart != nil {
+			f.onStart(rel)
+		}
 		time.Sleep(f.runTime)
 		if f.onRun != nil {
 			f.onRun(n)

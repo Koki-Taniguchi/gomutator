@@ -8,11 +8,13 @@ import (
 	"go/token"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1021,5 +1023,206 @@ func TestShardRuns(t *testing.T) {
 	}
 	if ran != all {
 		t.Errorf("the shards ran %d mutant runs, the whole run %d", ran, all)
+	}
+}
+
+// TestJobsCheapestFirst: the mutants run cheapest first (their tests'
+// dry-run time), those of the same cost in the order they come.
+func TestJobsCheapestFirst(t *testing.T) {
+	p := calc()
+	p.durations = map[string]float64{"TestAdd": 0.05, "TestPos": 0.01}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.mustRun(func(c *Config) { c.Jobs = 1 })
+	var got []string
+	ran := map[string]bool{}
+	for _, r := range f.runs { // one worker: in the order they ran
+		if strings.HasPrefix(r, "run ") {
+			r = r[:strings.LastIndexByte(r, ' ')] // the filter
+			got = append(got, r)
+			ran[r] = true
+		}
+	}
+	var want []string
+	for _, fn := range []string{"Pos", "Add"} {
+		for _, m := range f.e.allMutants() {
+			if r := "run calc " + m.Func + " " + m.Mutator + " " + m.Replacement; m.Func == fn && ran[r] {
+				want = append(want, r)
+			}
+		}
+	}
+	if len(want) < 4 || !slices.Equal(got, want) {
+		t.Errorf("ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestSerialTakesAnother: a worker whose next mutant waits for a --serial
+// binary that another runs takes, among the next few, one whose binary is
+// free; every mutant still runs once.
+func TestSerialTakesAnother(t *testing.T) {
+	ser := &fakePkg{
+		src:       map[string]string{"ser.go": "package ser\n\nfunc Neg(x int) int { return -x }\n", "ser_test.go": "package ser\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n"},
+		calls:     map[string][]string{"TestNeg": {"Neg"}},
+		durations: map[string]float64{"TestNeg": 0.01},
+	}
+	// other's Add mutants run first, then ser's, then other's Pos mutants.
+	other := calc()
+	other.durations = map[string]float64{"TestAdd": 0.001, "TestPos": 0.5}
+	f := newFake(t, map[string]*fakePkg{"ser": ser, "other": other})
+	f.runTime = 10 * time.Millisecond
+	var mu sync.Mutex
+	others, sers := 0, 0
+	waited := false
+	f.onStart = func(rel string) {
+		mu.Lock()
+		if rel == "other" {
+			others++
+			first := others == 1
+			mu.Unlock()
+			if first {
+				time.Sleep(100 * time.Millisecond) // the workers out of step
+			}
+			return
+		}
+		sers++
+		first, before := sers == 1, others
+		mu.Unlock()
+		if !first {
+			return
+		}
+		// The other worker, finding ser's binary busy, runs one of other's
+		// mutants meanwhile.
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			mu.Lock()
+			started := others > before
+			mu.Unlock()
+			if started {
+				return
+			}
+		}
+		waited = true
+	}
+	res := f.mustRun(func(c *Config) { c.Serial, c.Jobs = []string{"./ser"}, 2 })
+	if waited {
+		t.Error("the other worker waited for ser's binary")
+	}
+	var runs []string
+	for _, r := range f.runs {
+		if strings.HasPrefix(r, "run ") {
+			runs = append(runs, r)
+		}
+	}
+	seen := map[string]bool{}
+	for _, r := range runs {
+		if seen[r] {
+			t.Errorf("ran twice: %s", r)
+		}
+		seen[r] = true
+	}
+	if res.Ran != len(runs) {
+		t.Errorf("%d mutants ran, %d runs", res.Ran, len(runs))
+	}
+	for _, m := range res.Mutants {
+		if m.Status == Pending {
+			t.Errorf("pending: %s %s %s", m.Func, m.Mutator, m.Replacement)
+		}
+	}
+}
+
+// TestOnlyBuildsWhatTheDryRunDidNot: --only on a run with nothing changed
+// runs no dry run; the binary is built before the mutants run. A site it
+// rejects is left out, which renumbers the mutants after it in their file:
+// the mutant given still runs as itself, and one given at the rejected site
+// is a compile error, not run.
+func TestOnlyBuildsWhatTheDryRunDidNot(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	cold := f.mustRun(nil)
+	keys := map[string]string{}
+	for _, m := range cold.Mutants {
+		keys[m.Func+" "+m.Mutator+" "+m.Replacement] = m.Key
+	}
+	f.compileError = "Add ArithmeticOperator a - b"
+	res := f.mustRun(func(c *Config) {
+		c.Only = []string{keys["Pos EqualityOperator a >= 0"], keys["Add ArithmeticOperator a - b"]}
+	})
+	if got := fmt.Sprint(f.ran("build"), f.ran("dry")); got != "[build example.com/m/calc build example.com/m/calc] []" {
+		t.Errorf("builds and dry runs: %s", got)
+	}
+	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ^(TestAdd|TestPos)$]" {
+		t.Errorf("ran %v", got)
+	}
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+		t.Errorf("the rejected site: %s", s)
+	}
+}
+
+// TestBuildFails: a build that fails where no site is is an error, with
+// what the go command said; so is a file in the way of a binary.
+func TestBuildFails(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.buildFails = "# example.com/m/calc\nROOT/calc/calc_test.go:5:1: undefined: x\n"
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "cannot build test binaries:\n# example.com/m/calc\n"+f.root+"/calc/calc_test.go:5:1: undefined: x") {
+		t.Errorf("a build that fails: %v", err)
+	}
+	if n := len(f.ran("build")); n != 1 {
+		t.Errorf("built %d times", n)
+	}
+	f.buildFails = ""
+	f.write(".gomutator/bin/tmp/0/calc.test/x", "")
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "calc.test") {
+		t.Errorf("a directory in the way: %v", err)
+	}
+}
+
+// TestRebuildWhatFailed: a binary left in the build directory by an earlier
+// build does not pass for one; once a site that does not compile is left
+// out, only the binaries that failed are built again, without -tags when
+// there are none; each binary goes to a directory of its own.
+func TestRebuildWhatFailed(t *testing.T) {
+	other := &fakePkg{
+		src:   map[string]string{"other.go": "package other\n\nfunc Neg(x int) int { return -x }\n", "other_test.go": "package other\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	f.compileError = "Add ArithmeticOperator a - b"
+	f.write(".gomutator/bin/tmp/0/calc.test", "stale")
+	res := f.mustRun(nil)
+	if got := f.flagged("build "); len(got) != 2 || got[0] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc" ||
+		got[1] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc example.com/m/other" {
+		t.Errorf("builds:\n%s", strings.Join(got, "\n"))
+	}
+	n := 0
+	for _, m := range res.Mutants {
+		if m.Status == CompileError {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d compile errors", n)
+	}
+	for _, ip := range []string{"example.com/m/calc", "example.com/m/other"} {
+		if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "bin", hashStrings(ip), path.Base(ip)+".test")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// TestAllErrorsUnlessGcflags: the build asks the compiler for every error
+// (-gcflags=<module>/...=-e), but not when GOFLAGS has -gcflags of its own,
+// which that flag would replace; another variable's -gcflags does not count.
+func TestAllErrorsUnlessGcflags(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		all         bool
+	}{
+		{"GOFLAGS", "-mod=mod", true},
+		{"OTHER", "-gcflags=all=-N", true},
+		{"GOFLAGS", "-mod=mod -gcflags=all=-N", false}, // OTHER still set
+	} {
+		t.Setenv(c.name, c.value)
+		f := newFake(t, map[string]*fakePkg{"calc": calc()})
+		f.mustRun(nil)
+		if got := f.flagged("build "); len(got) != 1 || strings.Contains(got[0], "-gcflags=example.com/m/...=-e") != c.all {
+			t.Errorf("%s=%s: %v", c.name, c.value, got)
+		}
 	}
 }

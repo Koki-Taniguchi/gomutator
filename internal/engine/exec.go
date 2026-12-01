@@ -379,35 +379,33 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 	start := time.Now()
 	defer func() { e.result.Timing.Mutants = time.Since(start) }()
-	need := map[string]bool{}
+	need := map[string]struct{}{} // the binaries of the jobs' tests
 	for _, j := range jobs {
 		for _, id := range j.cands {
-			need[e.next.Tests[id].Pkg] = true
+			need[e.next.Tests[id].Pkg] = struct{}{}
 		}
 	}
+	// Those the dry run did not build (it ran none of their tests) are
+	// built now. Sites that did not compile were then left out, which
+	// renumbers the mutants after them in their files.
 	var missing []string
-	for ip := range need {
+	for _, ip := range slices.Sorted(maps.Keys(need)) {
 		if e.bins[ip] == "" {
 			missing = append(missing, ip)
 		}
 	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		bins, err := e.build(ctx, missing)
-		if err != nil {
-			return err
-		}
-		maps.Copy(e.bins, bins)
-		// Sites that did not compile were left out, which renumbers the
-		// mutants after them in their files.
-		cur := map[string]instrument.Mutant{}
-		for _, m := range e.allMutants() {
-			cur[m.Key] = m
-		}
-		for _, j := range jobs {
-			if m, ok := cur[j.m.Key]; ok {
-				j.m = m
-			}
+	bins, err := e.build(ctx, missing)
+	if err != nil {
+		return err
+	}
+	maps.Copy(e.bins, bins)
+	cur := map[string]instrument.Mutant{}
+	for _, m := range e.allMutants() {
+		cur[m.Key] = m
+	}
+	for _, j := range jobs {
+		if m, ok := cur[j.m.Key]; ok {
+			j.m = m
 		}
 	}
 	sort.SliceStable(jobs, func(a, b int) bool { return jobs[a].cost < jobs[b].cost })
