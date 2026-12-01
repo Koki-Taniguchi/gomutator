@@ -110,7 +110,38 @@ var size = func() int { _gmk := _gmF_c012fed3.V(161, 1); _gm0 := len(table); var
 var Exported = "e" + "x"
 
 func Lookup(i int) int {_gmF_c012fed3.S(13); if _gmF_c012fed3.Off(164, 168) { return _gmTc012fed3_13(i) }; switch _gmF_c012fed3.V(164, 3) { case 1: return 0; case 2: return 1; case 3: return -1; };  return func() int { _gmk := _gmF_c012fed3.V(167, 1); _gm0 := table[i]; if _gmrt.Dry { var _gmo int = _gm0 + (size); if (_gm0 - (size)) != _gmo { _gmF_c012fed3.I(167) }; return _gmo }; switch _gmk { case 1: return _gm0 - (size); }; return _gm0 + (size) }() }
-var _gmF_c012fed3 = _gmrt.Register("p/p.go", 168, 14)
+
+func key() string {_gmF_c012fed3.S(14); if _gmF_c012fed3.Off(168, 170) { return _gmTc012fed3_14() }; switch _gmF_c012fed3.V(168, 1) { case 1: return "xyzzy"; };  return func() string { switch _gmF_c012fed3.V(169, 1) { case 1: return ""; }; return "k" }() }
+
+// Statements whose parts cannot hold a site of their own: a for loop's
+// post statement, a deferred or started call, the left side of an
+// assignment that calls or spans lines.
+func Statements(xs []int, m map[string]int, s string) (n int) {_gmF_c012fed3.S(15); if _gmF_c012fed3.Off(170, 212) { return _gmTc012fed3_15(xs, m, s) }; switch _gmF_c012fed3.V(170, 3) { case 1: return 0; case 2: return 1; case 3: return -1; }; 
+	for i := func() int { switch _gmF_c012fed3.V(173, 2) { case 1: return 1; case 2: return -1; }; return 0 }(); func() bool { _gmk := _gmF_c012fed3.V(175, 3); if _gmrt.Dry { defer func() { if _gmk == 0 { _gmF_c012fed3.I(175); _gmF_c012fed3.I(176); _gmF_c012fed3.I(177); } }() }; if _gmk == 3 { return false }; _gm1 := len(xs); if _gmrt.Dry { var _gmo bool = (i) < _gm1; if _gmo { _gmF_c012fed3.I(177) }; if ((i) <= _gm1) != _gmo { _gmF_c012fed3.I(175) }; if ((i) >= _gm1) != _gmo { _gmF_c012fed3.I(176) }; _gmk = -1; return _gmo }; switch _gmk { case 1: return (i) <= _gm1; case 2: return (i) >= _gm1; }; return (i) < _gm1 }(); i++ {
+		{ _gm1 := xs[i]; switch _gmF_c012fed3.V(178, 2) { case 1: n -= _gm1; case 2: n = _gm1; default: n += _gm1 } }
+	}
+	for i := func() int { switch _gmF_c012fed3.V(180, 2) { case 1: return 1; case 2: return -1; }; return 0 }(); func() bool { _gmk := _gmF_c012fed3.V(182, 3); if _gmrt.Dry { defer func() { if _gmk == 0 { _gmF_c012fed3.I(182); _gmF_c012fed3.I(183); _gmF_c012fed3.I(184); } }() }; if _gmk == 3 { return false }; _gm1 := len(xs); if _gmrt.Dry { var _gmo bool = (i) < _gm1; if _gmo { _gmF_c012fed3.I(184) }; if ((i) <= _gm1) != _gmo { _gmF_c012fed3.I(182) }; if ((i) >= _gm1) != _gmo { _gmF_c012fed3.I(183) }; _gmk = -1; return _gmo }; switch _gmk { case 1: return (i) <= _gm1; case 2: return (i) >= _gm1; }; return (i) < _gm1 }(); i += func() int { switch _gmF_c012fed3.V(185, 2) { case 1: return 3; case 2: return 1; }; return 2 }() {
+		{ _gm1 := xs[i]; switch _gmF_c012fed3.V(187, 2) { case 1: n += _gm1; case 2: n = _gm1; default: n -= _gm1 } }
+	}
+	for i := func() int { switch _gmF_c012fed3.V(189, 2) { case 1: return 1; case 2: return -1; }; return 0 }(); func() bool { _gmk := _gmF_c012fed3.V(191, 3); if _gmrt.Dry { defer func() { if _gmk == 0 { _gmF_c012fed3.I(191); _gmF_c012fed3.I(192); _gmF_c012fed3.I(193); } }() }; if _gmk == 3 { return false }; _gm1 := len(xs); if _gmrt.Dry { var _gmo bool = (i) < _gm1; if _gmo { _gmF_c012fed3.I(193) }; if ((i) <= _gm1) != _gmo { _gmF_c012fed3.I(191) }; if ((i) >= _gm1) != _gmo { _gmF_c012fed3.I(192) }; _gmk = -1; return _gmo }; switch _gmk { case 1: return (i) <= _gm1; case 2: return (i) >= _gm1; }; return (i) < _gm1 }(); record(i) {
+		switch _gmF_c012fed3.V(194, 1) { case 1: i--; default: i++ }
+	}
+	for {
+		if func() bool { _gmk := _gmF_c012fed3.V(195, 4); if _gmk == 3 { return true }; if _gmk == 4 { return false }; var _gm1 int = func() int { switch _gmF_c012fed3.V(199, 2) { case 1: return 11; case 2: return 9; }; return 10 }(); if _gmrt.Dry { var _gmo bool = (n) > _gm1; if !_gmo { _gmF_c012fed3.I(197) }; if _gmo { _gmF_c012fed3.I(198) }; if ((n) >= _gm1) != _gmo { _gmF_c012fed3.I(195) }; if ((n) <= _gm1) != _gmo { _gmF_c012fed3.I(196) }; return _gmo }; switch _gmk { case 1: return (n) >= _gm1; case 2: return (n) <= _gm1; }; return (n) > _gm1 }() {
+			if _gmF_c012fed3.V(201, 1) == 1 { continue }; break
+		}
+		switch _gmF_c012fed3.V(202, 1) { case 1: n--; default: n++ }
+	}
+	defer strings.ToUpper(s)
+	go strings.ToLower(s)
+	m[key()] += func() int { switch _gmF_c012fed3.V(203, 2) { case 1: return 2; case 2: return 0; }; return 1 }()
+	xs[func() int { _gmk := _gmF_c012fed3.V(205, 1); var _gm0 int = func() int { switch _gmF_c012fed3.V(206, 2) { case 1: return 1; case 2: return -1; }; return 0 }(); if _gmrt.Dry { var _gmo int = min(_gm0, (n)); if (max(_gm0, (n))) != _gmo { _gmF_c012fed3.I(205) }; return _gmo }; switch _gmk { case 1: return max(_gm0, (n)); }; return min(_gm0, (n))
+ }()] += func() int { switch _gmF_c012fed3.V(208, 2) { case 1: return 3; case 2: return 1; }; return 2 }()
+	a, b := n, len(s)
+	if _gmF_c012fed3.V(210, 1) == 0 { a, b = b, a }
+	return func() int { _gmk := _gmF_c012fed3.V(211, 1); if _gmrt.Dry { var _gmo int = (a) - (b); if ((a) + (b)) != _gmo { _gmF_c012fed3.I(211) }; return _gmo }; switch _gmk { case 1: return (a) + (b); }; return (a) - (b) }()
+}
+var _gmF_c012fed3 = _gmrt.Register("p/p.go", 212, 16)
 
 func _gmTc012fed3_0(t *T) /*line :14:19*/{ t.n++ }
 
@@ -190,3 +221,31 @@ func _gmTc012fed3_12(p *T) int /*line :99:20*/{
 }
 
 func _gmTc012fed3_13(i int) int /*line :112:24*/{ return table[i] + size }
+
+func _gmTc012fed3_14() string /*line :114:19*/{ return "k" }
+
+func _gmTc012fed3_15(xs []int, m map[string]int, s string) (n int) /*line :119:63*/{
+	for i := 0; i < len(xs); i++ {
+		n += xs[i]
+	}
+	for i := 0; i < len(xs); i += 2 {
+		n -= xs[i]
+	}
+	for i := 0; i < len(xs); record(i) {
+		i++
+	}
+	for {
+		if n > 10 {
+			break
+		}
+		n++
+	}
+	defer strings.ToUpper(s)
+	go strings.ToLower(s)
+	m[key()] += 1
+	xs[min(0,
+		n)] += 2
+	a, b := n, len(s)
+	a, b = b, a
+	return a - b
+}

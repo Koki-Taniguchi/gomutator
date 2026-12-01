@@ -110,3 +110,34 @@ var size = len(table) * 2
 var Exported = "e" + "x"
 
 func Lookup(i int) int { return table[i] + size }
+
+func key() string { return "k" }
+
+// Statements whose parts cannot hold a site of their own: a for loop's
+// post statement, a deferred or started call, the left side of an
+// assignment that calls or spans lines.
+func Statements(xs []int, m map[string]int, s string) (n int) {
+	for i := 0; i < len(xs); i++ {
+		n += xs[i]
+	}
+	for i := 0; i < len(xs); i += 2 {
+		n -= xs[i]
+	}
+	for i := 0; i < len(xs); record(i) {
+		i++
+	}
+	for {
+		if n > 10 {
+			break
+		}
+		n++
+	}
+	defer strings.ToUpper(s)
+	go strings.ToLower(s)
+	m[key()] += 1
+	xs[min(0,
+		n)] += 2
+	a, b := n, len(s)
+	a, b = b, a
+	return a - b
+}

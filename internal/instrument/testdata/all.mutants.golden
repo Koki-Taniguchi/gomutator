@@ -166,6 +166,50 @@
 164 112:1-112:50 Lookup FnValue "func Lookup" -> "return 0"
 165 112:1-112:50 Lookup FnValue "func Lookup" -> "return 1"
 167 112:33-112:48 Lookup ArithmeticOperator "table[i] + size" -> "table[i] - size" weak
+168 114:1-114:33 key FnValue "func key" -> "return \"xyzzy\""
+169 114:28-114:31 key StringLiteral "\"k\"" -> "\"\""
+171 119:1-143:2 Statements FnValue "func Statements" -> "return 1"
+170 119:1-143:2 Statements FnValue "func Statements" -> "return 0"
+172 119:1-143:2 Statements FnValue "func Statements" -> "return -1"
+174 120:11-120:12 Statements NumberLiteral "0" -> "-1"
+173 120:11-120:12 Statements NumberLiteral "0" -> "1"
+177 120:14-120:25 Statements ConditionalExpression "i < len(xs)" -> "false" weak
+176 120:14-120:25 Statements EqualityOperator "i < len(xs)" -> "i >= len(xs)" weak
+175 120:14-120:25 Statements EqualityOperator "i < len(xs)" -> "i <= len(xs)" weak
+179 121:3-121:13 Statements AssignmentOperator "n += xs[i]" -> "n = xs[i]"
+178 121:3-121:13 Statements AssignmentOperator "n += xs[i]" -> "n -= xs[i]"
+181 123:11-123:12 Statements NumberLiteral "0" -> "-1"
+180 123:11-123:12 Statements NumberLiteral "0" -> "1"
+184 123:14-123:25 Statements ConditionalExpression "i < len(xs)" -> "false" weak
+183 123:14-123:25 Statements EqualityOperator "i < len(xs)" -> "i >= len(xs)" weak
+182 123:14-123:25 Statements EqualityOperator "i < len(xs)" -> "i <= len(xs)" weak
+186 123:32-123:33 Statements NumberLiteral "2" -> "1"
+185 123:32-123:33 Statements NumberLiteral "2" -> "3"
+187 124:3-124:13 Statements AssignmentOperator "n -= xs[i]" -> "n += xs[i]"
+188 124:3-124:13 Statements AssignmentOperator "n -= xs[i]" -> "n = xs[i]"
+190 126:11-126:12 Statements NumberLiteral "0" -> "-1"
+189 126:11-126:12 Statements NumberLiteral "0" -> "1"
+191 126:14-126:25 Statements EqualityOperator "i < len(xs)" -> "i <= len(xs)" weak
+193 126:14-126:25 Statements ConditionalExpression "i < len(xs)" -> "false" weak
+192 126:14-126:25 Statements EqualityOperator "i < len(xs)" -> "i >= len(xs)" weak
+194 127:3-127:6 Statements UpdateOperator "i++" -> "i--"
+197 130:6-130:12 Statements ConditionalExpression "n > 10" -> "true" weak
+195 130:6-130:12 Statements EqualityOperator "n > 10" -> "n >= 10" weak
+196 130:6-130:12 Statements EqualityOperator "n > 10" -> "n <= 10" weak
+198 130:6-130:12 Statements ConditionalExpression "n > 10" -> "false" weak
+199 130:10-130:12 Statements NumberLiteral "10" -> "11"
+200 130:10-130:12 Statements NumberLiteral "10" -> "9"
+201 131:4-131:9 Statements LoopControl "break" -> "continue"
+202 133:3-133:6 Statements UpdateOperator "n++" -> "n--"
+203 137:14-137:15 Statements NumberLiteral "1" -> "2"
+204 137:14-137:15 Statements NumberLiteral "1" -> "0"
+205 138:5-139:5 Statements MethodExpression "min(0, n)" -> "max(0, n)" weak
+206 138:9-138:10 Statements NumberLiteral "0" -> "1"
+207 138:9-138:10 Statements NumberLiteral "0" -> "-1"
+209 139:10-139:11 Statements NumberLiteral "2" -> "1"
+208 139:10-139:11 Statements NumberLiteral "2" -> "3"
+210 141:2-141:13 Statements AssignmentStatement "a, b = b, a" -> "(removed)"
+211 142:9-142:14 Statements ArithmeticOperator "a - b" -> "a + b" weak
 
 declarations 04a9ad03ba145b89
 scope p/p.go#var:errBad var:errBad ce8aa0bb297afe6c probe -1 lines 10-10 local false readers [] vars []
@@ -186,3 +230,5 @@ scope p/p.go#var:table var:table 5785f50d2ef9ef53 probe -1 lines 106-106 local t
 scope p/p.go#var:size var:size 8471bce89e65cd59 probe -1 lines 108-108 local true readers [p/p.go#Lookup] vars [size]
 scope p/p.go#var:Exported var:Exported 69718d20f259162c probe -1 lines 110-110 local false readers [] vars []
 scope p/p.go#Lookup Lookup b2f511258a15364d probe 13 lines 112-112 local false readers [] vars []
+scope p/p.go#key key dd654cb0c0be0ff8 probe 14 lines 114-114 local false readers [] vars []
+scope p/p.go#Statements Statements 4b734c89335ae1bb probe 15 lines 119-143 local false readers [] vars []
