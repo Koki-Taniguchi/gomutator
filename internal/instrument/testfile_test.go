@@ -84,6 +84,22 @@ func run(n int, m *tt.M) int { if n == 0 { sys.Exit(2) }; return m.Run() }
 func other() { sys.Exit(1) }
 
 func deferred(m *tt.M) { defer sys.Exit(m.Run()); teardown() }
+
+func direct(m *tt.M) { sys.Exit(m.Run()) }
+
+func TestHelperProcess(t *tt.T) { if sys.Getenv("X") != "" { sys.Exit(0) } }
+
+func helper(w *strings.Builder, n int, t *tt.T) {}
+
+func external(t *tt.T)
+
+type suite struct{}
+
+func (suite) TestMain(m *tt.M) {}
+
+func SeedF(f *tt.F) {}
+
+func BenchmarkHelper(n int) {}
 `)
 	want := "package p; import _gmrt \"example.com/m/gomutatorrt\"\n\n" +
 		"import (\n\tsys \"os\"\n\ttt \"testing\"\n)\n\n" +
@@ -97,7 +113,15 @@ func deferred(m *tt.M) { defer sys.Exit(m.Run()); teardown() }
 		"func TestMain(m *tt.M) {defer _gmrt.Flush();  sys.Exit(_gmrt.Exiting(run(1, m))) }\n\n" +
 		"func run(n int, m *tt.M) int { if n == 0 { sys.Exit(_gmrt.Exiting(2)) }; return _gmrt.Ran(m.Run()) }\n\n" +
 		"func other() { sys.Exit(_gmrt.Exiting(1)) }\n\n" +
-		"func deferred(m *tt.M) { defer func(_gmcode int) { sys.Exit(_gmrt.Exiting(_gmcode)) }(_gmrt.Ran(m.Run())); teardown() }\n"
+		"func deferred(m *tt.M) { defer func(_gmcode int) { sys.Exit(_gmrt.Exiting(_gmcode)) }(_gmrt.Ran(m.Run())); teardown() }\n\n" +
+		"func direct(m *tt.M) { sys.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n\n" +
+		"func TestHelperProcess(t *tt.T) {_gmrt.Enter(t);  if sys.Getenv(\"X\") != \"\" { sys.Exit(_gmrt.Exiting(0)) } }\n\n" +
+		"func helper(w *strings.Builder, n int, t *tt.T) {_gmrt.Enter(t); }\n\n" +
+		"func external(t *tt.T)\n\n" +
+		"type suite struct{}\n\n" +
+		"func (suite) TestMain(m *tt.M) {}\n\n" +
+		"func SeedF(f *tt.F) {_gmrt.Enter(f); }\n\n" +
+		"func BenchmarkHelper(n int) {}\n"
 	if string(res.Out) != want {
 		t.Errorf("output:\n%s\nwant:\n%s", res.Out, want)
 	}
@@ -105,7 +129,8 @@ func deferred(m *tt.M) { defer sys.Exit(m.Run()); teardown() }
 	for _, tf := range res.Tests {
 		names = append(names, tf.Name+":"+tf.File+":"+itoa(tf.Line))
 	}
-	if strings.Join(names, ",") != "TestA:p/p_test.go:8,ExampleA:p/p_test.go:15" || !res.HasTestMain {
+	// Not SeedF, nor BenchmarkHelper, which do not take what a test does.
+	if strings.Join(names, ",") != "TestA:p/p_test.go:8,ExampleA:p/p_test.go:15,TestHelperProcess:p/p_test.go:27" || !res.HasTestMain {
 		t.Errorf("tests %v, TestMain %v", names, res.HasTestMain)
 	}
 }

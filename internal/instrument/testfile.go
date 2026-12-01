@@ -33,11 +33,10 @@ type TestFileResult struct {
 	SupportHash string
 }
 
+// insertion replaces src[at:end] (nothing when end is at) with text.
 type insertion struct {
-	at      int
-	end     int // > at: replace src[at:end]
+	at, end int
 	text    string
-	ordinal int
 }
 
 // InstrumentTestFile makes the file's tests report to the runtime which test
@@ -69,13 +68,10 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	}
 	rt := generatedPrefix(f, nil) + "rt"
 	var ins []insertion
-	add := func(at, end int, text string) {
-		ins = append(ins, insertion{at: at, end: end, text: text, ordinal: len(ins)})
+	add := func(at int, text string) {
+		ins = append(ins, insertion{at: at, end: at, text: text})
 	}
 	tParam := func(ft *ast.FuncType) string {
-		if testing == "" || testing == "_" || testing == "." || ft.Params == nil {
-			return ""
-		}
 		for _, field := range ft.Params.List {
 			star, ok := field.Type.(*ast.StarExpr)
 			if !ok {
@@ -119,13 +115,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			continue
 		}
 		if kind == "example" {
-			add(off(fd.Body.Lbrace)+1, 0, rt+".EnterName(\""+fd.Name.Name+"\"); ")
+			add(off(fd.Body.Lbrace)+1, rt+".EnterName(\""+fd.Name.Name+"\"); ")
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" {
 			res.HasTestMain = true
-			if mParam(fd.Type, testing) != "" {
-				add(off(fd.Body.Lbrace)+1, 0, "defer "+rt+".Flush(); ")
-			}
+			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
 		ms := mParams(fd.Type, testing)
 		deferred := map[*ast.CallExpr]bool{}
@@ -136,18 +130,19 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 					// A deferred call's argument is evaluated at the defer:
 					// the records are written when the call runs.
 					code := generatedPrefix(f, nil) + "code"
-					add(off(n.Call.Pos()), off(n.Call.Lparen)+1, "func("+code+" int) { "+osName+".Exit("+rt+".Exiting("+code+")) }(")
+					ins = append(ins, insertion{at: off(n.Call.Pos()), end: off(n.Call.Lparen) + 1,
+						text: "func(" + code + " int) { " + osName + ".Exit(" + rt + ".Exiting(" + code + ")) }("})
 					deferred[n.Call] = true
 				}
 			case *ast.CallExpr:
 				switch {
 				case deferred[n]:
 				case isCall(n, []string{osName}, "Exit", 1):
-					add(off(n.Args[0].Pos()), 0, rt+".Exiting(")
-					add(off(n.Args[0].End()), 0, ")")
+					add(off(n.Args[0].Pos()), rt+".Exiting(")
+					add(off(n.Args[0].End()), ")")
 				case isCall(n, ms, "Run", 0):
-					add(off(n.Pos()), 0, rt+".Ran(")
-					add(off(n.End()), 0, ")")
+					add(off(n.Pos()), rt+".Ran(")
+					add(off(n.End()), ")")
 				}
 			}
 			return true
@@ -156,11 +151,11 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				if name := tParam(n.Type); name != "" {
-					add(off(n.Body.Lbrace)+1, 0, rt+".Enter("+name+"); ")
+					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
 				}
 			case *ast.FuncLit:
 				if name := tParam(n.Type); name != "" {
-					add(off(n.Body.Lbrace)+1, 0, rt+".Enter("+name+"); ")
+					add(off(n.Body.Lbrace)+1, rt+".Enter("+name+"); ")
 				}
 			case *ast.ExprStmt:
 				call, ok := n.X.(*ast.CallExpr)
@@ -172,8 +167,8 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 					return true
 				}
 				if x, ok := sel.X.(*ast.Ident); ok {
-					add(off(n.Pos()), 0, rt+".Pause("+x.Name+"); ")
-					add(off(n.End()), 0, "; "+rt+".Enter("+x.Name+")")
+					add(off(n.Pos()), rt+".Pause("+x.Name+"); ")
+					add(off(n.End()), "; "+rt+".Enter("+x.Name+")")
 				}
 			}
 			return true
@@ -183,20 +178,17 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	if len(ins) == 0 {
 		return res
 	}
+	// In the order of the source; at one place, in the order added (the
+	// outer call's text first). Nothing is inserted within what is replaced.
 	sort.SliceStable(ins, func(i, j int) bool { return ins[i].at < ins[j].at })
 	var b strings.Builder
-	pos := 0
-	pkgEnd := off(f.Name.End())
-	b.Write(src[:pkgEnd])
+	pos := off(f.Name.End())
+	b.Write(src[:pos])
 	b.WriteString("; import " + rt + " \"" + rtImport + "\"")
-	pos = pkgEnd
 	for _, in := range ins {
-		if in.at < pos {
-			continue
-		}
 		b.Write(src[pos:in.at])
 		b.WriteString(in.text)
-		pos = max(in.end, in.at)
+		pos = in.end
 	}
 	b.Write(src[pos:])
 	res.Out = []byte(b.String())
@@ -220,14 +212,14 @@ func mParams(ft *ast.FuncType, testing string) []string {
 }
 
 // isCall reports whether call is x.name(...) with n arguments, x one of xs
-// (not _ nor .).
+// (an import named _ or . is not used so).
 func isCall(call *ast.CallExpr, xs []string, name string, n int) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != name || len(call.Args) != n {
 		return false
 	}
 	x, ok := sel.X.(*ast.Ident)
-	return ok && x.Name != "_" && x.Name != "." && slices.Contains(xs, x.Name)
+	return ok && slices.Contains(xs, x.Name)
 }
 
 func isM(t ast.Expr, testing string) bool {
@@ -243,30 +235,12 @@ func isM(t ast.Expr, testing string) bool {
 	return ok && x.Name == testing
 }
 
-func mParam(ft *ast.FuncType, testing string) string {
-	if ft.Params == nil || len(ft.Params.List) != 1 {
-		return ""
-	}
-	field := ft.Params.List[0]
-	if !isM(field.Type, testing) || len(field.Names) != 1 {
-		return ""
-	}
-	return field.Names[0].Name
-}
-
 func testKind(fd *ast.FuncDecl, testing string) string {
 	if fd.Recv != nil {
 		return ""
 	}
 	name := fd.Name.Name
-	params := 0
-	if fd.Type.Params != nil {
-		params = fd.Type.Params.NumFields()
-	}
-	results := 0
-	if fd.Type.Results != nil {
-		results = fd.Type.Results.NumFields()
-	}
+	params, results := fd.Type.Params.NumFields(), fd.Type.Results.NumFields()
 	oneParam := func(typ string) bool {
 		if params != 1 || results != 0 {
 			return false
@@ -282,9 +256,7 @@ func testKind(fd *ast.FuncDecl, testing string) string {
 		x, ok := sel.X.(*ast.Ident)
 		return ok && x.Name == testing
 	}
-	switch {
-	case name == "TestMain":
-		return ""
+	switch { // TestMain takes a *testing.M
 	case isTestName(name, "Test") && oneParam("T"):
 		return "test"
 	case isTestName(name, "Fuzz") && oneParam("F"):

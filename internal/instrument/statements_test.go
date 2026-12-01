@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/parser"
@@ -98,26 +99,27 @@ func E() {
 	}
 }
 
-// TestMParam: the name of TestMain's *testing.M, under the name testing is
-// imported as; none for other signatures.
-func TestMParam(t *testing.T) {
+// TestMParams: the names of a function's *testing.M parameters, under the
+// name testing is imported as.
+func TestMParams(t *testing.T) {
 	for _, c := range []struct{ params, testing, want string }{
-		{"m *testing.M", "testing", "m"},
-		{"mm *tt.M", "tt", "mm"},
-		{"m *testing.M", "tt", ""},
-		{"*testing.M", "testing", ""},
-		{"m testing.M", "testing", ""},
-		{"m *testing.T", "testing", ""},
-		{"m *M", "testing", ""},
-		{"a, b *testing.M", "testing", ""},
-		{"", "testing", ""},
+		{"m *testing.M", "testing", "[m]"},
+		{"mm *tt.M", "tt", "[mm]"},
+		{"m *testing.M", "tt", "[]"},
+		{"*testing.M", "testing", "[]"},
+		{"m testing.M", "testing", "[]"},
+		{"m *testing.T", "testing", "[]"},
+		{"m *M", "testing", "[]"},
+		{"a, b *testing.M", "testing", "[a b]"},
+		{"n int, m *testing.M", "testing", "[m]"},
+		{"", "testing", "[]"},
 	} {
-		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\nfunc TestMain("+c.params+") {}\n", 0)
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package p\n\nfunc run("+c.params+") {}\n", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := mParam(f.Decls[0].(*ast.FuncDecl).Type, c.testing); got != c.want {
-			t.Errorf("TestMain(%s) with testing as %s: %q, want %q", c.params, c.testing, got, c.want)
+		if got := fmt.Sprint(mParams(f.Decls[0].(*ast.FuncDecl).Type, c.testing)); got != c.want {
+			t.Errorf("run(%s) with testing as %s: %s, want %s", c.params, c.testing, got, c.want)
 		}
 	}
 }

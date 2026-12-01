@@ -54,3 +54,6 @@ func ExampleHello() {
 }
 
 func (fixture) TestMethod(t *tt.T) {}
+
+// BenchmarkHelper is no benchmark: it takes no *testing.B.
+func BenchmarkHelper(n int) int { return n }

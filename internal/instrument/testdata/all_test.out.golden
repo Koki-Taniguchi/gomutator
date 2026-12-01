@@ -1,4 +1,4 @@
-TestMain true, support bf585cc54f3b1c1b
+TestMain true, support c8f8003aec439d9c
 TestPlain p/all_test.go:27 5712cbe3560ec6b0
 TestParallel p/all_test.go:31 409076cafa3bd340
 TestUnnamed p/all_test.go:40 323e500e5d2bd655
@@ -61,3 +61,6 @@ func ExampleHello() {_gmrt.EnterName("ExampleHello");
 }
 
 func (fixture) TestMethod(t *tt.T) {_gmrt.Enter(t); }
+
+// BenchmarkHelper is no benchmark: it takes no *testing.B.
+func BenchmarkHelper(n int) int { return n }
