@@ -401,6 +401,34 @@ func TestExitingAndFlush(t *testing.T) {
 	}
 }
 
+// TestExitingInATest: os.Exit(0) inside a test is a panic under
+// -test.paniconexit0, which the test can recover from and go on: the
+// records it writes are provisional, and the final ones come later. A code
+// other than 0 ends the process there: its records are final.
+func TestExitingInATest(t *testing.T) {
+	reset(t)
+	exit = func(int) {}
+	out := filepath.Join(t.TempDir(), "dry.txt")
+	dry(t)
+	flushed, flushErr = false, nil
+	t.Setenv("GOMUTATOR_OUT", out)
+	mu.Lock()
+	running["TestA"] = 1
+	mu.Unlock()
+	if code := Exiting(0); code != 0 {
+		t.Errorf("Exiting(0) in a test returned %d", code)
+	}
+	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "\nP\nE\n") {
+		t.Errorf("records of an exit 0 in a test %q, %v", b, err)
+	}
+	if code := Exiting(1); code != 1 {
+		t.Errorf("Exiting(1) in a test returned %d", code)
+	}
+	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
+		t.Errorf("records of an exit 1 in a test %q, %v", b, err)
+	}
+}
+
 // TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
 // process enters are appended to the file as they are, once each, whatever
 // the file names hold.

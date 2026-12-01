@@ -449,9 +449,14 @@ func Flush() {
 
 // Exiting wraps the code of os.Exit in the test files: it writes the dry
 // run's records, and returns the code to exit with (1 if they cannot be
-// written and code is 0).
+// written and code is 0). os.Exit(0) while a test runs is a panic under
+// -test.paniconexit0, which the test can recover from and go on: those
+// records are provisional, as Ran's.
 func Exiting(code int) int {
-	if records(true) != nil && code == 0 {
+	mu.Lock()
+	inTest := len(running) > 0
+	mu.Unlock()
+	if records(code != 0 || !inTest) != nil && code == 0 {
 		return 1
 	}
 	return code
