@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"path"
 	"slices"
@@ -67,6 +68,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 	}
 	rt := generatedPrefix(f, nil) + "rt"
+	decls := declsOf(src)
 	var ins []insertion
 	add := func(at int, text string) {
 		ins = append(ins, insertion{at: at, end: at, text: text})
@@ -122,11 +124,23 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			add(off(fd.Body.Lbrace)+1, "defer "+rt+".Flush(); ")
 		}
 		ms := mParams(fd.Type, testing)
+		// os.Exit of the import, m.Run of a *testing.M parameter: not of a
+		// declaration that hides the name.
+		osExit := func(call *ast.CallExpr) bool {
+			return isCall(call, []string{osName}, "Exit", 1) && decls[off(call.Fun.(*ast.SelectorExpr).X.Pos())] == nil
+		}
+		mRun := func(call *ast.CallExpr) bool {
+			if !isCall(call, ms, "Run", 0) {
+				return false
+			}
+			field, ok := decls[off(call.Fun.(*ast.SelectorExpr).X.Pos())].(*ast.Field)
+			return ok && isM(field.Type, testing)
+		}
 		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.DeferStmt:
-				if isCall(n.Call, []string{osName}, "Exit", 1) {
+				if osExit(n.Call) {
 					// A deferred call's argument is evaluated at the defer:
 					// the records are written when the call runs.
 					code := generatedPrefix(f, nil) + "code"
@@ -137,10 +151,10 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			case *ast.CallExpr:
 				switch {
 				case deferred[n]:
-				case isCall(n, []string{osName}, "Exit", 1):
+				case osExit(n):
 					add(off(n.Args[0].Pos()), rt+".Exiting(")
 					add(off(n.Args[0].End()), ")")
-				case isCall(n, ms, "Run", 0):
+				case mRun(n):
 					add(off(n.Pos()), rt+".Ran(")
 					add(off(n.End()), ")")
 				}
@@ -193,6 +207,23 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	b.Write(src[pos:])
 	res.Out = []byte(b.String())
 	return res
+}
+
+// declsOf returns, by their offset, the declarations (an *ast.Field for a
+// parameter) the identifiers of the file src (which parses) refer to among
+// the file's own, by the parser's resolution: go/types would need the
+// package. An import's name refers to none.
+func declsOf(src []byte) map[int]any {
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, "", src, 0)
+	out := map[int]any{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Obj != nil { //nolint:staticcheck // see above
+			out[fset.Position(id.Pos()).Offset] = id.Obj.Decl //nolint:staticcheck // see above
+		}
+		return true
+	})
+	return out
 }
 
 // mParams are the names of ft's *testing.M parameters.

@@ -141,6 +141,39 @@ func G(a bool) int {
 	}
 }
 
+// TestShadowedExitAndRun: an os.Exit or m.Run whose name a declaration of
+// the test file hides is not the package's or the *testing.M's: left alone.
+func TestShadowedExitAndRun(t *testing.T) {
+	res := instrumentTest(t, `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	{
+		m := struct{ Run func() int }{func() int { return 0 }}
+		_ = m.Run()
+	}
+	os.Exit(code)
+}
+
+func TestShadow(t *testing.T) {
+	os := struct{ Exit func(string) }{func(string) {}}
+	os.Exit("ok")
+}
+`)
+	out := string(res.Out)
+	if n := strings.Count(out, ".Ran("); n != 1 {
+		t.Errorf("%d m.Run wrapped, want 1:\n%s", n, out)
+	}
+	if n := strings.Count(out, ".Exiting("); n != 1 {
+		t.Errorf("%d os.Exit wrapped, want 1:\n%s", n, out)
+	}
+}
+
 // TestCopiesOnTheWayToCaller: a function from which the package's own calls
 // reach runtime.Caller (or another reader of the stack) gets no copy: the
 // reader sees its frame, by name. The others keep theirs.
