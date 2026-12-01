@@ -74,6 +74,9 @@ func TestAttribution(t *testing.T) {
 			t.Errorf("hit %d credited to %q, want %q", local, got, want)
 		}
 	}
+	if len(running) != 0 {
+		t.Errorf("tests that run no more: %v", running)
+	}
 }
 
 func TestSubtestAttribution(t *testing.T) {

@@ -88,9 +88,17 @@ type tstate struct {
 }
 
 func (st *tstate) run(d int) {
-	running[st.name] += d
+	move(st.name, d)
 	if st.sub != "" {
-		running[st.sub] += d
+		move(st.sub, d)
+	}
+}
+
+// move adds d to name's count in running; a test that runs no more leaves
+// it, which recompute goes through at every start and end of a test.
+func move(name string, d int) {
+	if running[name] += d; running[name] == 0 {
+		delete(running, name)
 	}
 }
 
@@ -346,10 +354,10 @@ func EnterName(name string) {
 	mu.Lock()
 	defer mu.Unlock()
 	if example != "" {
-		running[example]--
+		move(example, -1)
 	}
 	example = name
-	running[name]++
+	move(name, 1)
 	recompute()
 }
 
