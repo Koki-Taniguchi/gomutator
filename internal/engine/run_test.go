@@ -115,8 +115,9 @@ func TestOnlyRuns(t *testing.T) {
 	}
 }
 
-// TestAcceptedRun: accepted mutants are not run and reported as ignored; a
-// malformed accepted file stops the run.
+// TestAcceptedRun: accepted mutants are not run and reported as ignored,
+// until the code they replace changes; a malformed accepted file stops the
+// run.
 func TestAcceptedRun(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	cold := f.mustRun(nil)
@@ -135,6 +136,16 @@ func TestAcceptedRun(t *testing.T) {
 		if strings.Contains(r, "Pos EqualityOperator a >= 0 ") {
 			t.Errorf("an accepted mutant ran: %s", r)
 		}
+	}
+
+	// The code it replaces changed: the same replacement is another mutant.
+	f.write("calc/calc.go", strings.Replace(calc().src["calc.go"], "a > 0", "a < 0", 1))
+	res = f.mustRun(nil)
+	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
+		t.Errorf("a >= 0 of a < 0: %s", s)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "accepted mutant "+key+" is gone") {
+		t.Errorf("warnings %q", res.Warnings)
 	}
 	f.write(AcceptedFile, "{")
 	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), AcceptedFile) {

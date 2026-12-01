@@ -10,7 +10,7 @@ Fast, diff-driven mutation testing for Go, after the design of
 - **Per-test coverage** – a dry run records which tests reach each mutant, and
   each mutant runs only those tests.
 - **Result reuse** – a mutant's identity does not depend on its position
-  (`file + function + AST path + mutator + replacement`), and its verdict is
+  (`file + function + AST path + mutator + original tokens + replacement`), and its verdict is
   cached with the hash of its function and the fingerprints of the tests that
   ran it. Unchanged code is never run again.
 - **`--since <ref>`** – runs and reports only the mutants in `git diff <ref>`.
@@ -148,8 +148,8 @@ text report) to the reason:
 
 Accepted mutants are not run, are reported as `Ignored`, and count neither for
 the score nor for `--fail-on-survived`/`--min-score`. An id whose mutant is
-gone (its code changed) is reported, so that the new mutant is looked at
-again. `--only` runs an accepted mutant anyway.
+gone (its code changed, the code it replaces too: the id hashes its tokens)
+is reported, so that the new mutant is looked at again. `--only` runs an accepted mutant anyway.
 
 ## How it works
 

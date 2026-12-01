@@ -129,7 +129,9 @@ skipped code has no calls or receives; otherwise they always run.
 ## Identity and reuse
 
 - Mutant key: hash of file, enclosing function, AST path inside the function,
-  mutator and replacement text. No line or column.
+  mutator, the tokens of the code it replaces, and replacement text. No line
+  or column. With the original's tokens, a mutant accepted as equivalent is
+  another mutant once the code it replaces changes, and is looked at again.
 - Scope hash: hash of the function's tokens (comments, formatting and
   semicolons ignored).
 - Test hash: the test function's tokens plus the package's test support code

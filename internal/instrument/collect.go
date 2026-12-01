@@ -577,9 +577,12 @@ func (c *collector) addVariants(s *site, n ast.Node, vs ...variant) {
 	if s.kind == skEntry {
 		orig = "func " + c.scopeName
 	}
+	// The original's tokens: a mutant accepted as equivalent is not the
+	// same mutant once the code it replaces changed.
+	origHash := tokenHash(c.file.Src[c.fileOff(n.Pos()):c.fileOff(n.End())])
 	for _, v := range kept {
 		m := &Mutant{
-			Key:  hashKey(c.file.Rel, c.scopeName, path, v.mutator, v.display),
+			Key:  hashKey(c.file.Rel, c.scopeName, path, v.mutator, origHash, v.display),
 			File: c.file.Rel, Scope: c.scopeKey, Func: c.scopeName,
 			Mutator: v.mutator, Original: orig, Replacement: v.display,
 			Line: start.Line, Col: start.Column, EndLine: end.Line, EndCol: end.Column,
