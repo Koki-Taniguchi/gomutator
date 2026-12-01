@@ -119,6 +119,12 @@ func TestParseDry(t *testing.T) {
 	if _, err := e.parseDry(filepath.Join(dir, "none.txt")); err == nil || !strings.Contains(err.Error(), "no records") {
 		t.Errorf("no records: %v", err)
 	}
+	// A file name with a line break (a package left as it is) would split
+	// its line: an error, not a panic.
+	write(path, "F 0 p/a", "F.go", "T TestA", "E")
+	if _, err := e.parseDry(path); err == nil || !strings.Contains(err.Error(), `malformed record "F.go"`) {
+		t.Errorf("a broken file line: %v", err)
+	}
 }
 
 // TestStaleCode: the functions and package directories that changed since

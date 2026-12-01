@@ -306,6 +306,9 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 		switch line[0] {
 		case 'F':
 			parts := strings.SplitN(line, " ", 3)
+			if len(parts) != 3 {
+				return nil, fmt.Errorf("dry run records: malformed record %q", line)
+			}
 			rel := parts[2]
 			dr.files = append(dr.files, rel)
 			ks, ss := e.localKeys(rel)

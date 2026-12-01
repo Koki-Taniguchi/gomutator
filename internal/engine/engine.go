@@ -160,6 +160,10 @@ type pkgData struct {
 	tests      []*TestState
 	inputHash  string
 	declHash   string
+	// lineBreak: a file's name (from the module root) holds a line break,
+	// which the runtime's records, lines naming files, cannot hold: the
+	// package is left as it is.
+	lineBreak bool
 }
 
 type engine struct {
@@ -277,6 +281,11 @@ func (e *engine) decide(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	e.result = &Result{Root: e.root, Module: e.modPath, Since: e.cfg.Since, Only: len(e.cfg.Only) > 0}
+	for _, ip := range e.order {
+		if e.pkgs[ip].lineBreak {
+			e.result.Warnings = append(e.result.Warnings, ip+": not mutated: a file name holds a line break")
+		}
+	}
 	if e.cfg.Shards > 1 {
 		e.result.Shard = fmt.Sprintf("%d/%d", e.cfg.Shard, e.cfg.Shards)
 	}
@@ -570,7 +579,8 @@ func (e *engine) readPackages(list []*listPkg) error {
 			continue
 		}
 		d := &pkgData{list: p}
-		ok := p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0 &&
+		d.lineBreak = slices.ContainsFunc(p.GoFiles, func(n string) bool { return strings.Contains(e.rel(filepath.Join(p.Dir, n)), "\n") })
+		ok := p.Error == nil && len(p.GoFiles) > 0 && len(p.CgoFiles) == 0 && !d.lineBreak &&
 			!slices.ContainsFunc(p.GoFiles, func(n string) bool { return embedded[filepath.Join(p.Dir, n)] })
 		// A package of the module that is only a dependency of the packages
 		// given is probed, not mutated: the fingerprints of the tests that

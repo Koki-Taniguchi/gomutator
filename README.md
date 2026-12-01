@@ -293,6 +293,8 @@ what `golang.org/x/tools/go/packages` does internally.
 - The tested binary and gomutator must use the same Go toolchain version.
 - Packages with cgo files are not mutated, nor are packages with a Go file
   that is embedded (`//go:embed`): the overlay would change what is embedded.
+  Nor, with a warning, are packages with a Go file whose name holds a line
+  break, which the records of the runs (lines) cannot name.
 - A command the tests build from the module with `go build` or `go run`
   contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
   counts for the test that started it (a test binary that links no package

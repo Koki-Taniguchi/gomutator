@@ -992,6 +992,32 @@ func TestTestMainEndings(t *testing.T) {
 	}
 }
 
+// TestLineBreakInFileName: the runtime's records are lines that name files:
+// a package with a file whose name holds a line break is left as it is,
+// with a warning, as a cgo package is; the others are mutated.
+func TestLineBreakInFileName(t *testing.T) {
+	endToEnd(t)
+	test := "import \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(2) != 4 {\n\t\tt.Fatal(F(2))\n\t}\n}\n"
+	dir := module(t, map[string]string{
+		"odd/a\nF.go":       "package odd\n\nfunc F(x int) int { return x + x }\n",
+		"odd/odd_test.go":   "package odd\n\n" + test,
+		"calc/calc.go":      "package calc\n\nfunc F(x int) int { return x + x }\n",
+		"calc/calc_test.go": "package calc\n\n" + test,
+	})
+	res := run(t, dir, nil)
+	for _, m := range res.Mutants {
+		if strings.HasPrefix(m.File, "odd/") {
+			t.Errorf("mutant of %q", m.File)
+		}
+	}
+	if m := find(t, res, "F", "ArithmeticOperator", "x - x"); m.File != "calc/calc.go" || m.Status != Killed {
+		t.Errorf("calc x - x: %s %s", m.File, m.Status)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "/odd: not mutated") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+}
+
 // TestEnteredOnlyUnderMutant: a kill that went through a function only the
 // mutant runs is decided again once that function changes, as without the
 // cache.
