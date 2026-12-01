@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
@@ -85,6 +86,69 @@ func TestDecideRuns(t *testing.T) {
 		}
 		if len(s.results) != 0 {
 			t.Errorf("%s: %d runs scripted and not taken", c.name, len(s.results))
+		}
+	}
+}
+
+// TestClassify: what execute does with each mutant before running any.
+func TestClassify(t *testing.T) {
+	tests := map[string]*TestState{"p#TestA": {Duration: 0.5}, "p#TestB": {Duration: 2}}
+	killed := &MutantState{Status: Killed, Killer: "p#TestB", ScopeHash: "old"}
+	killedGone := &MutantState{Status: Killed, Killer: "p#TestGone"}
+	survived := &MutantState{Status: Survived}
+	noCov := &MutantState{Status: NoCoverage}
+	notInf := &MutantState{Status: Survived, Reason: ReasonNotInfected}
+	both := []string{"p#TestA", "p#TestB"}
+	yes := func(*MutantState, []string) bool { return true }
+	no := func(*MutantState, []string) bool { return false }
+	onlyB := func(_ *MutantState, cands []string) bool { return len(cands) == 1 && cands[0] == "p#TestB" }
+	for _, c := range []struct {
+		name   string
+		m      instrument.Mutant
+		f      mutantFacts
+		want   string // state, action
+		killer string
+		cands  string
+		cost   float64
+	}{
+		{"compile error", instrument.Mutant{CompileError: true}, mutantFacts{inScope: true, reached: both}, "CompileError/ recorded", "", "", 0},
+		{"accepted", instrument.Mutant{}, mutantFacts{inScope: true, accepted: true, old: survived, reached: both, reusable: no}, "Survived/ recorded", "", "", 0},
+		{"accepted, was not reached", instrument.Mutant{}, mutantFacts{inScope: true, accepted: true, old: noCov, reusable: no}, "- recorded", "", "", 0},
+		{"accepted, was not infected", instrument.Mutant{}, mutantFacts{inScope: true, accepted: true, old: notInf, reusable: no}, "- recorded", "", "", 0},
+		{"accepted, given to --only", instrument.Mutant{}, mutantFacts{inScope: true, accepted: true, only: true, reached: both, reusable: no}, "- run", "", "p#TestA,p#TestB", 2.5},
+		{"not reached", instrument.Mutant{}, mutantFacts{inScope: true, old: killed, reusable: yes}, "NoCoverage/ decided", "", "", 0},
+		{"not infected", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, reached: both, hits: 7, reusable: yes}, "Survived/not infected hits 7 decided", "", "", 0},
+		{"reused", instrument.Mutant{}, mutantFacts{inScope: true, old: killed, reached: both, hits: 3, reusable: yes}, "Killed/ hits 3 reused", "", "", 0},
+		{"reused for the infecting tests", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, old: survived, reached: both, infected: []string{"p#TestB"}, reusable: onlyB}, "Survived/ reused", "", "", 0},
+		{"reusable, given to --only", instrument.Mutant{}, mutantFacts{inScope: true, only: true, old: killed, reached: both, reusable: yes}, "- run", "p#TestB", "p#TestA,p#TestB", 2.5},
+		{"out of scope", instrument.Mutant{}, mutantFacts{old: survived, reached: both, reusable: no}, "Survived/ recorded", "", "", 0},
+		{"out of scope, was not reached", instrument.Mutant{}, mutantFacts{old: noCov, reached: both, reusable: no}, "- recorded", "", "", 0},
+		{"out of scope, was not infected", instrument.Mutant{}, mutantFacts{old: notInf, reached: both, reusable: no}, "- recorded", "", "", 0},
+		{"out of scope, no verdict", instrument.Mutant{}, mutantFacts{reached: both, reusable: no}, "- recorded", "", "", 0},
+		{"runs, its killer first", instrument.Mutant{}, mutantFacts{inScope: true, old: killed, reached: both, scopeHash: "new", reusable: no}, "- run", "p#TestB", "p#TestA,p#TestB", 2.5},
+		{"runs, its killer gone", instrument.Mutant{}, mutantFacts{inScope: true, old: killedGone, reached: both, reusable: no}, "- run", "", "p#TestA,p#TestB", 2.5},
+		{"runs, weak", instrument.Mutant{Weak: true}, mutantFacts{inScope: true, old: killed, reached: both, infected: []string{"p#TestA"}, reusable: no}, "- run", "", "p#TestA", 0.5},
+	} {
+		st, act, j := classify(c.m, c.f, tests)
+		got := "-"
+		if st != nil {
+			got = st.Status + "/" + st.Reason
+			if st.Hits != 0 {
+				got += fmt.Sprintf(" hits %d", st.Hits)
+			}
+		}
+		got += " " + []string{"recorded", "decided", "reused", "run"}[act]
+		if got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+		if (j != nil) != (act == toRun) {
+			t.Fatalf("%s: job %v for action %d", c.name, j, act)
+		}
+		if j != nil && (j.killer != c.killer || strings.Join(j.cands, ",") != c.cands || j.cost != c.cost || j.scopeHash != c.f.scopeHash) {
+			t.Errorf("%s: job killer %q cands %v cost %v scope %q", c.name, j.killer, j.cands, j.cost, j.scopeHash)
+		}
+		if act == reused && st == c.f.old {
+			t.Errorf("%s: the earlier state itself, not a copy", c.name)
 		}
 	}
 }

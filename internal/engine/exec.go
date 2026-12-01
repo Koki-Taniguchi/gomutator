@@ -293,53 +293,23 @@ func (e *engine) execute(ctx context.Context, changes *gitdiff.Changes) error {
 	var jobs []*job
 	for _, m := range e.allMutants() {
 		k := m.Key
+		_, accepted := e.accepted[k]
 		sh := e.scopeHash[m.Scope]
-		if m.CompileError {
-			e.next.Mutants[k] = &MutantState{Status: CompileError, ScopeHash: sh}
-			continue
+		f := mutantFacts{
+			inScope: inScope(&m, changes, only), only: only[k], accepted: accepted, old: e.snap.Mutants[k],
+			reached: cov.reached[k], infected: cov.infected[k], scopeHash: sh, hits: e.hits[k],
+			reusable: func(old *MutantState, cands []string) bool { return e.reusable(old, sh, cands) },
 		}
-		in := inScope(&m, changes, only)
-		old := e.snap.Mutants[k]
-		if _, ok := e.accepted[k]; ok && !only[k] {
-			// Accepted as equivalent: not run, like a mutant out of scope.
-			if old != nil && old.Status != NoCoverage && old.Reason != ReasonNotInfected {
-				e.next.Mutants[k] = old
-			}
-			continue
+		st, act, j := classify(m, f, e.next.Tests)
+		if st != nil {
+			e.next.Mutants[k] = st
 		}
-		reached, infected := cov.reached[k], cov.infected[k]
-		cands := reached
-		if m.Weak {
-			cands = infected
-		}
-		switch {
-		case len(reached) == 0:
-			e.next.Mutants[k] = &MutantState{Status: NoCoverage, ScopeHash: sh}
+		switch act {
+		case decided:
 			e.decidedSet[k] = true
-		case m.Weak && len(infected) == 0:
-			e.next.Mutants[k] = &MutantState{Status: Survived, Reason: ReasonNotInfected, ScopeHash: sh, Hits: e.hits[k]}
-			e.decidedSet[k] = true
-		case !only[k] && e.reusable(old, sh, cands):
-			c := *old
-			c.Hits = e.hits[k]
-			e.next.Mutants[k] = &c
+		case reused:
 			e.reusedSet[k] = true
-		case !in:
-			// A verdict decided from coverage only holds for the coverage it
-			// was decided on, which may have changed since.
-			if old != nil && old.Status != NoCoverage && old.Reason != ReasonNotInfected {
-				e.next.Mutants[k] = old
-			}
-		default:
-			j := &job{m: m, cands: cands, scopeHash: sh}
-			if old != nil && old.Status == Killed && contains(cands, old.Killer) {
-				j.killer = old.Killer
-			}
-			for _, id := range cands {
-				if t := e.next.Tests[id]; t != nil {
-					j.cost += t.Duration
-				}
-			}
+		case toRun:
 			jobs = append(jobs, j)
 		}
 	}

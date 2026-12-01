@@ -2,8 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
@@ -87,4 +89,78 @@ func confirmKill(run runs, r *procResult, timeout time.Duration, canceled func()
 		return runVerdict{status: Killed}
 	}
 	return runVerdict{status: Killed, killer: failed.failed[0], own: len(failed.subFailed) == 0}
+}
+
+// mutantFacts is what execute knows of a mutant before running it.
+type mutantFacts struct {
+	inScope  bool // in the git diff or --only, if given
+	only     bool // given to --only: run even if accepted or reusable
+	accepted bool // in the accepted file
+	old      *MutantState
+	// reached and infected are the tests that reach and infect it now.
+	reached, infected []string
+	scopeHash         string
+	hits              int64
+	// reusable reports whether old holds for the tests cands (reusable).
+	reusable func(old *MutantState, cands []string) bool
+}
+
+// action is what execute does with a mutant besides recording its state.
+type action int
+
+const (
+	recorded action = iota // its state, if any, is all there is
+	decided                // decided from the coverage, without running
+	reused                 // the earlier verdict holds
+	toRun                  // runs as the job returned
+)
+
+// classify decides what to do with mutant m: a compile error, an accepted
+// mutant (kept as it was), one that no test reaches, a weak one that none
+// infects (both decided from the coverage), one whose earlier verdict
+// holds, one out of scope (its earlier verdict kept unless it was decided
+// from a coverage that may have changed since), or else a job that runs it,
+// with its earlier killer first. tests gives the tests' dry-run durations,
+// the job's cost.
+func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (*MutantState, action, *job) {
+	ranVerdict := f.old != nil && f.old.Status != NoCoverage && f.old.Reason != ReasonNotInfected
+	cands := f.reached
+	if m.Weak {
+		cands = f.infected
+	}
+	switch {
+	case m.CompileError:
+		return &MutantState{Status: CompileError, ScopeHash: f.scopeHash}, recorded, nil
+	case f.accepted && !f.only:
+		// Accepted as equivalent: not run, like a mutant out of scope.
+		if ranVerdict {
+			return f.old, recorded, nil
+		}
+		return nil, recorded, nil
+	case len(f.reached) == 0:
+		return &MutantState{Status: NoCoverage, ScopeHash: f.scopeHash}, decided, nil
+	case m.Weak && len(f.infected) == 0:
+		return &MutantState{Status: Survived, Reason: ReasonNotInfected, ScopeHash: f.scopeHash, Hits: f.hits}, decided, nil
+	case !f.only && f.reusable(f.old, cands):
+		c := *f.old
+		c.Hits = f.hits
+		return &c, reused, nil
+	case !f.inScope:
+		// A verdict decided from coverage only holds for the coverage it was
+		// decided on, which may have changed since.
+		if ranVerdict {
+			return f.old, recorded, nil
+		}
+		return nil, recorded, nil
+	}
+	j := &job{m: m, cands: cands, scopeHash: f.scopeHash}
+	if f.old != nil && f.old.Status == Killed && slices.Contains(cands, f.old.Killer) {
+		j.killer = f.old.Killer
+	}
+	for _, id := range cands {
+		if t := tests[id]; t != nil {
+			j.cost += t.Duration
+		}
+	}
+	return nil, toRun, j
 }

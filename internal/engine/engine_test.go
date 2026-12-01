@@ -482,7 +482,9 @@ func TestBinaryThatDoesNotStart(t *testing.T) {
 }
 
 // TestPipeHeldByAnotherGroup: a process left in another process group that
-// keeps the output open does not hold the run up.
+// keeps the output open does not hold the run up. It holds the output 5 s,
+// and the run may take up to 4 s: a machine busy with a mutation run (load
+// 35) took 2.7 s.
 func TestPipeHeldByAnotherGroup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell script as the test binary")
@@ -494,12 +496,12 @@ func TestPipeHeldByAnotherGroup(t *testing.T) {
 	waitDelay = 100 * time.Millisecond
 	t.Cleanup(func() { waitDelay = old })
 	bin := filepath.Join(t.TempDir(), "p.test")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 3' &\necho ok\n"), 0o755); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 5' &\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
 	r := runProcess(context.Background(), bin, nil, filepath.Dir(bin), nil, 10*time.Second)
-	if took := time.Since(start); took > 2*time.Second || r.exit != 0 || r.err != nil {
+	if took := time.Since(start); took > 4*time.Second || r.exit != 0 || r.err != nil {
 		t.Errorf("took %s, exit %d, err %v", took, r.exit, r.err)
 	}
 }
