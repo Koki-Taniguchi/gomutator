@@ -48,6 +48,9 @@ type Config struct {
 	Dir      string   // directory inside the module (default: current)
 	Patterns []string // package patterns (default: ./...)
 	Jobs     int      // parallel mutant runs (default: GOMAXPROCS)
+	// TestCPU is the GOMAXPROCS of each test process of a mutant run
+	// (-test.cpu), 0 for all CPUs: with Jobs, at most Jobs × TestCPU busy.
+	TestCPU  int
 	Since    string   // git ref: run and report only mutants in git diff <ref>
 	Only     []string // mutant ids (or unique prefixes) to run and report
 	CacheDir string   // default: <module root>/.gomutator

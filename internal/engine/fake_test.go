@@ -354,6 +354,9 @@ func (f *fakeModule) runBin(ctx context.Context, _ string, args []string, dir st
 			}
 		}
 		short = short || a == "-test.short"
+		if n, ok := strings.CutPrefix(a, "-test.cpu="); ok {
+			f.record("cpu " + rel + " " + n)
+		}
 	}
 	if short {
 		f.record("short " + rel)

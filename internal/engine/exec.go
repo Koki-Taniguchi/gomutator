@@ -852,6 +852,9 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 	}
 	e.mu.Unlock()
 	args = e.withShort(args)
+	if e.cfg.TestCPU > 0 {
+		args = append(slices.Clip(args), "-test.cpu="+strconv.Itoa(e.cfg.TestCPU))
+	}
 	run := func() *procResult {
 		e.processes.Add(1)
 		return e.runBin(ctx, e.bins[pkg], args, e.pkgs[pkg].list.Dir, env, timeout)

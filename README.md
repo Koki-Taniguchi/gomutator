@@ -42,6 +42,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 |---|---|
 | `-C dir` | run in `dir` (inside the module) |
 | `-j n` | parallel mutant runs (default `GOMAXPROCS`) |
+| `--test-cpu n` | CPUs (`GOMAXPROCS`, `-test.cpu`) of each test process of a mutant run (default all): with `-j`, at most `j × n` busy, so that the tests' own parallelism does not starve the other workers |
 | `--since ref` | run and report only the mutants in `git diff ref` (untracked files included) |
 | `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it, even when the coverage would decide it, and past the cache and the accepted file |
 | `--reporter text\|json\|agent` | repeatable; `text` is the default |

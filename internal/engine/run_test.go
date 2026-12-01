@@ -411,9 +411,14 @@ func TestRunOptions(t *testing.T) {
 		c.Short = true
 		c.ExcludeMutators = []string{"FnValue"}
 		c.Tags = "integration"
+		c.TestCPU = 2
 	})
 	if len(f.ran("short calc")) == 0 || len(f.ran("short calc")) != len(f.ran("dry"))+len(f.ran("run ")) {
 		t.Errorf("-test.short in %d of %d runs", len(f.ran("short calc")), len(f.ran("dry"))+len(f.ran("run ")))
+	}
+	// The mutant runs' processes, not the dry run's (one test at a time).
+	if len(f.ran("cpu calc 2")) != len(f.ran("run ")) || len(f.ran("cpu ")) != len(f.ran("run ")) {
+		t.Errorf("-test.cpu=2 in %d of %d mutant runs", len(f.ran("cpu calc 2")), len(f.ran("run ")))
 	}
 	for _, m := range res.Mutants {
 		if m.Mutator == "FnValue" {

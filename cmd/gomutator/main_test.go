@@ -125,17 +125,17 @@ func TestReporters(t *testing.T) {
 // TestParseArgs: every flag reaches the configuration or the options.
 func TestParseArgs(t *testing.T) {
 	var stderr strings.Builder
-	cfg, opts, code, ok := parseArgs([]string{"-C", "dir", "-j", "3", "-since", "main", "-only", "k1", "-only", "k2",
+	cfg, opts, code, ok := parseArgs([]string{"-C", "dir", "-j", "3", "-test-cpu", "2", "-since", "main", "-only", "k1", "-only", "k2",
 		"-reporter", "json", "-reporter", "agent", "-report-dir", "rep", "-cache-dir", "cache", "-serial", "./a/...", "-serial-on", "./db",
 		"-worker-env", "DB=db{worker}", "-tags", "it", "-short", "-arid-callee", "x/log.*", "-exclude-mutator", "StringLiteral",
 		"-no-cache", "-cache-key", "ci", "-fail-on-survived", "-min-score", "75.5", "./p/...", "./q"}, &stderr)
 	if !ok || code != exitOK || stderr.Len() != 0 {
 		t.Fatalf("ok %v, code %d, stderr %q", ok, code, stderr.String())
 	}
-	got := fmt.Sprintf("%s %d %s %v %s %v %v %v %s %v %v %v %s %v | %v %s %v %v",
-		cfg.Dir, cfg.Jobs, cfg.Since, cfg.Only, cfg.CacheDir, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.Tags, cfg.Short,
+	got := fmt.Sprintf("%s %d %d %s %v %s %v %v %v %s %v %v %v %s %v | %v %s %v %v",
+		cfg.Dir, cfg.Jobs, cfg.TestCPU, cfg.Since, cfg.Only, cfg.CacheDir, cfg.Serial, cfg.SerialOn, cfg.WorkerEnv, cfg.Tags, cfg.Short,
 		cfg.AridCallees, cfg.ExcludeMutators, cfg.CacheKey, cfg.Patterns, opts.reporters, opts.reportDir, opts.failOnSurvived, opts.minScore)
-	if want := "dir 3 main [k1 k2] cache [./a/...] [./db] [DB=db{worker}] it true [x/log.*] [StringLiteral] ci [./p/... ./q] | [json agent] rep true 75.5"; got != want {
+	if want := "dir 3 2 main [k1 k2] cache [./a/...] [./db] [DB=db{worker}] it true [x/log.*] [StringLiteral] ci [./p/... ./q] | [json agent] rep true 75.5"; got != want {
 		t.Errorf("parsed:\n%s\nwant:\n%s", got, want)
 	}
 	if !cfg.NoCache || cfg.Log != &stderr {
@@ -143,7 +143,7 @@ func TestParseArgs(t *testing.T) {
 	}
 
 	cfg, opts, _, ok = parseArgs([]string{"-q"}, &stderr)
-	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 {
+	if !ok || cfg.Log != nil || fmt.Sprint(opts.reporters) != "[text]" || cfg.Dir != "" || cfg.Jobs != 0 || cfg.TestCPU != 0 || cfg.Short || cfg.NoCache || opts.failOnSurvived || opts.minScore != 0 || len(cfg.Patterns) != 0 {
 		t.Errorf("defaults: %+v %+v", cfg, opts)
 	}
 }
