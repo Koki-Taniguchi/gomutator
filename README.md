@@ -100,7 +100,7 @@ with `--only <id>` after writing a test.
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=` |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
-| FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style) |
+| FnValue | the function returns at once: zero values, `true`/`false`, `0`/`1`/`-1`, `""`/`"xyzzy"`, `nil`, or an error (cargo-mutants style); not what it returns already, nor what a literal mutant of a function that returns one constant returns |
 | AssignmentStatement | an assignment with `=` is removed (`u.Status = Active`, `m[k] = v`, `xs = append(xs, x)`) |
 | BlockStatement | the body of an `else`, of a `case` and of a `range` loop is removed (an `if`'s own body: its condition set to `false` does that) |
 | LoopControl | `break`↔`continue` of the innermost loop |

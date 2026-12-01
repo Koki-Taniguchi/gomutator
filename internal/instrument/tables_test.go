@@ -203,7 +203,8 @@ func Pure(s []int, a, b int, c complex128, x, y float64, g func() int) int {
 }
 
 // TestFnValueCandidates: what FnValue returns for each result type, the
-// other results set to their zero values.
+// other results set to their zero values; not what a literal mutant of a
+// function that returns one constant returns.
 func TestFnValueCandidates(t *testing.T) {
 	got := mutantsOf(instrumentSrc(t, `package p
 
@@ -211,6 +212,9 @@ type point struct{ x int }
 type flag bool
 
 func B() bool { return true }
+func Zero() int { return 0 }
+func Three() int { return 3 }
+func Str() string { return "" }
 func I(x int) int { return x + 1 }
 func U(x uint) uint { return x + 1 }
 func F(x float64) float64 { return x + 1 }
@@ -233,7 +237,9 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 	sort.Strings(fn)
 	want := []string{
 		"Arr: return *new([2]int), errors.New(\"gomutator\")",
-		"B: return false", // not true: what it returns already
+		// not B's return false, Zero's return 1 and -1, Str's return "gomutator":
+		// the literal mutants; nor B's return true, Zero's return 0, Str's
+		// return "": what they return already
 		"E: return errors.New(\"gomutator\")",
 		"E: return nil",
 		"F: return 0",
@@ -251,11 +257,20 @@ func Named(f flag, s string, u uint8, c complex128) (flag, string, uint8, comple
 		"S: return \"\"",
 		"S: return \"xyzzy\"",
 		"StE: return *new(point), errors.New(\"gomutator\")",
+		"Str: return \"xyzzy\"",
+		"Three: return -1",
+		"Three: return 0",
+		"Three: return 1",
 		"U: return 0",
 		"U: return 1",
 	}
 	if !slices.Equal(fn, want) {
 		t.Errorf("FnValue:\n%s\nwant:\n%s", strings.Join(fn, "\n"), strings.Join(want, "\n"))
+	}
+	// Without the literal mutant, FnValue makes it.
+	got = mutantsOf(instrumentSrc(t, "package p\n\nfunc B() bool { return true }\n", &Options{ExcludeMutators: map[string]bool{"BooleanLiteral": true}}))
+	if !got["B|FnValue|func B|return false"] {
+		t.Errorf("without BooleanLiteral: %v", got)
 	}
 }
 

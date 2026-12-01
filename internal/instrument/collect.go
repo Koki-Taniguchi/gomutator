@@ -956,48 +956,7 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	if c.besideError(e) {
 		return
 	}
-	var vs []variant
-	switch x := e.(type) {
-	case *ast.BasicLit:
-		switch {
-		case x.Kind == token.INT:
-			if vs = c.numberVariants(e, tv); len(vs) == 0 {
-				return
-			}
-		case x.Kind != token.STRING || c.messageArg(e):
-			return
-		case constant.StringVal(tv.Value) == "":
-			vs = []variant{{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}}
-		default:
-			vs = []variant{{mutator: "StringLiteral", display: `""`, text: `""`}}
-		}
-	case *ast.Ident:
-		obj, ok := c.info.Uses[x].(*types.Const)
-		if ok && obj.Parent() != types.Universe {
-			if vs = c.namedConstant(e, obj, tv); len(vs) == 0 {
-				return
-			}
-			break
-		}
-		if !ok || (x.Name != "true" && x.Name != "false") {
-			return
-		}
-		to := "true"
-		if x.Name == "true" {
-			to = "false"
-		}
-		vs = []variant{{mutator: "BooleanLiteral", display: to, text: to}}
-	case *ast.SelectorExpr:
-		obj, ok := c.info.Uses[x.Sel].(*types.Const)
-		if !ok {
-			return
-		}
-		if vs = c.namedConstant(e, obj, tv); len(vs) == 0 {
-			return
-		}
-	default:
-		return
-	}
+	vs := c.literalVariants(e, tv)
 	if vs = c.notOtherCase(e, vs); len(vs) == 0 {
 		return
 	}
@@ -1021,6 +980,41 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	s := c.newSite(skLiteral, e)
 	s.typ = typ
 	c.addVariants(s, e, vs...)
+}
+
+// literalVariants are the values NumberLiteral, StringLiteral,
+// BooleanLiteral and NamedConstant give the constant node e.
+func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		switch {
+		case x.Kind == token.INT:
+			return c.numberVariants(e, tv)
+		case x.Kind != token.STRING || c.messageArg(e):
+			return nil
+		case constant.StringVal(tv.Value) == "":
+			return []variant{{mutator: "StringLiteral", display: `"gomutator"`, text: `"gomutator"`}}
+		}
+		return []variant{{mutator: "StringLiteral", display: `""`, text: `""`}}
+	case *ast.Ident:
+		obj, ok := c.info.Uses[x].(*types.Const)
+		if ok && obj.Parent() != types.Universe {
+			return c.namedConstant(e, obj, tv)
+		}
+		if !ok || (x.Name != "true" && x.Name != "false") {
+			return nil
+		}
+		to := "true"
+		if x.Name == "true" {
+			to = "false"
+		}
+		return []variant{{mutator: "BooleanLiteral", display: to, text: to}}
+	case *ast.SelectorExpr:
+		if obj, ok := c.info.Uses[x.Sel].(*types.Const); ok {
+			return c.namedConstant(e, obj, tv)
+		}
+	}
+	return nil
 }
 
 // messageArg reports whether e is an argument of errors.New, fmt.Errorf or
@@ -1131,6 +1125,9 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	res := obj.Signature().Results()
 	var vs []variant
 	single := ""
+	// What a literal mutator makes of a function that returns one constant
+	// is not made again (return 0: NumberLiteral's 1 and -1).
+	same := map[string]bool{}
 	if len(d.Body.List) == 1 {
 		if r, ok := d.Body.List[0].(*ast.ReturnStmt); ok {
 			var parts []string
@@ -1141,12 +1138,19 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 			if len(r.Results) == 0 {
 				return
 			}
+			if tv := c.info.Types[r.Results[0]]; len(r.Results) == 1 && tv.Value != nil {
+				for _, v := range c.literalVariants(r.Results[0], tv) {
+					if !c.opts.ExcludeMutators[v.mutator] {
+						same["return "+v.display] = true
+					}
+				}
+			}
 		}
 	}
 	pos := d.Body.Lbrace
 	add := func(vals []string) {
 		display := "return " + strings.Join(vals, ", ")
-		if display == single || len(vs) >= 3 {
+		if display == single || same[display] || len(vs) >= 3 {
 			return
 		}
 		text := strings.ReplaceAll(display, errValue, c.pfx+"rt.Err")

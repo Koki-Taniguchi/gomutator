@@ -40,7 +40,7 @@ const Version = "0.1.1"
 // reused only where the new coverage and fingerprints still support them.
 const (
 	verdictRev  = "0.1.0" // the version in the cache key until 0.1.0
-	coverageRev = 6       // 2: NamedConstant; 3: no permissions, usage texts; 4: nor beside an error; 5: hits by site; 6: log.Fatal, stdout, errors that may be nil
+	coverageRev = 7       // 2: NamedConstant; 3: no permissions, usage texts; 4: nor beside an error; 5: hits by site; 6: log.Fatal, stdout, errors that may be nil; 7: no FnValue a literal makes
 )
 
 // Config is the configuration of a run.
