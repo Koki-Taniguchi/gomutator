@@ -7,14 +7,16 @@ import (
 	"go/token"
 	"go/types"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
 )
 
 // TestTypeSetsAsGoTypes: for random constraints (unions with and without ~,
-// named types alike underneath, constraints as terms, any, intersections),
-// what allBasic says a type parameter's types all are is what go/types
+// named types alike underneath, constraints as terms, any, comparable, types
+// that are not comparable or not strictly so, intersections), what allBasic
+// says a type parameter's types all are is what go/types
 // lets generic code do with it: integers take %, numbers -, strings + "x",
 // booleans !. allBasic decides which operators a mutant may write and which
 // mutants are weak; one it says yes to that Go rejects is a mutant that does
@@ -22,7 +24,8 @@ import (
 // a mutant left out.
 func TestTypeSetsAsGoTypes(t *testing.T) {
 	terms := []string{"int", "~int", "int8", "~int8", "uint", "float64", "~float64", "complex128",
-		"string", "~string", "bool", "~bool", "A", "B", "C", "D", "E", "[]int"}
+		"string", "~string", "bool", "~bool", "A", "B", "C", "D", "E", "[]int", "~[]byte", "map[int]int",
+		"*int", "struct{ x any }", "struct{ x int }"}
 	ops := []struct {
 		info types.BasicInfo
 		body string
@@ -32,6 +35,7 @@ func TestTypeSetsAsGoTypes(t *testing.T) {
 		{types.IsString, `return a + "x"`},
 		{types.IsBoolean, "return !a"},
 	}
+	comparables := 0 // samples with comparable whose type set allows an operator
 	f := func(seed uint64) bool {
 		r := rand.New(rand.NewPCG(seed, 0))
 		var b strings.Builder
@@ -40,6 +44,10 @@ func TestTypeSetsAsGoTypes(t *testing.T) {
 		for i := range n {
 			var elems []string
 			for range 1 + r.IntN(2) {
+				if r.IntN(5) == 0 {
+					elems = append(elems, "comparable")
+					continue
+				}
 				var union []string
 				for range 1 + r.IntN(3) {
 					switch k := r.IntN(10); {
@@ -82,6 +90,9 @@ func TestTypeSetsAsGoTypes(t *testing.T) {
 		if goSays[0] && goSays[1] && goSays[2] && goSays[3] {
 			return true // an empty type set: Go takes anything
 		}
+		if strings.Contains(decls, "comparable") && slices.Contains(goSays, true) {
+			comparables++
+		}
 		for i, op := range ops {
 			if got := allBasic(tp, op.info); got != goSays[i] {
 				t.Logf("%s%s: allBasic(%s) %v, go/types %v", decls, last, op.body, got, goSays[i])
@@ -92,6 +103,45 @@ func TestTypeSetsAsGoTypes(t *testing.T) {
 	}
 	if err := quick.Check(f, quickConfig(t, quick.Config{MaxCount: 300})); err != nil {
 		t.Error(err)
+	}
+	if comparables < 10 {
+		t.Errorf("%d constraints with comparable that allow an operator", comparables)
+	}
+}
+
+// TestComparableConstraints: comparable keeps the strictly comparable terms
+// of what it meets (go/types' intersectTermLists): interface{ comparable;
+// ~int | ~[]byte } is ~int, whose x + y becomes x - y.
+func TestComparableConstraints(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+type C1 interface {
+	comparable
+	~int | ~[]byte
+}
+
+type C2 interface {
+	~map[string]int | ~int
+	comparable
+}
+
+type Cmp interface{ comparable }
+
+type C3 interface {
+	Cmp
+	int | []byte | struct{ x any }
+}
+
+func Add1[T C1](x, y T) T { return x + y }
+
+func Add2[T C2](x, y T) T { return x + y }
+
+func Add3[T C3](x, y T) T { return x + y }
+`, nil))
+	for _, fn := range []string{"Add1", "Add2", "Add3"} {
+		if want := fn + "|ArithmeticOperator|x + y|x - y"; !got[want] {
+			t.Errorf("no %s", want)
+		}
 	}
 }
 

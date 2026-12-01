@@ -746,11 +746,11 @@ func basicsOf(t types.Type) (kinds, bool) {
 }
 
 // typeSet is what typeSetOf finds of an interface's type set: all types (no
-// element restricts it: a method set, a union with any as a term), or those
-// its terms list.
+// element restricts it: a method set, a union with any as a term), all
+// comparable ones (comparable, with all), or those its terms list.
 type typeSet struct {
-	all   bool
-	terms []term
+	all, comparable bool
+	terms           []term
 }
 
 // term is a term of a type set: the type, or (tilde) every type whose
@@ -785,9 +785,11 @@ func addTerm(ts []term, t term) []term {
 
 // typeSetOf returns iface's type set, the intersection of its embedded
 // elements' (interface{ ~int | ~string; ~int } is ~int, interface{ A | ~int;
-// B | ~int } is ~int for type A string, type B string). memo holds the
-// interfaces walked: a constraint can be met again through others, as many
-// times as there are paths to it.
+// B | ~int } is ~int for type A string, type B string). With comparable, it
+// keeps the strictly comparable terms (interface{ comparable; ~int | ~[]byte }
+// is ~int), as go/types' intersectTermLists. memo holds the interfaces
+// walked: a constraint can be met again through others, as many times as
+// there are paths to it.
 func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSet {
 	if s, ok := memo[iface]; ok {
 		return s
@@ -806,17 +808,32 @@ func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSe
 			}
 			es.terms = addTerm(es.terms, term{tilde, t})
 		}
-		if u, ok := e.(*types.Union); ok {
+		switch u := e.(type) {
+		case *types.Union:
 			for t := range u.Terms() {
 				add(t.Type(), t.Tilde())
 			}
-		} else {
-			add(e, false)
+		default:
+			if types.Unalias(e) == types.Universe.Lookup("comparable").Type() {
+				es = typeSet{all: true, comparable: true}
+			} else if u, ok := e.Underlying().(*types.Interface); ok {
+				es = typeSetOf(u, memo) // an embedded constraint, with comparable if it has it
+			} else {
+				add(e, false)
+			}
 		}
 		switch {
 		case es.all:
+			if es.comparable && s.all {
+				s.comparable = true
+			} else if es.comparable {
+				s.terms = strictlyComparable(s.terms)
+			}
 		case s.all:
-			s = es
+			s.all, s.terms = false, es.terms
+			if s.comparable {
+				s.comparable, s.terms = false, strictlyComparable(s.terms)
+			}
 		default:
 			var both []term
 			for _, x := range s.terms {
@@ -831,6 +848,39 @@ func typeSetOf(iface *types.Interface, memo map[*types.Interface]typeSet) typeSe
 	}
 	memo[iface] = s
 	return s
+}
+
+// strictlyComparable returns the terms whose types are strictly comparable
+// (go/types' comparableType, not dynamic): not a slice, map or function, nor
+// an interface (a field's or an element's), nor a struct or array holding
+// one.
+func strictlyComparable(ts []term) []term {
+	var out []term
+	for _, t := range ts {
+		if strict(t.typ) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func strict(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() != types.UntypedNil
+	case *types.Pointer, *types.Chan:
+		return true
+	case *types.Struct:
+		for f := range u.Fields() {
+			if !strict(f.Type()) {
+				return false
+			}
+		}
+		return true
+	case *types.Array:
+		return strict(u.Elem())
+	}
+	return false
 }
 
 func isZero(tv types.TypeAndValue) bool {
