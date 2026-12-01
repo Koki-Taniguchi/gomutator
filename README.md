@@ -269,10 +269,13 @@ what `golang.org/x/tools/go/packages` does internally.
 
 ```sh
 go test ./...
+go test ./internal/instrument -run TestGolden -update  # rewrite the golden files after a change to the instrumentation
 make mutate                     # gomutator on itself, with the fast tests (--short)
 make mutate ARGS=--since=main   # only the mutants of the changed lines
 make mutate-clean               # empty the build cache those runs fill
 ```
+
+`make mutate` treats the engine's progress logging (`engine.logf`) as arid.
 
 `testdata/shop` is a small fictional module the engine tests run on.
 [docs/mutation-testable-go.md](docs/mutation-testable-go.md) collects what
