@@ -487,24 +487,26 @@ func TestFloatSitesRun(t *testing.T) {
 }
 
 // TestCompileErrorLeftOut: a site that does not compile is left out and the
-// run goes on. A local variable named int hides the type the instrumented
-// site is written with. Once the package changes, the site is tried again.
+// run goes on. A local variable named true hides the constant a variant is
+// written with. Once the package changes, the site is tried again.
 func TestCompileErrorLeftOut(t *testing.T) {
 	endToEnd(t)
+	// A local true: the condition set to false compiles, to true it
+	// returns the int (the site's other variants go with it).
 	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Sum(a, b int) int {\n\tint := 0\n\t_ = int\n\treturn a + b\n}\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(2, 3) != 5 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"calc/calc.go":      "package calc\n\nfunc Max(a, b int) int {\n\ttrue := 0\n\t_ = true\n\tif a > b {\n\t\treturn a\n\t}\n\treturn b\n}\n",
+		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestMax(t *testing.T) {\n\tif Max(3, 2) != 3 || Max(2, 3) != 3 {\n\t\tt.Fatal()\n\t}\n}\n",
 	})
 	res := run(t, dir, nil)
-	if m := find(t, res, "Sum", "ArithmeticOperator", "a - b"); m.Status != CompileError {
-		t.Errorf("a - b: %s, want CompileError", m.Status)
+	if m := find(t, res, "Max", "ConditionalExpression", "false"); m.Status != CompileError {
+		t.Errorf("a > b -> false: %s, want CompileError", m.Status)
 	}
-	if m := find(t, res, "Sum", "FnValue", "return 0"); m.Status != Killed {
+	if m := find(t, res, "Max", "FnValue", "return 0"); m.Status != Killed {
 		t.Errorf("return 0: %s, want Killed", m.Status)
 	}
-	edit(t, filepath.Join(dir, "calc", "calc.go"), "int := 0\n\t_ = int", "n := 0\n\t_ = n")
-	if m := find(t, run(t, dir, nil), "Sum", "ArithmeticOperator", "a - b"); m.Status != Killed {
-		t.Errorf("a - b once it compiles: %s, want Killed", m.Status)
+	edit(t, filepath.Join(dir, "calc", "calc.go"), "true := 0\n\t_ = true", "n := 0\n\t_ = n")
+	if m := find(t, run(t, dir, nil), "Max", "ConditionalExpression", "false"); m.Status != Killed {
+		t.Errorf("a > b -> false once it compiles: %s, want Killed", m.Status)
 	}
 }
 
