@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,6 +46,22 @@ func TestCacheAgreesWithNoCache(t *testing.T) {
 		// tests run its code, which no probe hashes.
 		"top/in\nput.go":  "package top\n\nfunc Input() int { return 0 }\n",
 		"top/top_test.go": "package top\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/calc\"\n)\n\nfunc TestTop(t *testing.T) {\n\tif x := Input(); calc.Pos(x) != (x > 0) {\n\t\tt.Fatal(x)\n\t}\n}\n",
+		// Test fingerprints: H, M, L and D are x == 0 for one test each,
+		// whose verdict an edit of the test files alone turns: TestH moved
+		// to a file with another import named h (md5's Size is 16, sha1's
+		// 20), the body of a benchmark TestM calls, the language version
+		// of TestL's file (loop variables shared by the iterations before
+		// go1.22), and the internal one of two tests named TestDup.
+		"tf/tf.go":         "package tf\n\nfunc H(x int) bool { return x == 0 }\n\nfunc M(x int) bool { return x == 0 }\n\nfunc L(x int) bool { return x == 0 }\n\nfunc D(x int) bool { return x == 0 }\n",
+		"tf/md5_test.go":   "package tf\n\nimport (\n\th \"crypto/md5\"\n\t\"testing\"\n)\n\nvar _ = h.Size\n\nvar _ = testing.Verbose\n" + testH,
+		"tf/sha1_test.go":  "package tf\n\nimport (\n\th \"crypto/sha1\"\n\t\"testing\"\n)\n\nvar _ = h.Size\n\nvar _ = testing.Verbose\n",
+		"tf/bench_test.go": "package tf\n\nimport \"testing\"\n\nvar mode int\n\nfunc BenchmarkHelper(b *testing.B) { mode = 1 }\n\nfunc TestM(t *testing.T) {\n\tBenchmarkHelper(nil)\n\tif M(1) && mode == 1 {\n\t\tt.Fatal(\"mode 1\")\n\t}\n}\n",
+		"tf/loop_test.go":  "//go:build go1.21\n\npackage tf\n\nimport \"testing\"\n\nfunc TestL(t *testing.T) {\n\tvar fs []func() int\n\tfor i := 0; i < 2; i++ {\n\t\tfs = append(fs, func() int { return i })\n\t}\n\tif L(1) && fs[0]() == 0 {\n\t\tt.Fatal(\"an i of its own\")\n\t}\n}\n",
+		"tf/dup_test.go":   "package tf\n\nimport \"testing\"\n\nfunc TestDup(t *testing.T) {\n\tif D(1) {\n\t\tt.Fatal(\"D(1)\")\n\t}\n}\n",
+		"tf/dup_x_test.go": "package tf_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/tf\"\n)\n\nfunc TestDup(t *testing.T) { _ = tf.D(1) }\n",
+		// On the diff, an edit of a line with several mutants (S's return)
+		// puts them all in scope, and none of U's.
+		"tf/since.go": "package tf\n\nfunc S(x, y int) bool {\n\treturn x > 0 && y < 3\n}\n\nfunc U(x int) int {\n\treturn x + 1\n}\n",
 		// TestMain calls m.Run() twice: the test log holds the first call's
 		// reads, and the second reads twice.txt (and only.txt, under a
 		// mutant).
@@ -262,8 +280,21 @@ func ExampleLines() {
 		modes      [2]os.FileMode // a chmod between them instead
 		kind       bool           // a file swapped for a directory of the name instead
 		breaks     bool           // b fails a test without mutants
+		other      string         // a moved from file to the end of other instead (b: there)
+		// fn's x != 0 is Killed or Survived where a is, and where b is
+		// (without the cache).
+		fn   string
+		want [2]string
+		// line: always on the diff, and what is in scope is the mutants of
+		// file on that line (the edit's), at least two.
+		line int
 	}
 	edits := []toggle{
+		{file: "tf/md5_test.go", other: "tf/sha1_test.go", a: testH, fn: "H", want: [2]string{Killed, Survived}},
+		{file: "tf/bench_test.go", a: "{ mode = 1 }", b: "{ mode = 2 }", fn: "M", want: [2]string{Killed, Survived}},
+		{file: "tf/loop_test.go", a: "//go:build go1.21", b: "//go:build go1.22", fn: "L", want: [2]string{Survived, Killed}},
+		{file: "tf/dup_test.go", a: "if D(1) {\n\t\tt.Fatal(\"D(1)\")\n\t}", b: "_ = D(1)", fn: "D", want: [2]string{Killed, Survived}},
+		{file: "tf/since.go", a: "y < 3", b: "y < 4", line: 4},
 		{file: "calc/perm.txt", modes: [2]os.FileMode{0o644, 0o444}},
 		{file: "calc/d/item", kind: true},
 		{file: "twice/only.txt", a: "a", b: "b"},
@@ -348,6 +379,20 @@ func ExampleLines() {
 			if err != nil {
 				t.Fatal(err)
 			}
+		case e.other != "":
+			src, dst := path, filepath.Join(dir, filepath.FromSlash(e.other))
+			from, to = e.file, e.other
+			if !strings.Contains(string(content), e.a) {
+				src, dst, from, to = dst, src, to, from
+			}
+			edit(t, src, e.a, "")
+			b, err := os.ReadFile(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, append(b, e.a...), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		case strings.Contains(string(content), to): // to holds from (a test added): look for it first
 			from, to = to, from
 			fallthrough
@@ -355,6 +400,7 @@ func ExampleLines() {
 			edit(t, path, from, to)
 			broken = e.breaks && to == e.b
 		}
+		atB := to == e.b || e.other != "" && to == e.other
 		// The modification time set back, as a copy that keeps it does:
 		// where there is no change time (Windows), an edit to the same size
 		// then goes unseen (TestRestoredModTime).
@@ -365,7 +411,7 @@ func ExampleLines() {
 			}
 		}
 		since := ""
-		if r.IntN(3) == 0 || e.file == "calc/hidden.go" && !visited[i] {
+		if r.IntN(3) == 0 || e.line > 0 || e.file == "calc/hidden.go" && !visited[i] {
 			since = "HEAD" // this step's edit only; hidden's first, which puts mutants in scope, always
 		}
 		visited[i] = true
@@ -409,6 +455,47 @@ func ExampleLines() {
 				at("no mutant of hidden in scope")
 			}
 		}
+		if e.line > 0 {
+			// Not a file's lines all, nor some of the line's mutants: those
+			// of the line (Touches: their sites hold it), both runs alike.
+			want := map[string]bool{}
+			for _, m := range fr.Mutants {
+				if m.File == e.file && m.Line <= e.line && e.line <= m.EndLine {
+					want[m.Key] = true
+				}
+			}
+			if len(want) < 2 {
+				at("%d mutants on line %d, want two or more", len(want), e.line)
+			}
+			for name, v := range map[string]map[string]string{"cached": cached, "without the cache": fresh} {
+				got := map[string]bool{}
+				for k := range v {
+					got[k] = true
+				}
+				if !maps.Equal(want, got) {
+					at("%s: in scope %v, want the mutants of line %d %v", name, slices.Sorted(maps.Keys(got)), e.line, slices.Sorted(maps.Keys(want)))
+				}
+			}
+		}
+		if e.fn != "" && since == "" {
+			// Without the cache, it decides as go test does (on a diff of
+			// the tests alone, nothing is in scope).
+			want, found := e.want[0], false
+			if atB {
+				want = e.want[1]
+			}
+			for _, m := range fr.Mutants {
+				if m.Func == e.fn && m.Mutator == "EqualityOperator" && m.Replacement == "x != 0" {
+					found = true
+					if m.Status != want {
+						at("%s's x != 0: %s, want %s", e.fn, m.Status, want)
+					}
+				}
+			}
+			if !found {
+				at("no x != 0 in %s", e.fn)
+			}
+		}
 		if len(verdicts(cr)) != len(cr.Mutants) || len(verdicts(fr)) != len(fr.Mutants) {
 			at("two mutants share an id")
 		}
@@ -433,3 +520,7 @@ func inScope(r *Result) map[string]string {
 	}
 	return v
 }
+
+// testH is the test the oracle moves between tf's files: what h.Size is
+// depends on the file's import of h.
+const testH = "\nfunc TestH(t *testing.T) {\n\tif H(1) && h.Size == 16 {\n\t\tt.Fatal(\"md5\")\n\t}\n}\n"
