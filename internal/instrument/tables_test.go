@@ -1051,3 +1051,48 @@ func Select(ch chan int, y int) int {
 		}
 	}
 }
+
+// TestCallSites: which calls MethodExpression changes, and which of its
+// variants are weak: a drop that skips arguments with side effects, or
+// TrimFunc's function, is not; nor are a builtin min or max hidden by a
+// local name, one of one argument, a method, a function value, a call with
+// a spread argument left out.
+func TestCallSites(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+import (
+	"strings"
+)
+
+type S struct{}
+
+func (S) Index(s string) int { return len(s) }
+
+func cut() string { return "x" }
+
+func Calls(s string, xs []string, a, b int, f func(string) int, v S) (int, string, string, string, int, int, int) {
+	n := min(a, b)
+	m := max(a)
+	trimmed := strings.TrimSpace(s)
+	pre := strings.TrimPrefix(s, cut())
+	fn := strings.TrimFunc(s, func(r rune) bool { return r == ' ' })
+	i := v.Index(s) + f(s)
+	{
+		min := func(x, y int) int { return x }
+		i += min(a, b)
+	}
+	return n + m, trimmed, pre, fn, i, strings.Index(s, "a"), len(strings.Join(xs, ","))
+}
+`, nil)
+	var got []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "MethodExpression" {
+			got = append(got, fmt.Sprintf("%s|%s|%v", m.Original, m.Replacement, m.Weak))
+		}
+	}
+	sort.Strings(got)
+	want := "[min(a, b)|max(a, b)|true strings.Index(s, \"a\")|strings.LastIndex(s, \"a\")|true strings.TrimFunc(s, func(r rune) bool { return r == ' ' })|s|false strings.TrimPrefix(s, cut())|strings.TrimSuffix(s, cut())|true strings.TrimPrefix(s, cut())|s|false strings.TrimSpace(s)|s|true]"
+	if fmt.Sprint(got) != want {
+		t.Errorf("calls:\n%v\nwant:\n%s", got, want)
+	}
+}
