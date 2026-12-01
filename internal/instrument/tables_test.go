@@ -2,6 +2,11 @@ package instrument
 
 import (
 	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"slices"
 	"sort"
 	"strings"
@@ -1157,5 +1162,126 @@ func Calls(s string, xs []string, a, b int, f func(string) int, v S) (int, strin
 	want := "[min(a, b)|max(a, b)|true strings.Index(s, \"a\")|strings.LastIndex(s, \"a\")|true strings.TrimFunc(s, func(r rune) bool { return r == ' ' })|s|false strings.TrimPrefix(s, cut())|strings.TrimSuffix(s, cut())|true strings.TrimPrefix(s, cut())|s|false strings.TrimSpace(s)|s|true]"
 	if fmt.Sprint(got) != want {
 		t.Errorf("calls:\n%v\nwant:\n%s", got, want)
+	}
+}
+
+// TestExprPredicates: what panicFree, sideEffectFree, pure and
+// containsRecover make of expressions: p, s, u, r for each, "-" for false.
+func TestExprPredicates(t *testing.T) {
+	src := `package p
+
+import "os"
+
+type pt struct{ x int }
+
+func (pt) M() int { return 0 }
+
+func g() int { return 0 }
+
+func F[N ~int | ~float64](a, b int, f, h float64, n, m N, p *pt, s pt, ps []pt, xs []int, ch chan int, i any) {
+	_ = 1
+	_ = (a)
+	_ = -a
+	_ = -xs[0]
+	_ = <-ch
+	_ = a / b
+	_ = f / h
+	_ = n / m
+	_ = a << b
+	_ = a == b
+	_ = a == i
+	_ = i == a
+	_ = s.x
+	_ = p.x
+	_ = s.M
+	_ = ps[0].x
+	_ = xs[0]
+	_ = os.Args
+	_ = os.Exit
+	_ = *p
+	_ = func() int { return g() }
+	_ = float64(a)
+	_ = float64(g())
+	_ = len(xs)
+	_ = len(xs[g():])
+	_ = copy(xs, xs)
+	_ = s.M()
+	_ = recover() != nil
+	_ = func() bool { return recover() != nil }()
+	_ = (recover)()
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := newInfo()
+	pkg, err := (&types.Config{Importer: &testImporter{fset: fset, std: importer.Default()}}).Check("example.com/m/p", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCollector(&Package{Fset: fset, Types: pkg, Info: info}, &SourceFile{Rel: "p/p.go", Src: []byte(src), AST: f}, &Options{RTImport: rtImport})
+	want := []string{
+		"1 psu-", "(a) psu-", "-a ps--", "-xs[0] -s--", "<-ch ----", "a / b -s--", "f / h ps--", "n / m -s--",
+		"a << b -s--", "a == b ps--", "a == i -s--", "i == a -s--", "s.x psu-", "p.x -su-", "s.M -s--", "ps[0].x -s--",
+		"xs[0] -s--", "os.Args psu-", "os.Exit -s--", "*p -su-", "func() int { return g() } -s--",
+		"float64(a) -s--", "float64(g()) ----", "len(xs) -s--", "len(xs[g():]) ----", "copy(xs, xs) ----",
+		"s.M() ----", "recover() != nil ---r", "func() bool { return recover() != nil }() ----", "(recover)() ---r",
+	}
+	var got []string
+	for _, st := range f.Decls[len(f.Decls)-1].(*ast.FuncDecl).Body.List {
+		e := st.(*ast.AssignStmt).Rhs[0]
+		flags := []byte("----")
+		for k, b := range []bool{c.panicFree(e), c.sideEffectFree(e), c.pure(e), c.containsRecover(e)} {
+			if b {
+				flags[k] = "psur"[k]
+			}
+		}
+		got = append(got, c.text(e)+" "+string(flags))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestSameOperandsAndZero: a && a is left out only when a has no side
+// effects and cannot panic; a * 0 is not made a / 0; an expression that
+// calls recover is not wrapped (the call would no longer be the deferred
+// function's).
+func TestSameOperandsAndZero(t *testing.T) {
+	got := mutantsOf(instrumentSrc(t, `package p
+
+import "errors"
+
+func Calls(f func() bool) bool { return f() && f() }
+
+func Panics(xs []int) bool { return xs[0] > 0 && xs[0] > 0 }
+
+func Plain(a bool) bool { return a && a }
+
+func Zero(a int) int { return a * 0 }
+
+func R() (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("x")
+		}
+	}()
+	return nil
+}
+`, nil))
+	for _, k := range []string{
+		"Calls|LogicalOperator|f() && f()|f() || f()",
+		"Panics|LogicalOperator|xs[0] > 0 && xs[0] > 0|xs[0] > 0 || xs[0] > 0",
+	} {
+		if !got[k] {
+			t.Errorf("no %s", k)
+		}
+	}
+	for k := range got {
+		if strings.HasPrefix(k, "Plain|LogicalOperator|") || strings.Contains(k, "|a / 0") || strings.Contains(k, "|recover() != nil|") {
+			t.Errorf("%s", k)
+		}
 	}
 }

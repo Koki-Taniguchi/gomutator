@@ -619,7 +619,7 @@ func (c *collector) text(n ast.Node) string {
 // pure reports whether e can be evaluated more than once without side effects.
 func (c *collector) pure(e ast.Expr) bool {
 	e = ast.Unparen(e)
-	if tv, ok := c.info.Types[e]; ok && (tv.Value != nil || tv.IsNil()) {
+	if c.info.Types[e].Value != nil { // a constant
 		return true
 	}
 	switch e := e.(type) {
@@ -830,7 +830,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 				to = token.LAND
 			}
 			same := c.text(x.Y) == c.text(x.X)
-			if same && c.sideEffectFree(x.X) && c.panicFree(x.X) {
+			// What may panic includes every call and receive: what has side
+			// effects.
+			if same && c.panicFree(x.X) {
 				return // a && a: a || a and a are the same program
 			}
 			s = c.newSite(skLogical, x)
@@ -843,7 +845,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			// and panic are then differences too. Each operand left out tells
 			// whether the tests show the other one matters.
 			weak := c.sideEffectFree(x.Y)
-			s.mayPanic = !c.panicFree(x.Y) || !same && !c.panicFree(x.X)
+			s.mayPanic = !c.panicFree(x.Y) || !c.panicFree(x.X)
 			vs = append(vs,
 				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: weak},
 				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
@@ -852,22 +854,17 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			}
 			break
 		}
-		lt := c.info.TypeOf(x.X)
+		// Every binary operator but && and || is in one of the tables; %
+		// and the bitwise operators take integers only.
 		var tos []token.Token
-		mut := ""
+		var mut string
 		switch {
 		case arithOps[x.Op] != nil:
-			if !isNumeric(lt) {
-				return
-			}
-			if x.Op == token.REM && !isInteger(lt) {
+			if !isNumeric(c.info.TypeOf(x.X)) { // + of strings
 				return
 			}
 			tos, mut = arithOps[x.Op], "ArithmeticOperator"
 		case bitOps[x.Op] != nil:
-			if !isInteger(lt) {
-				return
-			}
 			tos, mut = bitOps[x.Op], "BitwiseOperator"
 		case cmpOps[x.Op] != nil:
 			tos, mut = cmpOps[x.Op], "EqualityOperator"
@@ -875,13 +872,14 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		s = c.newSite(skBinary, x)
 		s.op = x.Op
 		s.ops = []*operand{c.operand(x.X), c.operand(x.Y)}
-		intDiv := isInteger(c.info.TypeOf(x))
-		s.mayPanic = intDiv && (x.Op == token.QUO || x.Op == token.REM)
+		// An integer division by zero panics. A float one does not, but
+		// only weak variants, of integers here, get the panic guard and the
+		// guard of the probe.
+		s.mayPanic = x.Op == token.QUO || x.Op == token.REM
 		for _, to := range tos {
-			if to == token.QUO && isZero(c.info.Types[x.Y]) {
-				continue
+			if to != token.QUO || !isZero(c.info.Types[x.Y]) { // not a * 0 -> a / 0
+				vs = append(vs, variant{mutator: mut, display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: true, guard: to == token.QUO})
 			}
-			vs = append(vs, variant{mutator: mut, display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), op: to, weak: true, guard: to == token.QUO && intDiv})
 		}
 	case *ast.UnaryExpr:
 		switch x.Op {
@@ -908,7 +906,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			s = c.newSite(skCond, e)
 			s.ops = []*operand{c.operand(e)}
 		}
-		s.mayPanic = s.mayPanic || !c.panicFree(e)
+		s.mayPanic = !c.panicFree(e) // so does the site's own, if any
 		// A constant condition skips evaluating the expression: equal values
 		// decide nothing if it has side effects.
 		weak := c.sideEffectFree(e)
@@ -917,7 +915,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		}
 		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", early: "false", weak: weak})
 	}
-	if s == nil || len(vs) == 0 {
+	if len(vs) == 0 { // or s is nil
 		return
 	}
 	if !observable(tv.Type) {
@@ -1001,9 +999,6 @@ var pureBuiltins = map[string]bool{"len": true, "cap": true, "min": true, "max":
 func (c *collector) sideEffectFree(e ast.Expr) bool {
 	free := true
 	ast.Inspect(e, func(n ast.Node) bool {
-		if !free {
-			return false
-		}
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
@@ -1012,13 +1007,12 @@ func (c *collector) sideEffectFree(e ast.Expr) bool {
 				free = false
 			}
 		case *ast.CallExpr:
-			if tv, ok := c.info.Types[n.Fun]; ok && tv.IsType() {
-				return true
+			if c.info.Types[n.Fun].IsType() {
+				return true // a conversion
 			}
-			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
-				if b, ok := c.info.Uses[id].(*types.Builtin); ok && pureBuiltins[b.Name()] {
-					return true
-				}
+			id, _ := ast.Unparen(n.Fun).(*ast.Ident)
+			if b, ok := c.info.Uses[id].(*types.Builtin); ok && pureBuiltins[b.Name()] {
+				return true
 			}
 			free = false
 		}
@@ -1031,7 +1025,7 @@ func (c *collector) sideEffectFree(e ast.Expr) bool {
 // type assertion, call, integer division, shift or comparison of values that
 // are not basic. It errs on the side of false.
 func (c *collector) panicFree(e ast.Expr) bool {
-	if tv, ok := c.info.Types[e]; ok && (tv.Value != nil || tv.IsNil()) {
+	if c.info.Types[e].Value != nil { // a constant
 		return true
 	}
 	switch e := e.(type) {
@@ -1044,7 +1038,9 @@ func (c *collector) panicFree(e ast.Expr) bool {
 	case *ast.BinaryExpr:
 		switch e.Op {
 		case token.QUO, token.REM:
-			if !isNumeric(c.info.TypeOf(e)) || isInteger(c.info.TypeOf(e)) {
+			// An integer division by zero panics, of a type parameter's
+			// type set too.
+			if !allBasic(c.info.TypeOf(e), types.IsFloat|types.IsComplex) {
 				return false
 			}
 		case token.SHL, token.SHR:
@@ -1074,14 +1070,13 @@ func (c *collector) containsRecover(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
-				if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "recover" {
-					found = true
-				}
+			id, _ := ast.Unparen(call.Fun).(*ast.Ident)
+			if b, ok := c.info.Uses[id].(*types.Builtin); ok && b.Name() == "recover" {
+				found = true
 			}
 		}
-		_, lit := n.(*ast.FuncLit)
-		return !found && !lit
+		_, lit := n.(*ast.FuncLit) // its recover is its own
+		return !lit
 	})
 	return found
 }

@@ -82,7 +82,9 @@ The model makes these assumptions explicit. The Go code has to make them true.
   declaration's name defines a function (`_` too), and a function whose one
   return is a constant has one result; the zero value of an error is `nil`.
   In `finalize`: an operand of `&&` or `||` has the type of the result (an
-  untyped one takes it).
+  untyped one takes it). In `expr`: `%` and the bitwise operators take
+  integers only, a float division does not panic, and every call and
+  receive is among what may panic (`panicFree`).
 - **The engine leaves out checks its own construction rules out**, and some
   rest on Go: a package the engine mutates is of the main module, so it has
   one (`allErrors`); every instrumented file has its overlay file
