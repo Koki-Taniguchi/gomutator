@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,52 @@ func TestLineDirectiveInASite(t *testing.T) {
 		if got, err := run(env...); err != nil || got != want {
 			t.Errorf("%v: %q, %v, want the source's %q", env, got, err, want)
 		}
+	}
+}
+
+// TestLineCommentNotADirective: a //line comment is a directive only where
+// its line starts (the compiler's rule); written after code or indented, it
+// is a comment that moves nothing (so is one without a :line), and the
+// site that holds it has its mutants (the operator swapped, each operand
+// alone). The one at column 1 still keeps its site as it is. Either way the
+// instrumented program, with the copies and without, shows the positions
+// the source does.
+func TestLineCommentNotADirective(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	for _, c := range []struct {
+		name, site string
+		mutants    int
+	}{
+		{"after code", "return v[0] || //line virtual.go:80\n\t\tv[i]", 3},
+		{"indented", "return v[0] ||\n\t//line virtual.go:80\n\t\tv[i]", 3},
+		{"without a line", "return v[0] ||\n//line of reasoning\n\t\tv[i]", 3},
+		{"at column 1", "return v[0] ||\n//line virtual.go:80\n\t\tv[i]", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := strings.Replace(lineDirectiveSrc, "return v[0] || /*line virtual.go:80:1*/ v[i]", c.site, 1)
+			res := instrumentSrc(t, src, nil)
+			n := 0
+			for _, m := range res.Mutants {
+				if m.Func == "F" && m.Mutator == "LogicalOperator" {
+					n++
+				}
+			}
+			if n != c.mutants {
+				t.Errorf("%d mutants of F's ||, want %d", n, c.mutants)
+			}
+			main := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/p\"\n)\n\nfunc main() {\n\tfmt.Println(p.Where(func() { p.F([]bool{false}, 1) }), p.Where(func() { p.G(nil, 0) }))\n}\n"
+			want, err := buildProgram(t, map[string]string{"p/p.go": src, "main.go": main})()
+			if err != nil || strings.Contains(want, "virtual.go") != (c.mutants == 0) {
+				t.Fatalf("the source: %q, %v", want, err) // the compiler's rule
+			}
+			run := buildProgram(t, map[string]string{"p/p.go": string(res.Out), "main.go": main})
+			for _, env := range [][]string{nil, {"GOMUTATOR_NOTWIN=1"}} {
+				if got, err := run(env...); err != nil || got != want {
+					t.Errorf("%v: %q, %v, want the source's %q", env, got, err, want)
+				}
+			}
+		})
 	}
 }

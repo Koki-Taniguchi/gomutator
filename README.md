@@ -347,7 +347,10 @@ what `golang.org/x/tools/go/packages` does internally.
   that checks something after `m.Run()`) is never run: the mutants only it
   would reach are not reached.
 - `//line` directives are not followed: positions are the file's own lines,
-  as `git diff` counts them for `--since`. A file with one has no
+  as `git diff` counts them for `--since`. A directive is what the compiler
+  takes for one (a `//line` comment where its line starts, a `/*line*/` one
+  anywhere, ending in `:line`); a `//line` comment after code or indented is
+  a comment. A file with one has no
   uninstrumented copies of its functions, an expression or statement that
   holds one (`a || /*line x.go:80*/ b`) has no mutants (its code, written
   anew, would lose the directive), and a site after one that does

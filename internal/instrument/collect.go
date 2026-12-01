@@ -655,14 +655,35 @@ func (c *collector) holdsLineDirective(start, end int) bool {
 		c.lineDirs = []int{} // none: looked for
 		for _, g := range c.file.AST.Comments {
 			for _, cm := range g.List {
-				if strings.HasPrefix(cm.Text, "//line ") || strings.HasPrefix(cm.Text, "/*line ") {
-					c.lineDirs = append(c.lineDirs, c.fileOff(cm.Pos()))
+				if off := c.fileOff(cm.Pos()); lineDirective(c.file.Src, off, cm.Text) {
+					c.lineDirs = append(c.lineDirs, off)
 				}
 			}
 		}
 	}
 	i, _ := slices.BinarySearch(c.lineDirs, start) // in the source's order
 	return i < len(c.lineDirs) && c.lineDirs[i] < end
+}
+
+// lineDirective reports whether comment text, at offset off of src, is a
+// line directive as the compiler reads one (cmd/compile/internal/syntax's
+// parser, go/scanner): a //line one where its line starts (column 1), a
+// /*line*/ one anywhere, ending in :line or :line:col. Another is a comment
+// that moves nothing: //line written after code, or indented.
+func lineDirective(src []byte, off int, text string) bool {
+	var rest string
+	switch {
+	case strings.HasPrefix(text, "//line "):
+		if off > 0 && src[off-1] != '\n' {
+			return false
+		}
+		rest = text[len("//line "):]
+	case strings.HasPrefix(text, "/*line "):
+		rest = strings.TrimSuffix(text[len("/*line "):], "*/")
+	default:
+		return false
+	}
+	return strings.Contains(rest, ":")
 }
 
 // text returns n's source with runs of white space collapsed.
