@@ -199,6 +199,13 @@ The model makes these assumptions explicit. The Go code has to make them true.
 
 ## What is not modeled
 
+- A `TestMain` that exits otherwise than with `m.Run()`'s code, where a
+  process can pass with a test that failed (`Verdict.ProcOk` does not
+  hold): a mutant run whose `m.Run()` failed, or is not known to have
+  returned 0 once, and that exited 0 is run again, and so are its runs from
+  then on, without `-test.failfast`, as go test runs it (a later test's
+  panic or exit still ends it), and the process's exit decides.
+
 - Go's type checking of the generated code: that every site compiles (sites
   that do not are left out as `CompileError`).
 - Attribution of hits to the running tests in the runtime (`rt.go`), which
