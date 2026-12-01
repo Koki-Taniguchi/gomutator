@@ -1514,3 +1514,76 @@ func G() FileMode {
 		t.Errorf("moved %v, want %v", moved, want)
 	}
 }
+
+// TestLoopControl: an unlabeled break swaps with continue in the innermost
+// loop, not in a switch inside it, nor a labeled one, nor fallthrough; a
+// continue of a function's final for (no condition) does not become break.
+func TestLoopControl(t *testing.T) {
+	res := instrumentSrc(t, `package p
+
+func Loops(xs []int, n int) int {
+L:
+	for _, x := range xs {
+		if x == 0 {
+			break L
+		}
+		if x == 1 {
+			continue
+		}
+		switch x {
+		case 2:
+			break
+		case 3:
+			fallthrough
+		default:
+			n++
+		}
+	}
+	for i := 0; i < n; i++ {
+		if i == 5 {
+			break
+		}
+		func() {
+			for {
+				break
+			}
+		}()
+	}
+	for {
+		if n > 0 {
+			continue
+		}
+		return n
+	}
+}
+`, nil)
+	var got []string
+	for _, m := range res.Mutants {
+		if m.Mutator == "LoopControl" {
+			got = append(got, fmt.Sprintf("%d %s->%s", m.Line, m.Original, m.Replacement))
+		}
+	}
+	if want := []string{"10 continue->break", "23 break->continue", "27 break->continue"}; !slices.Equal(got, want) {
+		t.Errorf("loop control %v, want %v", got, want)
+	}
+}
+
+// TestIOCount: the count an io method returns holds beside its error (n
+// bytes read, then io.EOF): its literals are mutated there, unlike beside
+// the error of another function.
+func TestIOCount(t *testing.T) {
+	names := []string{"Read", "ReadAt", "Write", "WriteAt", "WriteString", "ReadFrom", "WriteTo", "Other"}
+	src := "package p\n\nimport \"io\"\n\ntype T struct{}\n"
+	for _, n := range names {
+		src += "\nfunc (T) " + n + "() (int, error) { return 3, io.EOF }\n"
+	}
+	var got []string
+	for _, m := range instrumentSrc(t, src, nil).Mutants {
+		if m.Mutator == "NumberLiteral" && m.Replacement == "4" {
+			got = append(got, m.Func[strings.LastIndexByte(m.Func, '.')+1:])
+		}
+	}
+	if !slices.Equal(got, names[:7]) {
+		t.Errorf("literals mutated beside the error in %v, want %v", got, names[:7])
+	}
+}

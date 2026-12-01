@@ -276,6 +276,16 @@ repository: a run of gomutator on itself left
 temporary directories in the tests, and ignore what a mutant can still
 write.
 
+A mutant can also send the code under test to the module itself. In
+gomutator's engine, a mutant that ignored the configured directory made an
+engine test run gomutator on gomutator, with the default cache: the one the
+mutation run was using. It rebuilt the test binaries under the run, with
+other mutant numbers, and from then on most mutants ran with another one
+active and survived: the self-run fell from 78 % to 57 % and took 53 min
+instead of 20. A run now holds a lock on its cache, and the run a test
+starts on it stops, so the test fails and kills the mutant. What a tool
+keeps while it runs belongs behind a lock, or in a place of its own.
+
 ## Reading the gaps
 
 | gap | the tests... | do |

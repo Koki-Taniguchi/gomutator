@@ -92,7 +92,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   `notNilError`): a return is inside a function and never a simple
   statement; a result written out stands beside one for each of the
   function's results (only `return f()` has fewer, a call); no function of
-  the universe returns an error, and the universe has no variables.
+  the universe returns an error, and the universe has no variables. In
+  `loopControl`: a goto has a label and a fallthrough is in a switch, so an
+  unlabeled branch that reaches a loop is a break or continue; a function's
+  final statement terminates, so a loop there is a for without a condition.
 - **The engine leaves out checks its own construction rules out**, and some
   rest on Go: a package the engine mutates is of the main module, so it has
   one (`allErrors`); every instrumented file has its overlay file

@@ -120,23 +120,31 @@ func (c *collector) clauseHeader(colon token.Pos, clause ast.Node) string {
 
 // loopControl swaps an unlabeled break and continue of the innermost loop.
 func (c *collector) loopControl(s *ast.BranchStmt) {
-	if s.Label != nil || (s.Tok != token.BREAK && s.Tok != token.CONTINUE) || !c.inList() {
+	// Unlabeled, it is a break or continue, or a fallthrough, which is in a
+	// switch (a goto has a label).
+	if s.Label != nil || !c.inList() {
 		return
 	}
+	// The innermost loop, switch or select: there is one in the function
+	// (Go does not compile a break or continue outside them).
 	var loop ast.Stmt
-	for i := 0; loop == nil; i++ {
-		switch p := c.parent(i).(type) {
+search:
+	for _, p := range slices.Backward(c.parents) {
+		switch p := p.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
 			loop = p.(ast.Stmt)
-		case nil, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
+			break search
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
 			return // break leaves a switch or select there
 		}
 	}
 	to := token.CONTINUE
 	if s.Tok == token.CONTINUE {
 		to = token.BREAK
-		if f, ok := loop.(*ast.ForStmt); ok && f.Cond == nil && c.terminal[f] {
-			return // a break would end the function's final for
+		// A function's final statement terminates: a loop there is a for
+		// without a condition, and a break would end it.
+		if c.terminal[loop] {
+			return
 		}
 	}
 	st := c.newSite(skBranch, s)
