@@ -22,6 +22,13 @@ obligations behind `Adequate` without tautological definitions:
      own-module `ForTest` covered by `e.pkgs`, and own-module / `go.work`
      `ForTest` outside `e.pkgs`), plus minimal counterexamples
      `drop_forTest_unsound` and `drop_mainMod_forTest_unsound`.
+   - **Rows (Review 22 #5)**: an import path names one row only among the
+     rows without the generated test mains (`prune`, `dotTest_not_unique`);
+     leaving them out changes neither table (`ownPkgHashes_prune`,
+     `buildModOf_prune`). The row of the other side that `collector_sound`
+     compares with is found from the links and the rows' shapes
+     (`matching_row`), which the two tables do not hold
+     (`links_not_in_the_tables`).
 
 2. **Effective worker `GOFLAGS` (`Fin jobs`, `quoteGoFlag`, last-override)**:
    - Models `lastGoFlagsOverride` (last `--worker-env=GOFLAGS=...` wins),
@@ -34,6 +41,10 @@ obligations behind `Adequate` without tautological definitions:
      as in the recorded run), `later_fixed_override_reusable`, and minimal
      counterexamples `jobs1_to_jobs2_unsound_without_target_check` and
      `skip_worker_goflags_unsound`.
+   - Which entry of `--worker-env` is `GOFLAGS` is by the system's comparison
+     of names, a part of the environment (`GoFlagsEnv.isGoFlags`): as
+     written, or with the case folded on Windows
+     (`name_comparison_decides_override`).
 
 ## Boundary assumptions to Go
 
@@ -41,6 +52,16 @@ obligations behind `Adequate` without tautological definitions:
   sorted key lists with truncated SHA-256, assuming collision resistance.
 * Completeness of `go list -deps -test` and constancy of untracked external
   inputs remain boundary assumptions.
+* `ListPkg.isTestBin` is the test main go generates, and nothing else: a
+  package whose path ends in `.test` is not one (`dotTest_not_unique`).
+  Telling them apart from a row of `go list` is Go's.
+* The links of a binary and the shapes of its rows (`matching_row`'s
+  `hlinks`, `hshapes`) are premises about the key, not derived from the two
+  tables.
+* `ownPkgHashes` compares a package of the module by its directory, whole.
+  The engine reuses a verdict by less: the functions its runs entered and
+  the package's other declarations (`Entered`). That what it compares stands
+  for the directory is not derived here: it is part of `Adequate`.
 -/
 
 namespace GomutatorSpec.CacheInputs
@@ -138,6 +159,62 @@ def buildModOf (src : DirSource) (list : List ListPkg) (linked : List String) :
   let ownNames := (ownPkgs list).map (·.importPath)
   list.filterMap (modOfEntry ownNames linked src)
 
+/-- The rows without the test mains go generates (`p.test`, package `main`,
+which `readPackages` leaves out before it reads a row). A generated main can
+have the import path of a real package (`m/a.test`, a package in a directory
+named `a.test`, beside the main of `m/a`'s tests: `dotTest_not_unique`), so an
+import path names one row only among the rows that are left. `isTestBin` is
+the generated main itself, not "the path ends in `.test`": telling the two
+apart is Go's to do (`listPkg`), and is measured there, not proved here. -/
+def prune (list : List ListPkg) : List ListPkg :=
+  list.filter fun p => !p.isTestBin
+
+theorem mem_prune {list : List ListPkg} {p : ListPkg} :
+    p ∈ prune list ↔ p ∈ list ∧ p.isTestBin = false := by
+  simp [prune]
+
+theorem mem_of_mem_ownPkgs {list : List ListPkg} {p : ListPkg} (h : p ∈ ownPkgs list) :
+    p ∈ list ∧ p.isTestBin = false := by
+  simp only [ownPkgs, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1, h.2.1.2⟩
+
+theorem modOfEntry_not_testBin {ownNames linked : List String} {src : DirSource}
+    {p : ListPkg} {x : String × String × Option String}
+    (h : modOfEntry ownNames linked src p = some x) : p.isTestBin = false := by
+  cases hb : p.isTestBin with
+  | false => rfl
+  | true => simp [modOfEntry, hb] at h
+
+/-- Leaving the generated mains out changes neither table: both skip them. -/
+theorem ownPkgs_prune (list : List ListPkg) : ownPkgs (prune list) = ownPkgs list := by
+  unfold ownPkgs prune
+  rw [List.filter_filter]
+  congr 1
+  funext p
+  cases p.isTestBin <;> simp
+
+theorem ownPkgHashes_prune (src : DirSource) (list : List ListPkg) :
+    ownPkgHashes src (prune list) = ownPkgHashes src list := by
+  simp [ownPkgHashes, ownPkgs_prune]
+
+theorem filterMap_prune {α : Type} (f : ListPkg → Option α)
+    (h : ∀ p : ListPkg, p.isTestBin = true → f p = none) (list : List ListPkg) :
+    (prune list).filterMap f = list.filterMap f := by
+  induction list with
+  | nil => rfl
+  | cons p rest ih =>
+    have ih' : (rest.filter fun q => !q.isTestBin).filterMap f = rest.filterMap f := ih
+    cases hb : p.isTestBin
+    · simp [prune, hb, List.filterMap_cons, ih']
+    · simp [prune, hb, h p hb, ih']
+
+theorem buildModOf_prune (src : DirSource) (list : List ListPkg) (linked : List String) :
+    buildModOf src (prune list) linked = buildModOf src list linked := by
+  simp only [buildModOf, ownPkgs_prune]
+  apply filterMap_prune
+  intro p hp
+  simp [modOfEntry, hp]
+
 /-- Review 20's collector (before fixing Review 21 #1): omitted the
 `p.isMainMod && p.forTest.isSome` branch in `readPackages`. -/
 def buildModOfReview20 (src : DirSource) (list : List ListPkg) (linked : List String) :
@@ -204,12 +281,18 @@ structure ValidLinkedDep (list : List ListPkg) (binPkg : String)
 /-- Non-tautological soundness of the two-table collector: if `ownPkgHashes`
 and `modulesKey` both match (as sets) between `(src1, list1)` and
 `(src2, list2)`, then every valid linked dependency `p1` of `binPkg` in `list1`
-is matched in `list2` with the exact same `SemanticDep` (same origin and, when
-mutable or in-module, identical physical `DirSource` content). -/
+has the exact same `SemanticDep` (same origin and, when mutable or in-module,
+identical physical `DirSource` content) as the row `p2` of `list2` with its
+import path and shape. That `p2` exists is not concluded here but given
+(`hv2`, `hid`, `hshape`): `matching_row` derives it from keys that also hold
+the binary's links and its rows' shapes, and `links_not_in_the_tables` shows
+the two tables alone do not. Import paths name one row among the rows of
+`list2` without the generated mains (`huniq2`, over `prune`): over all rows
+they need not (`dotTest_not_unique`). -/
 theorem collector_sound
     {src1 src2 : DirSource} {list1 list2 : List ListPkg}
     {binPkg : String} {linked : List String}
-    (huniq2 : ∀ a ∈ list2, ∀ b ∈ list2, a.importPath = b.importPath → a = b)
+    (huniq2 : ∀ a ∈ prune list2, ∀ b ∈ prune list2, a.importPath = b.importPath → a = b)
     (hown : SameKeySet (ownPkgHashes src1 list1) (ownPkgHashes src2 list2))
     (hmod : SameKeySet (modulesKey (buildModOf src1 list1 linked) linked)
                        (modulesKey (buildModOf src2 list2 linked) linked))
@@ -241,7 +324,8 @@ theorem collector_sound
     injection hq2in' with hidEq horigEq hsEq
     have hqid : q2.importPath = p2.importPath :=
       (modOfEntry_importPath hq2eq).trans (hidEq.trans hid)
-    have hqp : q2 = p2 := huniq2 q2 hq2mem p2 hv2.mem_list hqid
+    have hqp : q2 = p2 := huniq2 q2 (mem_prune.mpr ⟨hq2mem, modOfEntry_not_testBin hq2eq⟩)
+      p2 (mem_prune.mpr ⟨hv2.mem_list, hv2.not_testBin⟩) hqid
     subst hqp
     have hms2 : (q2.modSpec == "") = false := beq_false_of_ne (hv2.nonMain_mod hm2)
     have hq2val : modOfEntry ((ownPkgs list2).map (·.importPath)) linked src2 q2 =
@@ -264,9 +348,10 @@ theorem collector_sound
         simp only [ownPkgHashes, ownPkgs, List.mem_map, List.mem_filter]
         exact ⟨p1, ⟨hv1.mem_list, by simp [hm1, hft1, hv1.not_testBin, hv1.not_std]⟩, rfl⟩
       have hown2 := (hown _).mp hown1
-      simp only [ownPkgHashes, ownPkgs, List.mem_map, List.mem_filter, Prod.mk.injEq] at hown2
-      obtain ⟨q2, ⟨hq2mem, _⟩, hqid, hqsrc⟩ := hown2
-      have hqp : q2 = p2 := huniq2 q2 hq2mem p2 hv2.mem_list (hqid.trans hid)
+      simp only [ownPkgHashes, List.mem_map, Prod.mk.injEq] at hown2
+      obtain ⟨q2, hq2own, hqid, hqsrc⟩ := hown2
+      have hqp : q2 = p2 := huniq2 q2 (mem_prune.mpr (mem_of_mem_ownPkgs hq2own))
+        p2 (mem_prune.mpr ⟨hv2.mem_list, hv2.not_testBin⟩) (hqid.trans hid)
       subst hqp
       simp [semanticDepOf, hm1, hm2, hid, hbase, hqsrc]
     | some ft =>
@@ -305,7 +390,8 @@ theorem collector_sound
         injection hq2in' with hidEq _ hsEq
         have hqid : q2.importPath = p2.importPath :=
           (modOfEntry_importPath hq2eq).trans (hidEq.trans hid)
-        have hqp : q2 = p2 := huniq2 q2 hq2mem p2 hv2.mem_list hqid
+        have hqp : q2 = p2 := huniq2 q2 (mem_prune.mpr ⟨hq2mem, modOfEntry_not_testBin hq2eq⟩)
+          p2 (mem_prune.mpr ⟨hv2.mem_list, hv2.not_testBin⟩) hqid
         subst hqp
         unfold modOfEntry at hq2eq
         simp only [hv2.not_std, hv2.not_testBin, hm2, hft2, Option.isNone_some,
@@ -317,6 +403,90 @@ theorem collector_sound
         have hsrcEq : some (src1 p1.dir) = some (src2 q2.dir) := hsEq.symm.trans hs2.symm
         injection hsrcEq with hdirEq
         simp [semanticDepOf, hm1, hm2, hid, hbase, hdirEq]
+
+/-- Review 22 #5: a real package in a directory named `a.test` and the main
+go generates for the tests of `m/a` have one import path, `m/a.test`. Over all
+the rows of `go list -deps -test` an import path does not name one row (the
+premise `collector_sound` had); without the generated mains it does. -/
+def dotTestPkg : ListPkg :=
+  ⟨"m/a.test", "m/a.test", "a.test", false, false, true, none, "", false⟩
+
+def generatedMain : ListPkg :=
+  ⟨"m/a.test", "m/a.test", "a", false, true, true, none, "", false⟩
+
+theorem dotTest_not_unique :
+    ¬ (∀ a ∈ [dotTestPkg, generatedMain], ∀ b ∈ [dotTestPkg, generatedMain],
+        a.importPath = b.importPath → a = b) ∧
+    prune [dotTestPkg, generatedMain] = [dotTestPkg] := by
+  refine ⟨fun h => ?_, by decide⟩
+  have hne : dotTestPkg ≠ generatedMain := by decide
+  exact hne (h dotTestPkg (by simp) generatedMain (by simp) rfl)
+
+/-- What of a row, besides its source, `collector_sound` needs alike on both
+sides (`hid`, `hshape`). -/
+structure RowShape where
+  id : String
+  base : String
+  mainMod : Bool
+  forTest : Option String
+  mutableDir : Bool
+  deriving DecidableEq
+
+def shape (p : ListPkg) : RowShape :=
+  ⟨p.importPath, p.basePath, p.isMainMod, p.forTest, p.isMutable⟩
+
+/-- The row `collector_sound` is given, found. With the same links (`hlinks`)
+and, for every valid linked dependency of the one side, a valid one of the
+other with its shape (`hshapes`), the two tables give every valid linked
+dependency of the one side a row of the other with the same `SemanticDep`: a
+dependency that appears or goes changes the links or the shapes, and the
+tables then say that the sources are alike. `hlinks` and `hshapes` are
+premises: they say what a key must hold besides the two tables
+(`links_not_in_the_tables`), and whether the engine's keys do is not proved
+here. -/
+theorem matching_row
+    {src1 src2 : DirSource} {list1 list2 : List ListPkg} {binPkg : String}
+    {linked1 linked2 : List String}
+    (hlinks : linked1 = linked2)
+    (hshapes : ∀ p1, ValidLinkedDep list1 binPkg linked1 p1 →
+      ∃ p2, ValidLinkedDep list2 binPkg linked2 p2 ∧ shape p1 = shape p2)
+    (huniq2 : ∀ a ∈ prune list2, ∀ b ∈ prune list2, a.importPath = b.importPath → a = b)
+    (hown : SameKeySet (ownPkgHashes src1 list1) (ownPkgHashes src2 list2))
+    (hmod : SameKeySet (modulesKey (buildModOf src1 list1 linked1) linked1)
+                       (modulesKey (buildModOf src2 list2 linked2) linked2))
+    {p1 : ListPkg} (hv1 : ValidLinkedDep list1 binPkg linked1 p1) :
+    ∃ p2, ValidLinkedDep list2 binPkg linked2 p2 ∧
+      semanticDepOf src1 p1 = semanticDepOf src2 p2 := by
+  subst hlinks
+  obtain ⟨p2, hv2, heq⟩ := hshapes p1 hv1
+  refine ⟨p2, hv2, collector_sound huniq2 hown hmod hv1 hv2 ?_ ?_⟩
+  · exact congrArg RowShape.id heq
+  · exact ⟨congrArg RowShape.base heq, congrArg RowShape.mainMod heq,
+           congrArg RowShape.forTest heq, congrArg RowShape.mutableDir heq⟩
+
+/-- Review 22 #5: the two tables do not hold what a binary links. With the
+plain packages `m/a` and `m/b` both collected, a binary that linked `m/a` and
+now links `m/b` has the same `modulesKey` (plain packages of the main module
+are in no `modOf`) and the same `ownPkgHashes` (which does not take the
+links: the rows and their sources are the same), and other linked sources:
+`matching_row` needs the links (`hlinks`). -/
+def linkRoot : ListPkg := ⟨"m/p", "m/p", "p", false, false, true, none, "", false⟩
+def linkA : ListPkg := ⟨"m/a", "m/a", "a", false, false, true, none, "", false⟩
+def linkB : ListPkg := ⟨"m/b", "m/b", "b", false, false, true, none, "", false⟩
+def linkMain : ListPkg := ⟨"m/p.test", "m/p.test", "p", false, true, true, none, "", false⟩
+def linkRows : List ListPkg := [linkRoot, linkA, linkB, linkMain]
+
+/-- The sources a binary with the links `linked` is built from. -/
+def linkedSources (src : DirSource) (list : List ListPkg) (linked : List String) :
+    List SemanticDep :=
+  (list.filter fun p => decide (p.importPath ∈ linked)).map (semanticDepOf src)
+
+theorem links_not_in_the_tables :
+    let src : DirSource := fun dir => "content of " ++ dir
+    modulesKey (buildModOf src linkRows ["m/a"]) ["m/a"] =
+      modulesKey (buildModOf src linkRows ["m/b"]) ["m/b"] ∧
+    linkedSources src linkRows ["m/a"] ≠ linkedSources src linkRows ["m/b"] := by
+  decide
 
 /-- Minimal counterexample 1 (Review 20 #1): dropping `ForTest` misses a
 vendored external-test-only `bridge [p.test]` edit. -/
@@ -376,13 +546,26 @@ def quoteGoFlag (arg : String) : Option String :=
   else if !sawDouble then some ("\"" ++ arg ++ "\"")
   else none
 
-/-- Last `GOFLAGS=...` entry in `--worker-env` wins (`lastWorkerGoFlags`). -/
-def lastGoFlagsOverride : List (String × String) → Option String
+/-- A variable's name is `GOFLAGS` where names are compared as written: every
+system but Windows (`envNameEqual` with `caseInsensitive = false`). -/
+def exactName (k : String) : Bool := k == "GOFLAGS"
+
+/-- A variable's name is `GOFLAGS` whatever the case of its ASCII letters, as
+on Windows (`goflags`, `GoFlags`). Go's `envNameEqual` uses
+`strings.EqualFold` there, which folds letters outside ASCII too: the
+definitions and theorems below take the comparison as a parameter
+(`isGoFlags`) and hold for any, this one and `exactName` are for the
+examples. -/
+def foldName (k : String) : Bool := k.toList.map Char.toUpper == "GOFLAGS".toList
+
+/-- Last `GOFLAGS=...` entry in `--worker-env` wins (`lastWorkerGoFlags`),
+`GOFLAGS` being a name the system takes for it (`isGoFlags`). -/
+def lastGoFlagsOverride (isGoFlags : String → Bool) : List (String × String) → Option String
   | [] => none
   | (k, v) :: rest =>
-    match lastGoFlagsOverride rest with
+    match lastGoFlagsOverride isGoFlags rest with
     | some later => some later
-    | none => if k == "GOFLAGS" then some v else none
+    | none => if isGoFlags k then some v else none
 
 /-- `{worker}` expansion on a list of segments around `"{worker}"`: `fixed s`
 has no placeholder, `withWorker pre post` represents `pre ++ "{worker}" ++ post`
@@ -409,26 +592,33 @@ theorem FlagTemplate.expand_of_not_hasWorker (t : FlagTemplate) (h : t.hasWorker
   | const s => rfl
   | templated _ _ => simp [FlagTemplate.hasWorker] at h
 
-/-- Last `GOFLAGS` override template in `--worker-env`. -/
-def lastGoFlagsTemplate : List (String × FlagTemplate) → Option FlagTemplate
+/-- Last `GOFLAGS` override template in `--worker-env`, by the system's
+comparison of names (`isGoFlags`). -/
+def lastGoFlagsTemplate (isGoFlags : String → Bool) :
+    List (String × FlagTemplate) → Option FlagTemplate
   | [] => none
   | (k, v) :: rest =>
-    match lastGoFlagsTemplate rest with
+    match lastGoFlagsTemplate isGoFlags rest with
     | some later => some later
-    | none => if k == "GOFLAGS" then some v else none
+    | none => if isGoFlags k then some v else none
 
-/-- Run configuration for worker `GOFLAGS` across `jobs` workers (`0 .. jobs-1`). -/
+/-- Run configuration for worker `GOFLAGS` across `jobs` workers (`0 .. jobs-1`).
+`isGoFlags` is how the system the tests run on compares a variable's name
+with `GOFLAGS` (`exactName`, or one that folds case on Windows): the names in
+`workerEnv` are as written, not normalized (Review 22 #5:
+`name_comparison_decides_override`). -/
 structure GoFlagsEnv where
   jobs : Nat
   defaultFlags : String
   workerEnv : List (String × FlagTemplate)
   overlayPath : String
+  isGoFlags : String → Bool
 
 /-- Matches `e.goFlagsDependsOnWorker()` in `internal/engine/exec.go`: true iff
 `jobs > 1` and the final effective `GOFLAGS` override contains `{worker}`. -/
 def goFlagsDependsOnWorker (e : GoFlagsEnv) : Bool :=
   decide (1 < e.jobs) &&
-    match lastGoFlagsTemplate e.workerEnv with
+    match lastGoFlagsTemplate e.isGoFlags e.workerEnv with
     | some t => t.hasWorker
     | none => false
 
@@ -438,7 +628,7 @@ def effectiveGoFlags (e : GoFlagsEnv) (w : Nat) : Option String :=
   match quoteGoFlag ("-overlay=" ++ e.overlayPath) with
   | none => none
   | some ov =>
-    let base := match lastGoFlagsTemplate e.workerEnv with
+    let base := match lastGoFlagsTemplate e.isGoFlags e.workerEnv with
       | some t => t.expand w
       | none => e.defaultFlags
     some (if base == "" then ov else base ++ " " ++ ov)
@@ -459,7 +649,7 @@ theorem worker_uniform_of_not_depends (e : GoFlagsEnv)
     cases quoteGoFlag ("-overlay=" ++ e.overlayPath) with
     | none => rfl
     | some ov =>
-      cases hlast : lastGoFlagsTemplate e.workerEnv with
+      cases hlast : lastGoFlagsTemplate e.isGoFlags e.workerEnv with
       | none => rfl
       | some t =>
         simp only [hlast] at h
@@ -525,10 +715,10 @@ is uniform across `Fin 1`, but switching to `-j 2` exposes `"-tags=slot1 ..."`
 on worker `1`; omitting the target check falsely approves reuse, whereas
 `goFlagsReusable` rejects it. -/
 def envJobs1 : GoFlagsEnv :=
-  ⟨1, "", [("GOFLAGS", .templated "-tags=slot" [""])], "/tmp/ov.json"⟩
+  ⟨1, "", [("GOFLAGS", .templated "-tags=slot" [""])], "/tmp/ov.json", exactName⟩
 
 def envJobs2 : GoFlagsEnv :=
-  ⟨2, "", [("GOFLAGS", .templated "-tags=slot" [""])], "/tmp/ov.json"⟩
+  ⟨2, "", [("GOFLAGS", .templated "-tags=slot" [""])], "/tmp/ov.json", exactName⟩
 
 theorem jobs1_to_jobs2_unsound_without_target_check :
     goFlagsDependsOnWorker envJobs1 = false ∧
@@ -542,7 +732,7 @@ earlier `{worker}` entry at `-j 2`, `goFlagsDependsOnWorker` is `false`, the run
 is not marked `Blind`, and an unedited rerun is reusable. -/
 def envOverriddenFixed : GoFlagsEnv :=
   ⟨2, "", [("GOFLAGS", .templated "-tags=slot" [""]), ("GOFLAGS", .const "-tags=fixed")],
-   "/tmp/my cache/ov.json"⟩
+   "/tmp/my cache/ov.json", exactName⟩
 
 theorem later_fixed_override_reusable :
     goFlagsDependsOnWorker envOverriddenFixed = false ∧
@@ -554,19 +744,41 @@ theorem later_fixed_override_reusable :
 /-- Minimal counterexample for Review 20 #5 (`skipEnv["GOFLAGS"]` under explicit
 `--worker-env=GOFLAGS=-p=2` when parent `TMPDIR` changes). -/
 def recordGoFlagsSkipExplicit (e : GoFlagsEnv) (observed : Bool) : GoFlagsRecord :=
-  if !observed || (lastGoFlagsTemplate e.workerEnv).isSome then ⟨false, none⟩
+  if !observed || (lastGoFlagsTemplate e.isGoFlags e.workerEnv).isSome then ⟨false, none⟩
   else recordGoFlags e observed
 
 def envTmpA : GoFlagsEnv :=
-  ⟨2, "", [("GOFLAGS", .const "-p=2")], "/pathA/ov.json"⟩
+  ⟨2, "", [("GOFLAGS", .const "-p=2")], "/pathA/ov.json", exactName⟩
 
 def envTmpB : GoFlagsEnv :=
-  ⟨2, "", [("GOFLAGS", .const "-p=2")], "/pathB/ov.json"⟩
+  ⟨2, "", [("GOFLAGS", .const "-p=2")], "/pathB/ov.json", exactName⟩
 
 theorem skip_worker_goflags_unsound :
     goFlagsReusable envTmpB (recordGoFlagsSkipExplicit envTmpA true) = true ∧
     goFlagsReusable envTmpB (recordGoFlags envTmpA true) = false ∧
     effectiveGoFlags envTmpA 0 ≠ effectiveGoFlags envTmpB 0 := by
+  decide
+
+/-- Review 22 #5: `--worker-env=GOFLAGS=-p=2` and then
+`--worker-env=goflags=-tags=w{worker}` at `-j 2`. Where names are compared as
+written the second is another variable: every worker has `-p=2`. Where case
+is folded (Windows) it is the last `GOFLAGS`: worker 0 has `-tags=w0` and
+worker 1 `-tags=w1` (as `mergeWorkerEnv` gives them), the flags depend on the
+worker, and a record of them is blind. The comparison is the system's, a
+part of the environment (`GoFlagsEnv.isGoFlags`): a model that compared as
+written everywhere would call the second run's flags uniform. -/
+def envTwoCases (isGoFlags : String → Bool) : GoFlagsEnv :=
+  ⟨2, "", [("GOFLAGS", .const "-p=2"), ("goflags", .templated "-tags=w" [""])], "/c/ov",
+   isGoFlags⟩
+
+theorem name_comparison_decides_override :
+    goFlagsDependsOnWorker (envTwoCases exactName) = false ∧
+    effectiveGoFlags (envTwoCases exactName) 0 = some "-p=2 -overlay=/c/ov" ∧
+    effectiveGoFlags (envTwoCases exactName) 1 = some "-p=2 -overlay=/c/ov" ∧
+    goFlagsDependsOnWorker (envTwoCases foldName) = true ∧
+    effectiveGoFlags (envTwoCases foldName) 0 = some "-tags=w0 -overlay=/c/ov" ∧
+    effectiveGoFlags (envTwoCases foldName) 1 = some "-tags=w1 -overlay=/c/ov" ∧
+    (recordGoFlags (envTwoCases foldName) true).blind = true := by
   decide
 
 end GomutatorSpec.CacheInputs

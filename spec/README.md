@@ -35,7 +35,9 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
 | `Entered` | `adequate_of_superset`, `survivor_reuse_sound_of_superset`: keeping more than the runs entered or read keeps that so (a job keeps what all its runs entered and read: the run, its confirmation, a retry) | `runMutant` (`j.entered`, `j.reads`) |
 | `CacheInputs` | `modulesKey_perm`, `collector_sound`, `drop_forTest_unsound`, `drop_mainMod_forTest_unsound`: Go's two-table collector (`ownPkgHashes` + `buildModOf` + `modulesKey`) captures every linked mutable dependency across external/vendor, plain own-module, and own-module / `testdata` / `go.work` `ForTest` variants | `readPackages`, `hashLocalDeps`, `modulesHash` |
-| `CacheInputs` | `worker_uniform_of_not_depends`, `goflags_reuse_sound`, `later_fixed_override_reusable`, `jobs1_to_jobs2_unsound_without_target_check`, `skip_worker_goflags_unsound`: effective quoted worker `GOFLAGS` across `Fin jobs` is preserved on reuse, respecting final `--worker-env` overrides and rejecting `-j 1` to `-j 2` `{worker}` reuse | `testLogReads`, `readHash`, `lastWorkerGoFlags`, `effectiveGoFlags` |
+| `CacheInputs` | `prune`, `ownPkgHashes_prune`, `buildModOf_prune`, `dotTest_not_unique`: an import path names one row of `go list -deps -test` only among the rows without the test mains go generates (a package in a directory named `a.test` has the path of the main of `m/a`'s tests), which is what `collector_sound` now takes (`huniq2`); leaving the generated mains out changes neither table. `isTestBin` is the generated main itself, not a path that ends in `.test`: telling them apart is Go's | `readPackages`, `listPkg.main` |
+| `CacheInputs` | `matching_row`, `links_not_in_the_tables`: the row of the other side that `collector_sound` compares with is found from the binary's links and its rows' shapes (import path, base, main module, `ForTest`, mutable), given as premises; the two tables alone do not hold the links (the same rows and sources with `m/a` linked, then `m/b`) | `readPackages`, `binModules`, the tests' fingerprints |
+| `CacheInputs` | `worker_uniform_of_not_depends`, `goflags_reuse_sound`, `later_fixed_override_reusable`, `jobs1_to_jobs2_unsound_without_target_check`, `skip_worker_goflags_unsound`: effective quoted worker `GOFLAGS` across `Fin jobs` is preserved on reuse, respecting final `--worker-env` overrides and rejecting `-j 1` to `-j 2` `{worker}` reuse. `name_comparison_decides_override`: which `--worker-env` entry is `GOFLAGS` is by the system's comparison of names (`GoFlagsEnv.isGoFlags`: as written, or with the case folded on Windows, where a later `goflags={worker}` overrides `GOFLAGS`) | `testLogReads`, `readHash`, `lastWorkerGoFlags`, `envNameEqual`, `effectiveGoFlags` |
 | `InitOrder` | `front_kept`, `late_changes`: variables that wait for nothing and are declared before all the others leave the others' order of initialization as it is (declared after them, a later variable goes first): the instrumented files' variables, which need no code, and the call of `Sys`, in the package's first file | `instrument.Instrument` (`declAt`), `TestInitOrderKept` (the type checker's order) |
 | `InitOrder` | `edge_kept`, `added_kept`, `host_kept`: the linker's order of the packages (the least path among those whose imports are done) is kept by an import of a package the importer waits for already (`syscall` for `Sys`, `os` and `testing` for the added `TestMain`, the packages of the types named), by packages none of the program's waits for (a new external test package and the host), and by the host imported by an external test package that exists, which imports all the host does and whose path sorts after the host's. The runtime's package has nothing to initialize, nor do its imports: it is no package of that order (`TestNoInitTask`, `TestImports`) | `instrumentTests` (the host, `testMainPackage`), `rtsrc.HostImports`, `TestHostSortsFirst`, `TestHostNotAdded`, `TestInitOrderOfBinaries` (the runtime's trace of real binaries) |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
@@ -250,7 +252,8 @@ separate three responsibilities explicitly:
      `ForTest` test-only mutable dependencies and effective worker `GOFLAGS`,
      proved in `CacheInputs.lean`) still match (`Cache.reuse_sound`,
      `Entered.survivor_reuse_sound`, `CacheInputs.collector_sound`,
-     `CacheInputs.modulesKey_perm`, `CacheInputs.worker_uniform_of_not_depends`,
+     `CacheInputs.matching_row`, `CacheInputs.modulesKey_perm`,
+     `CacheInputs.worker_uniform_of_not_depends`,
      `CacheInputs.goflags_reuse_sound`).
 3. **Agreed observation & launch-condition equivalence**: the promised
    agreement is survival vs. detection (`runPlan proc planned = .survived ↔
@@ -316,6 +319,16 @@ separate three responsibilities explicitly:
   coverage `cov` that the model takes as given closer to the truth.
 - What a test reads besides the module's files and the linked modules: part
   of the fingerprint, which `Adequate` takes as given.
+- That the engine's keys hold what a binary links and the shapes of the rows
+  it links (`CacheInputs.matching_row` takes both as premises: the two tables
+  do not hold them, `CacheInputs.links_not_in_the_tables`), and that a row of
+  `go list` is known to be a generated test main otherwise than by its path
+  ending in `.test` (`CacheInputs.dotTest_not_unique`: the model's
+  `isTestBin` is the generated main itself). `CacheInputs.ownPkgHashes`
+  compares a package of the module by its whole directory, and the engine
+  by the functions a verdict's runs entered and the package's other
+  declarations (`Entered`): that these stand for the directory is part of
+  `Adequate`, not derived.
 - The uninstrumented copies (twins) that run in place of a function without
   the active mutant: the copy adds a stack frame and has another name, which
   a test can see (`runtime.Caller`, a logger's source position). A function
