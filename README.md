@@ -333,6 +333,13 @@ what `golang.org/x/tools/go/packages` does internally.
   packages without `syscall` records nothing: the tests that started a
   process then run for every mutant of those packages, so the mutants are
   decided as `go test` would, by more runs than the coverage would ask for.
+- A `go build`, `go run` or `go test` the tests start with other build tags
+  or for another system (`-tags`, `GOOS`) compiles the files as they are
+  instrumented for the build gomutator runs. The files only that build has
+  are left as they are, without mutants. Where a name has another type or
+  meaning there (a constant or a type a file of that build declares), the
+  instrumented code may not compile: the test fails without mutants, and
+  the run stops.
 - What a process the tests start reads is not known (a script, a command):
   the verdict of a mutant whose runs started one is not reused, and a test
   binary with such a test collects its coverage again at every run. On
