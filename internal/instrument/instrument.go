@@ -51,6 +51,13 @@ type Package struct {
 	Types *types.Package
 	Info  *types.Info
 	Files []*SourceFile
+	// Hidden are the names of the universe that mean another thing where
+	// the package is built with its test files, which declare them (a test
+	// file's own len): the functions and variables whose code uses one are
+	// not mutated. What is known of their code (that len has no effect,
+	// that panic ends the function) holds for Go's. No mutant has one its
+	// declaration lacks either (max for min, with max among them).
+	Hidden map[string]bool
 
 	sets typeSets // the type sets of its constraints, made by newCollector
 }

@@ -48,8 +48,8 @@ func (e *engine) instrument(ctx context.Context) error {
 			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
 		// The package's own test files: a name of the universe they declare
-		// can leave it as it is (hiddenName), and its test binary has the
-		// package with them (testInitOrder).
+		// can leave it or its declarations as they are (hiddenNames), and its
+		// test binary has the package with them (testInitOrder).
 		for _, n := range d.list.TestGoFiles {
 			parts = append(parts, "test "+n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
@@ -291,14 +291,35 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 		// The package is instrumented as its files alone mean it; its test
 		// binary compiles them with the test files, where a name of the
 		// universe that a test file declares for the package is another
-		// thing: in the package's own code, which the instrumentation read
-		// as Go declares the name, and in the code it adds.
-		if name, err := hiddenName(fset, d.list, info); err != nil {
+		// thing: in the code the instrumentation adds, and in the package's
+		// own, which the instrumentation read as Go declares the name.
+		hidden, err := hiddenNames(fset, d.list)
+		if err != nil {
 			return err
-		} else if name != "" {
-			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated: its test files declare %s, which its code or the instrumentation uses as Go declares it", d.list.ImportPath, name))
+		}
+		if i := slices.IndexFunc(hidden, instrument.MayEmit); i >= 0 {
+			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated: its test files declare %s, which the instrumentation uses as Go declares it", d.list.ImportPath, hidden[i]))
 			d.target, d.files = false, nil
 			continue
+		}
+		tpkg := &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}
+		if len(hidden) > 0 {
+			tpkg.Hidden = map[string]bool{}
+			for _, name := range hidden {
+				tpkg.Hidden[name] = true
+			}
+			// Those the package's files, type-checked without the test
+			// files (info), use as Go declares them: a test file's own len
+			// in a package that calls none leaves nothing out.
+			used := map[string]bool{}
+			for id, obj := range info.Uses {
+				if tpkg.Hidden[id.Name] && obj.Parent() == types.Universe {
+					used[id.Name] = true
+				}
+			}
+			if len(used) > 0 {
+				e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: its test files declare %s: the functions and variables whose code uses it are not mutated", d.list.ImportPath, strings.Join(slices.Sorted(maps.Keys(used)), ", ")))
+			}
 		}
 		d.testInitHash = ""
 		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil && len(d.list.TestGoFiles) > 0 {
@@ -307,25 +328,22 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 				return err
 			}
 		}
-		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
+		if err := e.instrumentPkg(d, tpkg); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// hiddenName returns a name of the universe scope that the test files of
-// the package itself (not of its external test package) declare at package
-// level, and that the package's files, type-checked without them (info),
-// use as Go declares it, or that the instrumentation may add to them
-// (instrument.MayEmit); "" if there is none. A test file's own len, which
-// neither does, changes nothing.
-func hiddenName(fset *token.FileSet, p *listPkg, info *types.Info) (string, error) {
-	var declared []string
+// hiddenNames returns the names of the universe scope that the test files
+// of the package itself (not of its external test package) declare at
+// package level: in the package's test binary they are the test files'.
+func hiddenNames(fset *token.FileSet, p *listPkg) ([]string, error) {
+	declared := map[string]bool{}
 	for _, n := range p.TestGoFiles {
 		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, n), nil, parser.SkipObjectResolution)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, decl := range f.Decls {
 			var names []*ast.Ident
@@ -346,27 +364,12 @@ func hiddenName(fset *token.FileSet, p *listPkg, info *types.Info) (string, erro
 			}
 			for _, id := range names {
 				if types.Universe.Lookup(id.Name) != nil {
-					declared = append(declared, id.Name)
+					declared[id.Name] = true
 				}
 			}
 		}
 	}
-	if len(declared) == 0 {
-		return "", nil
-	}
-	used := map[string]bool{}
-	for id, obj := range info.Uses {
-		if obj.Parent() == types.Universe {
-			used[id.Name] = true
-		}
-	}
-	slices.Sort(declared)
-	for _, name := range declared {
-		if used[name] || instrument.MayEmit(name) {
-			return name, nil
-		}
-	}
-	return "", nil
+	return slices.Sorted(maps.Keys(declared)), nil
 }
 
 // testInitOrder hashes the order in which the variables of package d are

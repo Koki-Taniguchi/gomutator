@@ -299,6 +299,7 @@ func (c *collector) collect() {
 			if fn, ok := c.info.Defs[d.Name].(*types.Func); ok && c.arid.match(fn) {
 				c.scopeOff = true // a logging function (--arid-callee) is not mutated either
 			}
+			c.scopeOff = c.scopeOff || c.usesHidden(d)
 			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos(), fn: d}
 			entry.end = entry.start
 			if !c.gen && !c.scopeOff {
@@ -323,6 +324,7 @@ func (c *collector) collect() {
 					continue
 				}
 				c.enterScope(c.uniqueName("var:"+vs.Names[0].Name), vs, false)
+				c.scopeOff = c.scopeOff || c.usesHidden(vs)
 				if !c.gen && !c.scopeOff {
 					c.terminal, c.fnSig = terminalStmts(vs), nil
 					for _, v := range vs.Values {
@@ -333,6 +335,24 @@ func (c *collector) collect() {
 		}
 	}
 	c.finalize()
+}
+
+// usesHidden reports whether the code of n uses a name of the universe that
+// the package's test files declare for it (Package.Hidden).
+func (c *collector) usesHidden(n ast.Node) bool {
+	if len(c.pkg.Hidden) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && c.pkg.Hidden[id.Name] {
+			if obj := c.info.Uses[id]; obj != nil && obj.Parent() == types.Universe {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func (c *collector) uniqueName(name string) string {
@@ -1456,8 +1476,8 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 			to = "min"
 		}
 		// The other one is predeclared: found, unless a declaration of the
-		// same name hides it.
-		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o.Parent() != types.Universe {
+		// same name hides it, here or in the package's test files.
+		if _, o := c.scopeAt(x.Pos()).LookupParent(to, x.Pos()); o.Parent() != types.Universe || c.pkg.Hidden[to] {
 			return nil, nil
 		}
 		vs = append(vs, variant{mutator: "MethodExpression", display: to + "(" + args() + ")", repl: c.calleeRepl(x, f, to), fun: to, weak: true})

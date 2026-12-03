@@ -340,10 +340,12 @@ what `golang.org/x/tools/go/packages` does internally.
   `os/exec`, or the module's code in it names `os.StartProcess`; a
   dependency of another module that starts one without `os/exec` is not
   seen).
-- A package whose test files declare, for the package, a predeclared name
-  (`len`, `nil`, `string`) that the package's code uses, or that gomutator's
-  code may (a type, `true`, `false`, `nil`, `new`), is not mutated, with a
-  warning: the name means another thing in the test binary.
+- Where the test files of a package declare, for the package, a predeclared
+  name that its code uses (a helper `min` or `len` in a `_test.go` file of
+  `package p`), the functions that use the name are not mutated, with a
+  warning: the name means another thing in the test binary. Where the name
+  is one gomutator's code may use (a type, `true`, `false`, `nil`, `new`),
+  the package is not mutated.
 - What gomutator adds to a package's tests may not change the order in which
   the packages are initialized: where it cannot tell that the order is kept,
   the run stops before any mutant is scored. A package with no external test

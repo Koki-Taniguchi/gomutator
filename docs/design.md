@@ -153,13 +153,19 @@ declared first):
   package's own where one of its files declares them, a test file too.
 - The instrumentation reads a package without its test files, which the test
   binary compiles it with. A test file that declares, for the package, a
-  name of the universe changes what the name means in the package's files:
-  where the package's code uses the name as Go declares it, or the
-  instrumentation may add it (a type, `true`, `false`, `nil`, `new`:
-  `instrument.MayEmit`), the package is left as it is, with a warning
-  (`hiddenName`). Any other (a test file's own `len` in a package that calls
-  none) changes nothing, and the files gomutator adds use no name of the
-  universe at all (`TestGeneratedNamesNoUniverse`).
+  name of the universe changes what the name means in the package's files.
+  Where the instrumentation may add the name (a type, `true`, `false`,
+  `nil`, `new`: `instrument.MayEmit`), the package is left as it is, with a
+  warning. Where the package's code uses it as Go declares it (a test
+  file's `len` or `min`), the functions and variables whose code does are
+  not mutated (`Package.Hidden`): what the instrumentation knows of the
+  name (that `len` has no effect, that `panic` ends the function) is known
+  of Go's, one declaration at a time. No mutant has a name its declaration
+  lacks but `max` for `min` and `min` for `max`, left out where the test
+  files have the other (the per-declaration check of `instrumentSrc`). Any
+  other (a test file's own `len` in a package that calls none) changes
+  nothing, and the files gomutator adds use no name of the universe at all
+  (`TestGeneratedNamesNoUniverse`).
 
 The host (`internal/rtsrc/host/host.go`) is what follows the tests (the
 running tests, the records' end, the test log), and imports `os`, `reflect`

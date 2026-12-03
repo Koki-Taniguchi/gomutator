@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/importer"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"regexp"
@@ -121,25 +122,47 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{d2, f2}, info2); err != nil {
 		t.Fatalf("instrumented output does not type-check: %v\n%s\n%s", err, decls, res.Out)
 	}
-	// The names of the universe the output uses are the source's, the ones
-	// the instrumentation may add (MayEmit) and those a mutant's text has:
-	// the engine leaves a package as it is when a test file declares, for
-	// the package, one of the first two kinds (hiddenName), and has no
-	// other to look for.
+	// The names of the universe the output uses are the source's and the
+	// ones the instrumentation may add (MayEmit), and a mutant's are those
+	// of the declaration it is in: the engine leaves a package as it is when
+	// a test file declares, for the package, one the instrumentation may
+	// add, and a declaration when one its code uses (Package.Hidden), and
+	// has no other to look for. The one other is min for max and max for
+	// min, which the mutator leaves out where Hidden has it.
 	allowed := map[string]bool{}
 	for id, obj := range info.Uses {
 		if obj.Parent() == types.Universe {
 			allowed[id.Name] = true
 		}
 	}
-	for _, m := range res.Mutants {
-		for _, w := range regexp.MustCompile(`[\pL_][\pL\pN_]*`).FindAllString(m.Replacement, -1) {
-			allowed[w] = true
+	other := map[string]string{"min": "max", "max": "min"}
+	for id, obj := range info2.Uses {
+		if obj.Parent() == types.Universe && !allowed[id.Name] && !allowed[other[id.Name]] && !MayEmit(id.Name) {
+			t.Errorf("the output uses %s of the universe, which the source does not:\n%s", id.Name, res.Out)
 		}
 	}
-	for id, obj := range info2.Uses {
-		if obj.Parent() == types.Universe && !allowed[id.Name] && !MayEmit(id.Name) {
-			t.Errorf("the output uses %s of the universe, which the source does not:\n%s", id.Name, res.Out)
+	for _, m := range res.Mutants {
+		names := map[string]bool{}
+		for _, decl := range f.Decls {
+			if fset.Position(decl.Pos()).Line <= m.Line && m.Line <= fset.Position(decl.End()).Line {
+				ast.Inspect(decl, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						names[id.Name] = true
+					}
+					return true
+				})
+			}
+		}
+		var sc scanner.Scanner
+		sc.Init(token.NewFileSet().AddFile("", -1, len(m.Replacement)), []byte(m.Replacement), nil, 0)
+		for {
+			_, tok, w := sc.Scan()
+			if tok == token.EOF {
+				break
+			}
+			if tok == token.IDENT && types.Universe.Lookup(w) != nil && !names[w] && !names[other[w]] && !MayEmit(w) {
+				t.Errorf("the mutant %s at line %d has %s of the universe, which its declaration does not: %s", m.Mutator, m.Line, w, m.Replacement)
+			}
 		}
 	}
 	// The uninstrumented copies of the functions follow the line that uses

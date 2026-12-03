@@ -8,8 +8,10 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,4 +153,87 @@ func toolTags(t *testing.T, goos, goarch string) []string {
 		t.Fatalf("%s/%s: %v", goos, goarch, err)
 	}
 	return strings.Fields(string(out))
+}
+
+// TestHiddenNames: the functions and variables whose code uses a name of
+// the universe that the package's test files declare (Package.Hidden) have
+// no mutant: what the instrumentation knows of the name holds for Go's,
+// and the test binary has the test files'. The others are mutated, and
+// every function is still followed.
+func TestHiddenNames(t *testing.T) {
+	const src = "package p\n\nvar Room = cap(make([]int, 2)) + 1\n\n" +
+		"func Size(s string) int { return len(s) + 1 }\n\nfunc Shadowed(len int) int { return len + 1 }\n\nfunc Next(a int) int { return a + 1 }\n"
+	mutated := func(hidden map[string]bool) string {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p/p.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := newInfo()
+		pkg, err := (&types.Config{}).Check("example.com/m/p", fset, []*ast.File{f}, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _, _ := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}, Hidden: hidden},
+			&Options{RTImport: rtImport, Module: "example.com/m"})
+		fns := map[string]bool{}
+		for _, m := range res[0].Mutants {
+			fns[m.Func] = true
+		}
+		var probes []string
+		for _, s := range res[0].Scopes {
+			if s.Probe >= 0 {
+				probes = append(probes, s.Name)
+			}
+		}
+		return strings.Join(slices.Sorted(maps.Keys(fns)), " ") + " | " + strings.Join(probes, " ")
+	}
+	const all = "Next Shadowed Size var:Room"
+	if got := mutated(nil); !strings.HasPrefix(got, all+" | ") {
+		t.Fatalf("no name hidden: %s", got)
+	}
+	_, probes, _ := strings.Cut(mutated(nil), " | ")
+	if probes != "Size Shadowed Next" {
+		t.Fatalf("the functions followed: %s", probes)
+	}
+	// Shadowed's len is its own parameter: the test files' is not used.
+	if got, want := mutated(map[string]bool{"len": true, "cap": true}), "Next Shadowed | "+probes; got != want {
+		t.Errorf("len and cap hidden: %s, want %s", got, want)
+	}
+	if got, want := mutated(map[string]bool{"len": true}), "Next Shadowed var:Room | "+probes; got != want {
+		t.Errorf("len hidden: %s, want %s", got, want)
+	}
+}
+
+// TestHiddenNameOfMutant: a mutant has no name of the universe that the
+// package's test files declare (Package.Hidden) and its function lacks:
+// max is the mutant of min, and is left out where the test files have a
+// max of their own. The function is mutated otherwise.
+func TestHiddenNameOfMutant(t *testing.T) {
+	const src = "package p\n\nfunc Low(a, b int) int { return min(a, b) + 1 }\n"
+	for _, hidden := range []map[string]bool{nil, {"max": true}} {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p/p.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := newInfo()
+		pkg, err := (&types.Config{}).Check("example.com/m/p", fset, []*ast.File{f}, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _, _ := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}, Hidden: hidden},
+			&Options{RTImport: rtImport, Module: "example.com/m"})
+		var swapped, others int
+		for _, m := range res[0].Mutants {
+			if strings.Contains(m.Replacement, "max") {
+				swapped++
+			} else {
+				others++
+			}
+		}
+		if want := len(hidden) ^ 1; swapped != want || others == 0 || strings.Contains(string(res[0].Out), "max") != (want == 1) {
+			t.Errorf("hidden %v: %d mutants with max, want %d; %d others\n%s", hidden, swapped, want, others, res[0].Out)
+		}
+	}
 }

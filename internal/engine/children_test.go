@@ -178,11 +178,13 @@ func TestCommandKinds(t *testing.T) {
 }
 
 // TestTestFilesDeclareUniverseNames: a package whose test files declare,
-// for the package, a name of the universe is mutated where neither its
-// code nor what the instrumentation adds uses the name as Go declares it:
-// the test file's function is not called by gomutator's code. Where one of
-// them does, the package is left as it is, with a warning: the
-// instrumentation read the package without its test files.
+// for the package, a name of the universe is mutated as far as the name
+// does not matter: the test file's function is not called by gomutator's
+// code, and the functions of the package that use the name, which the
+// instrumentation read as Go declares it, are left as they are, with a
+// warning. A name the instrumentation may add (nil, a type) leaves the
+// whole package as it is, and no mutant has a name its function lacks (max
+// for min).
 //
 // As found (Codex review 23, 4): the call that gives the runtime the system
 // calls had len, bool and nil in a function literal, and ran the len of a
@@ -194,31 +196,55 @@ func TestTestFilesDeclareUniverseNames(t *testing.T) {
 		"side/p.go": "package p\n\nimport _ \"fmt\"\n\n" + fn,
 		"side/p_test.go": "package p\n\nimport \"testing\"\n\nvar Seen bool\n\nfunc len(b []byte) int {\n\tSeen = true\n\tn := 0\n\tfor range b {\n\t\tn++\n\t}\n\treturn n\n}\n\n" +
 			"func TestF(t *testing.T) {\n\tif F(1) && Seen {\n\t\tt.Fatal(\"gomutator's code has called len\")\n\t}\n\tif len([]byte(\"ab\")) != 2 {\n\t\tt.Fatal(\"len\")\n\t}\n}\n",
-		// The instrumentation may add nil; the package's code uses cap.
+		// The instrumentation may add nil.
 		"added/p.go":      "package p\n\nimport _ \"fmt\"\n\n" + fn,
 		"added/p_test.go": "package p\n\nimport \"testing\"\n\nvar nil = 1\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tt.Fatal(nil)\n\t}\n}\n",
-		"used/p.go":       "package p\n\nfunc F(xs []int) bool { return cap(xs) == 0 }\n",
-		"used/p_test.go":  "package p\n\nimport \"testing\"\n\nfunc cap(xs []int) int { return 0 }\n\nfunc TestF(t *testing.T) {\n\tif !F(make([]int, 1)) {\n\t\tt.Fatal(\"the package's cap\")\n\t}\n}\n",
+		// The package's code uses cap, which is the test file's in the test
+		// binary: Empty and the variable are left, F is not.
+		"used/p.go": "package p\n\nvar Room = cap(make([]int, 2)) + 1\n\nfunc Empty(xs []int) bool { return cap(xs) == 0 }\n\n" + fn,
+		"used/p_test.go": "package p\n\nimport \"testing\"\n\nfunc cap(xs []int) int { return 0 }\n\n" +
+			"func TestF(t *testing.T) {\n\tif !Empty(make([]int, 1)) || Room != 1 || F(1) {\n\t\tt.Fatal(\"the package's cap\", Room)\n\t}\n}\n",
+		// The package's code uses min, whose mutant is max: the test file's
+		// in the test binary, which no mutant may have. Low is mutated.
+		"other/p.go": "package p\n\nfunc Low(a, b int) int { return min(a, b) + 1 }\n\n" + fn,
+		"other/p_test.go": "package p\n\nimport \"testing\"\n\nfunc max() int { return 9 }\n\n" +
+			"func TestF(t *testing.T) {\n\tif Low(1, 2) != 2 || F(1) || max() != 9 {\n\t\tt.Fatal(\"Low\")\n\t}\n}\n",
 	})
 	res := run(t, dir, nil)
-	left := map[string]string{"added": "nil", "used": "cap"}
+	want := map[string]string{"side": Survived, "used": Killed, "other": Killed}
+	low := false
 	for _, m := range res.Mutants {
 		pkg, _, _ := strings.Cut(m.File, "/")
+		low = low || pkg == "other" && m.Func == "Low"
 		switch {
-		case left[pkg] != "":
-			t.Errorf("%s is mutated: %s %s", pkg, m.Mutator, m.Replacement)
-		case m.Mutator == "EqualityOperator" && m.Replacement == "x != 0" && m.Status != Survived:
-			t.Errorf("side, x != 0: %s/%s, want Survived (go test passes)", m.Status, m.Reason)
+		case pkg == "added":
+			t.Errorf("added is mutated: %s %s", m.Mutator, m.Replacement)
+		case pkg == "other" && strings.Contains(m.Replacement, "max"):
+			t.Errorf("other: a mutant has max, the test file's: %s %s", m.Mutator, m.Replacement)
+		case pkg == "used" && m.Func != "F":
+			t.Errorf("used: %s, whose code uses cap, is mutated: %s %s", m.Func, m.Mutator, m.Replacement)
+		case m.Mutator == "EqualityOperator" && m.Replacement == "x != 0":
+			if m.Status != want[pkg] {
+				t.Errorf("%s, x != 0: %s/%s, want %s (as go test)", pkg, m.Status, m.Reason, want[pkg])
+			}
+			delete(want, pkg)
 		}
 	}
-	find(t, res, "F", "EqualityOperator", "x != 0")
-	if len(res.Warnings) != len(left) {
+	if len(want) != 0 {
+		t.Errorf("no mutant x != 0 in %v", want)
+	}
+	if !low {
+		t.Error("other: Low, whose code uses no name the test files declare, is not mutated")
+	}
+	if len(res.Warnings) != 2 {
 		t.Errorf("warnings %q", res.Warnings)
 	}
-	for pkg, name := range left {
-		want := "example.com/m/" + pkg + ": not mutated: its test files declare " + name + ","
-		if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
-			t.Errorf("no warning %q in %q", want, res.Warnings)
+	for _, w := range []string{
+		"example.com/m/added: not mutated: its test files declare nil,",
+		"example.com/m/used: its test files declare cap: the functions and variables whose code uses it are not mutated",
+	} {
+		if !slices.ContainsFunc(res.Warnings, func(got string) bool { return strings.HasPrefix(got, w) }) {
+			t.Errorf("no warning %q in %q", w, res.Warnings)
 		}
 	}
 }
