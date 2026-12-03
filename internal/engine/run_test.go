@@ -1239,6 +1239,98 @@ func TestQuietChild(t *testing.T) {
 	}
 }
 
+// TestQuietChildDryRun: the dry run of a binary whose tests may have
+// started a command that could not say it ran is made again at every run
+// (BinaryState.Children), as one whose command left records is; not one
+// whose tests opened only files that cannot be executed.
+func TestQuietChildDryRun(t *testing.T) {
+	for _, c := range []struct {
+		opened string
+		again  bool
+	}{{"calc/tool.sh", true}, {"calc/data.txt", runtime.GOOS == "windows"}} {
+		cli := &fakePkg{src: map[string]string{"cli.go": "package cli\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n"}}
+		p := calc()
+		p.links = []string{"cli"}
+		f := newFake(t, map[string]*fakePkg{"calc": p, "cli": cli})
+		f.write("calc/data.txt", "a")
+		f.write("calc/tool.sh", "#!/bin/sh\n")
+		if err := os.Chmod(filepath.Join(f.root, "calc", "tool.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.dryOpens = []string{c.opened}
+		f.mustRun(nil)
+		f.mustRun(nil)
+		if got := len(f.ran("dry")) > 0; got != c.again {
+			t.Errorf("the tests opened %s: dry run again %v, want %v", c.opened, got, c.again)
+		}
+	}
+}
+
+// TestSysCommands: where a binary can start commands and an instrumented
+// package cannot give the runtime the system calls, the module's commands
+// get a file with the call of Sys through the overlay: those go list ./...
+// names that are not instrumented, have no tests and no file of that name.
+// Elsewhere go list is not asked.
+func TestSysCommands(t *testing.T) {
+	command := func(more map[string]string) *fakePkg {
+		src := map[string]string{"main.go": "package main\n\nfunc main() {}\n"}
+		maps.Copy(src, more)
+		return &fakePkg{src: src}
+	}
+	sysFiles := func(f *fakeModule) []string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var overlay struct{ Replace map[string]string }
+		if err := json.Unmarshal(b, &overlay); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for k, v := range overlay.Replace {
+			if filepath.Base(k) != "zz_gomutator_sys.go" {
+				continue
+			}
+			rel, _ := filepath.Rel(f.root, k)
+			got = append(got, filepath.ToSlash(rel))
+			if src, err := os.ReadFile(v); err != nil || string(src) != string(instrument.SysFile(fakeModPath+"/gomutatorrt")) {
+				t.Errorf("%s: %v\n%s", rel, err, src)
+			}
+		}
+		slices.Sort(got)
+		return got
+	}
+	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,Deps,Module"
+	pkgs := func(links ...string) map[string]*fakePkg {
+		p := calc()
+		p.links = links
+		return map[string]*fakePkg{
+			"calc":        p,
+			"cli":         {src: map[string]string{"cli.go": "package cli\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n"}},
+			"tool/main":   command(nil),
+			"other/main":  command(nil),
+			"tested/main": command(map[string]string{"main_test.go": "package main\n"}),
+			"own/main":    command(map[string]string{"zz_gomutator_sys.go": "package main\n"}),
+			"lib":         {src: map[string]string{"lib.go": "package lib\n"}},
+		}
+	}
+	f := newFake(t, pkgs("cli"))
+	f.mustRun(func(c *Config) { c.Patterns, c.Tags = []string{"./calc", "./other/main"}, "it" })
+	if got := sysFiles(f); fmt.Sprint(got) != "[tool/main/zz_gomutator_sys.go]" {
+		t.Errorf("commands with the call of Sys added: %v", got)
+	}
+	if got := f.flagged(list); fmt.Sprint(got) != "["+list+" -tags it ./...]" {
+		t.Errorf("go list for the commands: %v", got)
+	}
+	// No binary that can start a command: nothing asked, nothing added.
+	g := newFake(t, pkgs())
+	g.mustRun(func(c *Config) { c.Patterns = []string{"./calc"} })
+	if got, asked := sysFiles(g), g.flagged(list); len(got) != 0 || len(asked) != 0 {
+		t.Errorf("no binary can start a command: files %v, go list %v", got, asked)
+	}
+}
+
 // TestPanicRecorded: a mutant that makes a test panic is decided by runs
 // that end at the panic, as go test does (PanicMark); the runtime writes
 // the test log out first (DyingMark), so the runs' records hold what they

@@ -65,6 +65,7 @@ type fakeModule struct {
 	reads     func(m instrument.Mutant) []string
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
+	dryOpens  []string // files the dry run's test log says the tests opened
 	// exits returns the code mutant m's runs exit with in their first test,
 	// before m.Run() returns and writes the test log out (2: a panic, 1:
 	// os.Exit), or 0 for runs that get there; a panic follows a test that
@@ -535,7 +536,11 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		return &procResult{exit: -1, err: err}
 	case getenv("GOMUTATOR_MODE") == "dry":
 		f.record("dry " + rel)
-		f.testLog(args, "")
+		var opened strings.Builder
+		for _, p := range f.dryOpens {
+			opened.WriteString("open " + filepath.Join(f.root, p) + "\n")
+		}
+		f.testLog(args, opened.String())
 		if err := f.dry(e, rel, run, getenv("GOMUTATOR_OUT")); err != nil {
 			f.t.Error(err)
 		}
