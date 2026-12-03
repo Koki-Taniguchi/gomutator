@@ -305,6 +305,16 @@ what `golang.org/x/tools/go/packages` does internally.
   (`#include "../x.h"`) does not.
   Nor, with a warning, are packages with a Go file whose name holds a line
   break, which the records of the runs (lines) cannot name.
+- A `//go:embed` pattern that takes in a file gomutator adds or replaces for
+  the runs stops the run, with the package, the pattern and the file: the
+  tests would find embedded what `go test` does not embed. That is `*.go` or
+  `*` in a tested package (its test files are built from instrumented
+  copies, beside `zz_gomutator_host_test.go` and
+  `zz_gomutator_main_test.go`), `all:*` there (the `_gomutatorhost`
+  directory too), a directory that holds a tested package, a pattern that
+  matches `0!gomutator.go` in a mutated package or the `gomutatorrt`
+  directory in the module's root. Name the files to embed in the pattern, or
+  leave the package out of the run.
 - A command the tests build from the module with `go build` or `go run`
   contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
   counts for the test that started it (a test binary that links no package

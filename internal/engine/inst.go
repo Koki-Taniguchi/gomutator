@@ -104,7 +104,10 @@ func (e *engine) instrument(ctx context.Context) error {
 		return err
 	}
 	e.indexScopes()
-	return e.writeOverlay()
+	if err := e.writeOverlay(); err != nil {
+		return err
+	}
+	return e.ownEmbedded(ctx)
 }
 
 func (e *engine) targetCount() int {

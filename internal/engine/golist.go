@@ -33,6 +33,10 @@ type listPkg struct {
 	EmbedFiles      []string
 	TestEmbedFiles  []string
 	XTestEmbedFiles []string
+	// The patterns of the three, asked for under the overlay (ownEmbedded).
+	EmbedPatterns      []string
+	TestEmbedPatterns  []string
+	XTestEmbedPatterns []string
 	// What else the build compiles or links (otherFiles).
 	CFiles       []string
 	CXXFiles     []string
