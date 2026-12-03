@@ -457,12 +457,14 @@ func TestFileKeyQuoted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: rel, Src: []byte(src), AST: f}}}, &Options{RTImport: rtImport, Module: "example.com/m"})[0]
-	if _, err := parser.ParseFile(token.NewFileSet(), "out.go", res.Out, 0); err != nil {
-		t.Errorf("instrumented file does not parse: %v\n%s", err, res.Out)
+	results, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: rel, Src: []byte(src), AST: f}}}, &Options{RTImport: rtImport, Module: "example.com/m"})
+	for name, out := range map[string][]byte{"out.go": results[0].Out, "decls.go": decls} {
+		if _, err := parser.ParseFile(token.NewFileSet(), name, out, 0); err != nil {
+			t.Errorf("%s does not parse: %v\n%s", name, err, out)
+		}
 	}
-	if !strings.Contains(string(res.Out), "rt.File{Key: "+strconv.Quote(rel)+", ") {
-		t.Errorf("no variable of the file %q:\n%s", rel, res.Out)
+	if !strings.Contains(string(decls), "rt.File{Key: "+strconv.Quote(rel)+", ") {
+		t.Errorf("no variable of the file %q:\n%s", rel, decls)
 	}
 }
 

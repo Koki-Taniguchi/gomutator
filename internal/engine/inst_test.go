@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,6 +313,84 @@ func TestGivesSys(t *testing.T) {
 	} {
 		if got := givesSys(&c.p); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// goTakes says whether the go command takes a Go file of this name as one
+// of a package's: not the names that start with "_" or "." (go/build), and
+// no ASCII first character but a letter or a digit (cmd/go/internal/load,
+// SafeArg).
+func goTakes(name string) bool {
+	c := name[0]
+	return '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || c >= 0x80
+}
+
+// TestDeclsName: the file of the files' variables sorts before every Go
+// file of the directory the go command takes, those the build here leaves
+// out too, and is one it takes. Spliced into the first file of the build
+// here, the variables were missing from a build for another system, which
+// has another first file: a test that built its package for one failed.
+func TestDeclsName(t *testing.T) {
+	check := func(names []string) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := declsName(dir)
+		if err != nil {
+			return "", err
+		}
+		if !goTakes(got) || !strings.HasSuffix(got, ".go") || strings.HasSuffix(got, "_test.go") || strings.Contains(got, "_") {
+			t.Errorf("%q: %q is not a file of the package in every build", names, got)
+		}
+		for _, n := range names {
+			if strings.HasSuffix(n, ".go") && goTakes(n) && got >= n {
+				t.Errorf("%q: %q does not sort before %q", names, got, n)
+			}
+		}
+		return got, nil
+	}
+	for _, c := range []struct {
+		names []string
+		want  string // "": no name
+	}{
+		{[]string{"a.go", "b_test.go"}, "0!gomutator.go"},
+		{[]string{"0.go", "00_x.go", "0_a.go", "0-b.go", "1.go", "A.go"}, "0!gomutator.go"},
+		{[]string{"0!x.go"}, "0!!gomutator.go"},
+		{[]string{"0!!gomutator.go", "0!a_linux.go", "0!b_test.go"}, "0!!!gomutator.go"},
+		{[]string{"0!notes.txt", "0!!x.s", "a.go"}, "0!gomutator.go"},          // no Go files
+		{[]string{"!x.go", "#y.go", "_0!!z.go", ".0!!w.go"}, "0!gomutator.go"}, // none the go command takes
+		{[]string{"0 x.go"}, ""},
+		{[]string{"0!\tx.go", "a.go"}, ""},
+	} {
+		got, err := check(c.names)
+		if got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%q: %q, %v, want %q", c.names, got, err, c.want)
+		}
+	}
+	// Any names: a name, before all of them, unless one of them leaves no
+	// room ("0", any number of "!", then a character before "!").
+	r := rand.New(rand.NewPCG(11, 4))
+	const chars = "0!! #-.9A_az\t\u00e9"
+	for range 300 {
+		var names []string
+		noRoom := false
+		for range 1 + r.IntN(4) {
+			var b strings.Builder
+			for range 1 + r.IntN(4) {
+				b.WriteRune([]rune(chars)[r.IntN(len([]rune(chars)))])
+			}
+			n := b.String() + []string{".go", "_test.go", "_linux.go", ".txt"}[r.IntN(4)]
+			names = append(names, n)
+			rest := strings.TrimLeft(strings.TrimPrefix(n, "0"), "!")
+			noRoom = noRoom || strings.HasSuffix(n, ".go") && n[0] == '0' && rest[0] < '!'
+		}
+		if _, err := check(names); (err != nil) != noRoom {
+			t.Errorf("%q: %v, no room %v", names, err, noRoom)
 		}
 	}
 }

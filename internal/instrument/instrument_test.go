@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
+	"path"
+	"sync"
 )
 
 const rtImport = "example.com/m/gomutatorrt"
@@ -53,6 +55,25 @@ func newInfo() *types.Info {
 	}
 }
 
+// fileDecls has, for the text of an instrumented file, the file of its
+// package's variables (Instrument's second result), which a build of the
+// text needs beside it, as the package's first file.
+var fileDecls sync.Map
+
+// declsName is the name the tests give that file: before the others.
+const declsName = "0!gomutator.go"
+
+// withDecls adds to files, a module's by their paths, the files of the
+// variables of the instrumented files among them.
+func withDecls(files map[string]string) map[string]string {
+	for name, text := range files {
+		if d, ok := fileDecls.Load(text); ok {
+			files[path.Join(path.Dir(name), declsName)] = string(d.([]byte))
+		}
+	}
+	return files
+}
+
 // instrumentSrc type-checks src as package p, instruments it and checks that
 // the output type-checks too.
 func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
@@ -76,17 +97,23 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if opts.Module == "" {
 		opts.Module = "example.com/m"
 	}
-	res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)[0]
+	results, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)
+	res := results[0]
+	fileDecls.Store(string(res.Out), decls)
 
 	fset2 := token.NewFileSet()
 	f2, err := parser.ParseFile(fset2, "p/p.go", res.Out, 0)
 	if err != nil {
 		t.Fatalf("instrumented output does not parse: %v\n%s", err, res.Out)
 	}
+	d2, err := parser.ParseFile(fset2, "p/"+declsName, decls, 0)
+	if err != nil {
+		t.Fatalf("the file of the variables does not parse: %v\n%s", err, decls)
+	}
 	im2 := &testImporter{fset: fset2, std: importer.Default()}
 	conf2 := types.Config{Importer: im2}
-	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{f2}, nil); err != nil {
-		t.Fatalf("instrumented output does not type-check: %v\n%s", err, res.Out)
+	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{d2, f2}, nil); err != nil {
+		t.Fatalf("instrumented output does not type-check: %v\n%s\n%s", err, decls, res.Out)
 	}
 	// The uninstrumented copies of the functions follow the line that uses
 	// the runtime's import.
@@ -1297,7 +1324,8 @@ func TestDisabledSites(t *testing.T) {
 			t.Fatalf("local indices %v", locals)
 		}
 	}
-	if compileErrors == 0 || !strings.Contains(string(res.Out), "}\nvar _ *_gmrt.File\n") || !strings.Contains(string(res.Out), fmt.Sprintf(`_gmrt.File{Key: "p/p.go", Mutants: %d, `, len(locals))) {
+	decls, _ := fileDecls.Load(string(res.Out))
+	if compileErrors == 0 || !strings.Contains(string(res.Out), "}\nvar _ *_gmrt.File\n") || !strings.Contains(string(decls.([]byte)), fmt.Sprintf(`_gmrt.File{Key: "p/p.go", Mutants: %d, `, len(locals))) {
 		t.Errorf("%d compile errors, output:\n%s", compileErrors, res.Out)
 	}
 }

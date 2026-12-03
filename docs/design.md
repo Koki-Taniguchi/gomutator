@@ -123,9 +123,17 @@ declared first):
   `os.runtime_args`, by `//go:linkname`) at its first use.
 - A file's record (`File{Key, Mutants, Scopes}`) is a variable that needs no
   code, and joins the runtime's list when the file's code first runs. The
-  records of all the files are declared in the package's first file, after
-  its imports: before every variable of the package, waiting for none, they
-  leave the others in their order (`front_kept`). Since the runtime only
+  records of all the files are declared in a file of their own, which the
+  overlay adds to the package under a name that sorts before every Go file
+  of its directory (`0!gomutator.go`; `declsName`): the go command gives the
+  compiler a package's files sorted by name, so they are declared before
+  every variable of the package and, waiting for none, leave the others in
+  their order (`front_kept`). The file is in every build of the package: one
+  for another system or other tags, which a test may start under the
+  overlay, has other files of the package, and each instrumented file among
+  them still has its record (in the first file of the build gomutator runs,
+  as it was at first, a build that left that file out did not compile).
+  Since the runtime only
   knows the files whose code ran, the engine takes the files a binary links
   from its build (`linkedFiles`).
 - The system calls (to write the records, to exit at the hit limit) are given

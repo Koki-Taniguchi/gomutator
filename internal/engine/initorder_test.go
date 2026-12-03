@@ -103,9 +103,12 @@ func initOrderModule(seed uint64) (files map[string]string, dirs []string) {
 				b = "package " + n + "\n\nimport \"example.com/m/trace\"\n\nvar C = trace.Add(\"" + dir + ".C\")\n\nfunc viaB() string { return C[:0] }\n\nfunc init() { trace.Add(\"" + dir + ".init2\") }\n"
 			}
 		}
-		files[dir+"/a.go"] = a
+		// The file of the files' variables is the first whatever the names
+		// (declsName): the least the go command takes start with "0".
+		names := [][2]string{{"a.go", "b.go"}, {"0.go", "00.go"}, {"0-a.go", "0_b.go"}, {"0!a.go", "0!b.go"}}[r.IntN(4)]
+		files[dir+"/"+names[0]] = a
 		if two {
-			files[dir+"/b.go"] = b
+			files[dir+"/"+names[1]] = b
 		}
 
 		dump := "func TestDump(t *testing.T) {\n\tif dir := os.Getenv(\"ORDER_OUT\"); dir != \"\" {\n" +

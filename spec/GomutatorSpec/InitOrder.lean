@@ -39,7 +39,9 @@ declarations. What gomutator adds, and why the order of the rest is kept:
   that package's (`TestHostSortsFirst`): `host_kept`.
 * The variables of the instrumented files, and the call of `Sys`: they wait
   for nothing and are declared before every variable of the package
-  (`front_kept`). Declared anywhere else, a variable that waits for one of
+  (`front_kept`), in a file of their own whose name sorts before those of
+  the package's files (`declsName`). Declared anywhere else, a variable that
+  waits for one of
   them lets a later one go first (`late_changes`).
 
 `TestInitOrderKept` (the type checker's order of the variables) and

@@ -1915,7 +1915,11 @@ func TestOverlayReplaces(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
+		// Each instrumented package has the file of its files' variables,
+		// which the overlay adds as its first.
+		"base/0!gomutator.go .gomutator/overlay/base/0!gomutator.go",
 		"base/base.go .gomutator/overlay/base/base.go",
+		"calc/0!gomutator.go .gomutator/overlay/calc/0!gomutator.go",
 		// The host of each tested package is one file, and the file of its
 		// external test package that imports it is the package's own.
 		"calc/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
@@ -1924,6 +1928,7 @@ func TestOverlayReplaces(t *testing.T) {
 		"calc/zz_gomutator_host_test.go .gomutator/overlay/calc/zz_gomutator_host_test.go",
 		"calc/zz_gomutator_main_test.go .gomutator/overlay/calc/zz_gomutator_main_test.go",
 		"gomutatorrt/rt.go .gomutator/overlay/gomutatorrt/rt.go",
+		"tm/0!gomutator.go .gomutator/overlay/tm/0!gomutator.go",
 		"tm/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
 		"tm/tm.go .gomutator/overlay/tm/tm.go",
 		"tm/tm_test.go .gomutator/overlay/tm/tm_test.go",

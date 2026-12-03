@@ -2299,6 +2299,51 @@ func TestCommandsWithoutSys(t *testing.T) {
 	}
 }
 
+// TestChildBuildsForAnotherSystem: a test that builds its package for
+// another system, or with other tags, builds it under the overlay, with
+// other files of the package: the instrumented files of that build have
+// what they use, the files' variables and the call of Sys, which are in a
+// file every build has (declsName). In the first file of the build here,
+// they were missing from a build that leaves that file out, and the test
+// failed before any mutant.
+func TestChildBuildsForAnotherSystem(t *testing.T) {
+	endToEnd(t)
+	others := []string{"linux", "windows"}
+	if i := slices.Index(others, runtime.GOOS); i >= 0 {
+		others[i] = "darwin"
+	}
+	files := map[string]string{
+		// Before b.go in the build here, and in no other.
+		"p/a_" + runtime.GOOS + ".go": "package p\n\nfunc Sep() string { return \"here\" }\n",
+		"p/b.go":                      "package p\n\nimport \"os\"\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Home() string { return os.Getenv(\"HOME\") + Sep() }\n",
+		"p/p_test.go": "package p\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+			"func TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(Add(1, 2))\n\t}\n}\n\n" +
+			"func TestBuilds(t *testing.T) {\n\tfor _, sys := range []string{\"" + strings.Join(others, "\", \"") + "\"} {\n" +
+			"\t\tcmd := exec.Command(\"go\", \"build\", \".\")\n\t\tcmd.Env = append(os.Environ(), \"GOOS=\"+sys, \"GOARCH=amd64\", \"CGO_ENABLED=0\")\n" +
+			"\t\tif out, err := cmd.CombinedOutput(); err != nil {\n\t\t\tt.Errorf(\"%s: %v\\n%s\", sys, err, out)\n\t\t}\n\t}\n}\n",
+	}
+	for _, sys := range others {
+		files["p/a_"+sys+".go"] = "package p\n\nfunc Sep() string { return \"" + sys + "\" }\n"
+	}
+	// Other tags, and the program run: a.go, the first file here, is not in
+	// the build with the tag (Codex review 23, 9).
+	files["q/a.go"] = "//go:build !custom\n\npackage q\n\nfunc Kind() string { return \"plain\" }\n"
+	files["q/m.go"] = "//go:build custom\n\npackage q\n\nfunc Kind() string { return \"custom\" }\n"
+	files["q/z.go"] = "package q\n\nfunc Twice(n int) int { return n * 2 }\n"
+	files["q/app/main.go"] = "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/q\"\n)\n\nfunc main() { fmt.Print(q.Kind(), q.Twice(4)) }\n"
+	files["q/q_test.go"] = "package q\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+		"func TestCustom(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \"-tags\", \"custom\", \"./app\").CombinedOutput()\n" +
+		"\tif err != nil || string(out) != \"custom8\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n"
+	dir := module(t, files)
+	res := run(t, dir, func(c *Config) { c.Patterns = []string{"./p", "./q"} })
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("a + b -> a - b: %s/%s, want Killed", m.Status, m.Reason)
+	}
+	if m := find(t, res, "Twice", "ArithmeticOperator", "n / 2"); m.Status != Killed || fmt.Sprint(m.KilledBy) != "[example.com/m/q#TestCustom]" {
+		t.Errorf("n * 2 -> n / 2, which the program built with the tag reaches: %s/%s, killed by %v", m.Status, m.Reason, m.KilledBy)
+	}
+}
+
 // TestLogicalLeftOperandLeftOut: && and || with the right operand alone
 // leave the left one out: its side effect, or its panic, which a test
 // checks, kills the mutant, though the values agree.

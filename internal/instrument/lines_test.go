@@ -140,12 +140,12 @@ func main() {
 }
 `
 	dir := t.TempDir()
-	for name, text := range map[string]string{
+	for name, text := range withDecls(map[string]string{
 		"go.mod":            "module example.com/m\n\ngo 1.27\n",
 		"p/p.go":            string(res.Out),
 		"gomutatorrt/rt.go": rtsrc.Source(),
 		"main.go":           main,
-	} {
+	}) {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

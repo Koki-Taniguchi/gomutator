@@ -526,7 +526,7 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := Instrument(&Package{
+	results, decls := Instrument(&Package{
 		Fset:  fset,
 		Types: pPkg,
 		Info:  info,
@@ -540,10 +540,11 @@ func main() {
 		t.Fatal("expected mutants in p/x.go")
 	}
 	instrumented := buildProgram(t, map[string]string{
-		"dep/dep.go": depSrc,
-		"p/decl.go":  string(results[0].Out), // the first file declares every file's variable
-		"p/x.go":     string(res.Out),
-		"main.go":    mainSrc,
+		"dep/dep.go":     depSrc,
+		"p/decl.go":      string(results[0].Out),
+		"p/x.go":         string(res.Out),
+		"p/" + declsName: string(decls),
+		"main.go":        mainSrc,
 	})
 	src := []byte(xSrc)
 	at := func(line, col int) int {

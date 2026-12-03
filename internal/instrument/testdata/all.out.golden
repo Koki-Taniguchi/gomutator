@@ -3,7 +3,7 @@ package p; import (_gmrt "example.com/m/gomutatorrt")
 import (
 	"errors"
 	"strings"
-); var _gmF_c012fed3 = _gmrt.File{Key: "p/p.go", Mutants: 237, Scopes: 19}
+)
 
 const limit = 3
 

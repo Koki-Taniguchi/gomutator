@@ -12,7 +12,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,7 +134,6 @@ type FileResult struct {
 	shift  int
 	ranges []outRange
 	decl   string // the declaration of the file's variable
-	declAt int    // where in Out a declaration can go: after the imports
 }
 
 // outRange is where a site's instrumented text is in Out (before the shift),
@@ -190,18 +188,19 @@ func offsetOf(b []byte, line, col int) int {
 // package's variables, and the packages, as it is without it:
 //
 //   - The variables of the files (the runtime's File) need no code to
-//     initialize, and are all declared in the first file, before every
-//     other declaration of the package. Go initializes the variable that
-//     is ready and declared first, and a variable whose initialization
-//     calls a function waits for the ones the function uses: declared
-//     after it, or in a later file, a file's variable would let a variable
-//     that does not wait for it go first.
+//     initialize, and are all declared in a file of their own, the second
+//     result, which the caller names so that it is the package's first:
+//     before every other declaration of the package. Go initializes the
+//     variable that is ready and declared first, and a variable whose
+//     initialization calls a function waits for the ones the function
+//     uses: declared after it, or in a later file, a file's variable would
+//     let a variable that does not wait for it go first.
 //   - The runtime has nothing to initialize, nor do its imports: importing
 //     it adds nothing to wait for (see package rtsrc).
 //   - With opts.Sys, the first of the package's variables is the call that
 //     gives the runtime the system calls, through an import of syscall:
 //     the package imports it already, and waits for nothing more.
-func Instrument(pkg *Package, opts *Options) []*FileResult {
+func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls []byte) {
 	cs := make([]*collector, len(pkg.Files))
 	for i, f := range pkg.Files {
 		cs[i] = newCollector(pkg, f, opts)
@@ -221,22 +220,29 @@ func Instrument(pkg *Package, opts *Options) []*FileResult {
 		}
 	}
 	var out []*FileResult
-	var decls strings.Builder
 	for i, f := range pkg.Files {
-		r := instrumentFile(f, opts, cs[i], i == 0)
-		out = append(out, r)
-		// In the first file, which has its own name for the runtime.
-		decls.WriteString("; var " + cs[i].pfx + "F_" + cs[i].tag + " = " + cs[0].pfx + "rt." + r.decl)
+		out = append(out, instrumentFile(f, opts, cs[i]))
 	}
-	if len(out) > 0 {
-		first, d := out[0], decls.String()
-		if opts.Sys {
-			d = "; var _ = " + cs[0].pfx + "rt.Sys(" + sysArgs(cs[0].pfx+"sys") + ")" + d
-		}
-		first.Out = slices.Concat(first.Out[:first.declAt], []byte(d), first.Out[first.declAt:])
-		first.shift += len(d)
+	if len(out) == 0 {
+		return nil, nil
 	}
-	return out
+	// The files' variables, and before them the call that gives the runtime
+	// the system calls, in a file of their own: the engine names it so that
+	// it is the package's first in every build (one for another system
+	// leaves out some of the package's files, never this one), and its
+	// variables, which wait for nothing, are declared before all the others.
+	rt := cs[0].pfx + "rt" // no name of the package: its first file imports the runtime by it
+	var d strings.Builder
+	d.WriteString("package " + pkg.Types.Name() + "\n\nimport " + rt + " " + strconv.Quote(opts.RTImport) + "\n")
+	if opts.Sys {
+		sys := cs[0].pfx + "sys"
+		d.WriteString("import " + sys + " \"syscall\"\n\nvar _ = " + rt + ".Sys(" + sysArgs(sys) + ")\n")
+	}
+	d.WriteString("\n")
+	for i, r := range out {
+		d.WriteString("var " + cs[i].pfx + "F_" + cs[i].tag + " = " + rt + "." + r.decl + "\n")
+	}
+	return out, []byte(d.String())
 }
 
 // sysArgs are the arguments of the runtime's Sys, with the functions of
@@ -271,7 +277,7 @@ func hashKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-func instrumentFile(f *SourceFile, opts *Options, c *collector, first bool) *FileResult {
+func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	res := &FileResult{Rel: f.Rel, Tag: c.tag, DeclHash: c.declHash()}
 	res.Scopes = c.scopes
 
@@ -333,20 +339,10 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector, first bool) *Fil
 	r.emit(0, len(f.Src), -1)
 	body := r.buf.Bytes()
 
-	// Imports go on the package clause's line; the files' variables after
-	// the first file's imports, on the last one's line (Instrument).
+	// Imports go on the package clause's line.
 	at := c.fileOff(f.AST.Name.End())
-	declAt := at
-	for _, d := range f.AST.Decls {
-		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
-			declAt = c.fileOff(gd.End())
-		}
-	}
 	var hdr strings.Builder
 	hdr.WriteString("; import (" + c.pfx + "rt \"" + opts.RTImport + "\"")
-	if first && opts.Sys {
-		hdr.WriteString("; " + c.pfx + "sys \"syscall\"")
-	}
 	for _, p := range c.aliasOrder {
 		if r.usedAliases[p] {
 			hdr.WriteString("; " + c.aliases[p] + " \"" + p + "\"")
@@ -366,6 +362,5 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector, first bool) *Fil
 	res.shift = hdr.Len()
 	res.ranges = r.ranges
 	res.decl = "File{Key: " + strconv.Quote(f.Rel) + ", Mutants: " + itoa(n) + ", Scopes: " + itoa(c.probes) + "}"
-	res.declAt = declAt + hdr.Len()
 	return res
 }

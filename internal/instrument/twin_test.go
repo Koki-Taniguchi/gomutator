@@ -130,7 +130,7 @@ func buildProgram(t *testing.T, files map[string]string) func(env ...string) (st
 	dir := t.TempDir()
 	files["go.mod"] = "module example.com/m\n\ngo 1.27\n"
 	files["gomutatorrt/rt.go"] = rtsrc.Source()
-	for name, text := range files {
+	for name, text := range withDecls(files) {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

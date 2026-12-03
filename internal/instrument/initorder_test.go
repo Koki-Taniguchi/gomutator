@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/quick"
@@ -77,6 +78,9 @@ func (g *initOrderGen) gen() []string {
 	return srcs
 }
 
+// fileVar matches the variable of an instrumented file.
+var fileVar = regexp.MustCompile(`\b_gm\w*F_[0-9a-f]{8}\b`)
+
 // initOrder type-checks the files of a package and returns the order in
 // which Go initializes its variables (the compiler's is the type checker's),
 // as the initializers' texts, with the package and its files.
@@ -111,8 +115,8 @@ func initOrder(t *testing.T, fset *token.FileSet, im types.Importer, names []str
 // var_order_kept): Go takes, again and again, the first variable declared
 // that waits for none, and a variable waits for those the functions it
 // calls use. The files' variables wait for nothing and are declared before
-// every variable of the package, in its first file; so is the call that
-// gives the runtime the system calls (Sys).
+// every variable of the package, in a file of their own that is its first;
+// so is the call that gives the runtime the system calls (Sys).
 //
 // A file's variable declared at the end of its file, as it was, let a
 // variable declared after one that called a function of the file go first.
@@ -131,14 +135,24 @@ func TestInitOrderKept(t *testing.T) {
 		for i := range srcs {
 			sf = append(sf, &SourceFile{Rel: names[i], Src: in[i], AST: files[i]})
 		}
-		res := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: sf}, &Options{RTImport: rtImport, Module: "example.com/m", Sys: sys})
-		out := make([][]byte, len(res))
+		res, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: sf}, &Options{RTImport: rtImport, Module: "example.com/m", Sys: sys})
+		// As the go command gives them to the compiler, sorted by name:
+		// the file of the variables first.
+		outNames, out := []string{"p/" + declsName}, [][]byte{decls}
 		for i, r := range res {
-			out[i] = r.Out
+			outNames, out = append(outNames, names[i]), append(out, r.Out)
 			mutants += len(r.Mutants)
+			// A build that leaves out other files of the package (one for
+			// another system) has this one with the file of the variables:
+			// its variable is declared there, not in a file of the source.
+			for _, v := range fileVar.FindAllString(string(r.Out), -1) {
+				if !strings.Contains(string(decls), "\nvar "+v+" = ") {
+					t.Errorf("%s uses %s, which the file of the variables does not declare:\n%s", names[i], v, decls)
+				}
+			}
 		}
 		fset2 := token.NewFileSet()
-		got, _, _, _ := initOrder(t, fset2, &testImporter{fset: fset2, std: importer.Default()}, names, out)
+		got, _, _, _ := initOrder(t, fset2, &testImporter{fset: fset2, std: importer.Default()}, outNames, out)
 		// The variables added come first, and wait for nothing: Sys's, then
 		// the files'. The source's follow as they were.
 		added := len(srcs)

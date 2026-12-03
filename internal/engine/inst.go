@@ -53,6 +53,11 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
+		var err error
+		if d.declsName, err = declsName(d.list.Dir); err != nil {
+			return err
+		}
+		parts = append(parts, "decls", d.declsName) // a file of the directory that no build here has can change it
 		parts = append(parts, "sys", strconv.FormatBool(slices.Contains(d.list.Deps, "syscall")), "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
@@ -269,7 +274,7 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
 	opts.Sys = givesSys(d.list)
-	results := instrument.Instrument(tpkg, opts)
+	results, decls := instrument.Instrument(tpkg, opts)
 	d.files, d.initHash = nil, instrument.InitOrderHash(tpkg)
 	for _, r := range results {
 		out := overlayFile(r.Rel)
@@ -278,7 +283,51 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 		}
 		d.files = append(d.files, &FileState{Rel: r.Rel, Tag: r.Tag, DeclHash: r.DeclHash, Mutants: r.Mutants, Scopes: r.Scopes, Out: out, result: r})
 	}
+	if decls != nil {
+		// The files' variables: a file the overlay adds to the package, with
+		// no mutants and no source.
+		rel := e.rel(filepath.Join(d.list.Dir, d.declsName))
+		out := overlayFile(rel)
+		if err := e.writeCache(out, decls); err != nil {
+			return err
+		}
+		d.files = append(d.files, &FileState{Rel: rel, Out: out, result: &instrument.FileResult{Rel: rel}})
+	}
 	return nil
+}
+
+// declsName names the file of the variables of a package's instrumented
+// files (instrument.Instrument): before every Go file of the directory dir,
+// those a build leaves out too (another system's, another tag's). The go
+// command gives the compiler a package's files sorted by name, so the file
+// is the package's first in every build, and its variables the first
+// declared: a build for another system, which has other files of the
+// package, has them too.
+//
+// The go command takes no file whose name starts with an ASCII character
+// that is neither a letter nor a digit, and does not see one whose name
+// starts with "_" or "." (cmd/go/internal/load, go/build): the least name
+// starts with "0", and only a name that starts with "0" can sort before one
+// that does. The name is "0", one "!" more than any of those has there, and
+// "gomutator.go".
+func declsName(dir string) (string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	n := 1
+	for _, de := range ents {
+		name := de.Name()
+		if !strings.HasSuffix(name, ".go") || name[0] != '0' {
+			continue
+		}
+		rest := strings.TrimLeft(name[1:], "!")
+		if rest[0] < '!' { // a space, a control character
+			return "", fmt.Errorf("%s: no file name sorts before %q with a character the go command takes: gomutator's file would not be the package's first", dir, name)
+		}
+		n = max(n, len(name)-len(rest))
+	}
+	return "0" + strings.Repeat("!", n) + "gomutator.go", nil
 }
 
 // setPkgState records a target package's instrumentation. Its declaration
