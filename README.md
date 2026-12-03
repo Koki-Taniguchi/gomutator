@@ -178,7 +178,10 @@ mutants there are): accept the reported ones again after an upgrade.
 2. Every mutation site becomes Go that asks the runtime which variant is
    active, e.g. `a + b` becomes a function literal that returns `a - b` when
    its mutant is on. The runtime is a package added to the module through the
-   overlay; test files get calls that tell it which test is running. Lines are
+   overlay, with a second one (`_gomutatorhost`, in the directory of each
+   tested package) for the test binaries; test files get calls that tell it
+   which test is running. The order in which Go initializes the packages and
+   their variables is kept. Lines are
    kept, so line numbers in panics and `runtime.Caller` do not move; the
    function does, for what a site's literal calls (an operand of `&&`):
    `runtime.Caller` there sees `F.func1`, and one frame more, where go test
@@ -308,6 +311,17 @@ what `golang.org/x/tools/go/packages` does internally.
   with mutants runs when the module's code in it imports `os/exec`). A binary built otherwise (a Makefile,
   a container image) does not see them. Tests that run `go vet` or `go list`
   on the module see the instrumented code too.
+- Such a command records what it reaches when it links a mutated package
+  that depends on `syscall` (one that imports `os`, `fmt`, `time`, ...), or
+  when it is one of the module's commands (`go list ./...`) without tests.
+  A command in `testdata`, or one a test writes, that links only mutated
+  packages without `syscall` records nothing: the mutants only it reaches
+  are `NoCoverage`, and the verdicts of tests that start a process are not
+  reused. Name its package among the patterns to have it followed.
+- A package whose external test package (`package p_test`) imports neither
+  `fmt` nor `testing`, directly or not, stops the run: what gomutator adds
+  there would change the order in which the packages are initialized. So
+  does a package with a directory named `_gomutatorhost`.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,

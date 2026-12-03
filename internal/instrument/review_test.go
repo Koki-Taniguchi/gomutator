@@ -442,9 +442,9 @@ func Final(c chan int) int {
 	}
 }
 
-// TestRegisterQuotesPath: the file's path is written into the instrumented
+// TestFileKeyQuoted: the file's path is written into the instrumented
 // file as a Go string: a quote or a line break in a file name is escaped.
-func TestRegisterQuotesPath(t *testing.T) {
+func TestFileKeyQuoted(t *testing.T) {
 	const rel = "p/a\"b\nc.go"
 	src := "package p\n\nfunc F(a, b int) int { return a + b }\n"
 	fset := token.NewFileSet()
@@ -461,8 +461,8 @@ func TestRegisterQuotesPath(t *testing.T) {
 	if _, err := parser.ParseFile(token.NewFileSet(), "out.go", res.Out, 0); err != nil {
 		t.Errorf("instrumented file does not parse: %v\n%s", err, res.Out)
 	}
-	if !strings.Contains(string(res.Out), ".Register("+strconv.Quote(rel)+", ") {
-		t.Errorf("no Register of %q:\n%s", rel, res.Out)
+	if !strings.Contains(string(res.Out), "rt.File{Key: "+strconv.Quote(rel)+", ") {
+		t.Errorf("no variable of the file %q:\n%s", rel, res.Out)
 	}
 }
 

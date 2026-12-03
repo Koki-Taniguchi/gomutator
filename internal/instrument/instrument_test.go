@@ -88,10 +88,14 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{f2}, nil); err != nil {
 		t.Fatalf("instrumented output does not type-check: %v\n%s", err, res.Out)
 	}
-	// The uninstrumented copies of the functions follow the registration line.
+	// The uninstrumented copies of the functions follow the line that uses
+	// the runtime's import.
 	out := string(res.Out)
-	reg := strings.Index(out, ".Register(\"")
-	end := reg + strings.IndexByte(out[reg:], '\n') + 1
+	use := regexp.MustCompile(`\nvar _ \*_gm\w*rt\.File\n`).FindAllStringIndex(out, -1)
+	if use == nil {
+		t.Fatalf("no line that uses the runtime's import:\n%s", out)
+	}
+	end := use[len(use)-1][1]
 	want := strings.Count(src, "\n") + 1
 	if !strings.HasSuffix(src, "\n") {
 		want++ // the line break the file lacks
@@ -1293,7 +1297,7 @@ func TestDisabledSites(t *testing.T) {
 			t.Fatalf("local indices %v", locals)
 		}
 	}
-	if compileErrors == 0 || !strings.Contains(string(res.Out), "}\nvar _gmF_") || !strings.Contains(string(res.Out), fmt.Sprintf(`.Register("p/p.go", %d, `, len(locals))) {
+	if compileErrors == 0 || !strings.Contains(string(res.Out), "}\nvar _ *_gmrt.File\n") || !strings.Contains(string(res.Out), fmt.Sprintf(`_gmrt.File{Key: "p/p.go", Mutants: %d, `, len(locals))) {
 		t.Errorf("%d compile errors, output:\n%s", compileErrors, res.Out)
 	}
 }

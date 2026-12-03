@@ -14,25 +14,42 @@ import (
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
-// TestTestMainPackage: the generated TestMain goes into the package, or the
-// external one when there are only external tests, unless a test named
-// TestMain (TestMain(t *testing.T)) is there.
+// TestTestMainPackage: the generated TestMain goes into the external test
+// package, which is new or imports os and testing already, else into the
+// package's tests if they do, unless a declaration named TestMain
+// (TestMain(t *testing.T)) is there.
 func TestTestMainPackage(t *testing.T) {
 	both := &listPkg{Name: "p", TestGoFiles: []string{"p_test.go"}, XTestGoFiles: []string{"x_test.go"}}
-	only := &listPkg{Name: "p", XTestGoFiles: []string{"x_test.go"}}
+	ext := &listPkg{Name: "p", XTestGoFiles: []string{"x_test.go"}}
+	in := &listPkg{Name: "p", TestGoFiles: []string{"p_test.go"}}
+	none := &listPkg{Name: "p"}
+	all, noOS, noTesting := []string{"fmt", "os", "testing"}, []string{"fmt", "testing"}, []string{"fmt", "os"}
 	for _, c := range []struct {
-		p     *listPkg
-		named [2]bool
-		want  string
+		p           *listPkg
+		deps, xdeps []string
+		named       [2]bool
+		want        string
 	}{
-		{both, [2]bool{}, "p"},
-		{only, [2]bool{}, "p_test"},
-		{both, [2]bool{true, false}, "p_test"},
-		{only, [2]bool{false, true}, "p"},
-		{both, [2]bool{true, true}, ""},
+		{both, all, all, [2]bool{}, "p_test"},
+		{ext, nil, all, [2]bool{}, "p_test"},
+		{in, all, nil, [2]bool{}, "p_test"}, // a new external test package
+		{none, nil, nil, [2]bool{}, "p_test"},
+		{in, noOS, nil, [2]bool{true, false}, "p_test"},
+		{both, all, all, [2]bool{true, false}, "p_test"},
+		{both, all, all, [2]bool{false, true}, "p"},
+		{both, all, noOS, [2]bool{}, "p"},
+		{both, all, noTesting, [2]bool{}, "p"},
+		{both, all, all, [2]bool{true, true}, ""},
+		{both, noOS, noTesting, [2]bool{}, ""},
+		{both, noTesting, all, [2]bool{false, true}, ""},
+		{both, all, noOS, [2]bool{true, false}, ""},
+		{ext, all, noOS, [2]bool{}, ""}, // no test file in the package: none added
+		{ext, nil, all, [2]bool{false, true}, ""},
+		{in, all, nil, [2]bool{false, true}, "p"},
+		{none, all, nil, [2]bool{false, true}, ""},
 	} {
-		if got, ok := testMainPackage(c.p, c.named); got != c.want || ok != (c.want != "") {
-			t.Errorf("%+v %v: %s %v, want %s", c.p, c.named, got, ok, c.want)
+		if got, ok := testMainPackage(c.p, c.deps, c.xdeps, c.named); got != c.want || ok != (c.want != "") {
+			t.Errorf("%+v %v %v %v: %s %v, want %q", c.p, c.deps, c.xdeps, c.named, got, ok, c.want)
 		}
 	}
 }
@@ -270,6 +287,31 @@ func TestStaticTests(t *testing.T) {
 	} {
 		if got := fmt.Sprint(e.staticTests(c.m, c.bin, all)); got != c.want {
 			t.Errorf("%v in %s: %s, want %s", c.m, c.bin, got, c.want)
+		}
+	}
+}
+
+// TestGivesSys: the call of Sys imports syscall. A package that waits for
+// syscall already keeps its place; a package main is the last initialized of
+// the binary it is the main of (Go spec, "Package initialization": a package
+// after its imports), and the packages syscall brings wait for none of the
+// binary's (InitOrder.lean, added_kept). With tests, a test binary links it
+// too, before other packages.
+func TestGivesSys(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		p    listPkg
+		want bool
+	}{
+		{"syscall among the dependencies", listPkg{Name: "p", Deps: []string{"errors", "os", "syscall"}}, true},
+		{"none", listPkg{Name: "p", Deps: []string{"errors", "strings"}}, false},
+		{"a command", listPkg{Name: "main", Deps: []string{"errors"}}, true},
+		{"a command with tests", listPkg{Name: "main", TestGoFiles: []string{"main_test.go"}}, false},
+		{"a command with an external test package", listPkg{Name: "main", XTestGoFiles: []string{"x_test.go"}}, false},
+		{"a command with tests and syscall", listPkg{Name: "main", Deps: []string{"syscall"}, TestGoFiles: []string{"main_test.go"}, XTestGoFiles: []string{"x_test.go"}}, true},
+	} {
+		if got := givesSys(&c.p); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }

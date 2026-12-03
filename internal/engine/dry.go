@@ -114,7 +114,6 @@ type dryTest struct {
 }
 
 type dryResult struct {
-	files     []string
 	tests     map[string]*dryTest
 	order     []string // test names in the order of their records
 	subDurs   map[string]float64
@@ -366,6 +365,8 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	var logged bool
 	dr.reads, logged = e.testLogReads(testLog, d.list.Dir, worker)
 	dr.unlogged = !logged
+	// A command the tests started may have left no records of its own.
+	dr.children = dr.children || d.quietChild && e.startedProcess(testLog, d.list.Dir, worker)
 	return dr, nil
 }
 
@@ -398,9 +399,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			if len(parts) != 3 {
 				return nil, fmt.Errorf("dry run records: malformed record %q", line)
 			}
-			rel := parts[2]
-			dr.files = append(dr.files, rel)
-			ks, ss := e.localKeys(rel)
+			ks, ss := e.localKeys(parts[2])
 			keys = append(keys, ks)
 			scopes = append(scopes, ss)
 			width = append(width, map[int]int{})
@@ -476,6 +475,26 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	}
 	dr.children = len(children) > 0
 	return dr, nil
+}
+
+// linkedFiles returns the instrumented files linked into ip's test binary:
+// those of the instrumented packages it links. The dry run's records name
+// the files whose code ran only (the runtime knows of a file from there:
+// its variable is not registered as the binary starts, which would be
+// initialization the package did not have).
+func (e *engine) linkedFiles(ip string) []string {
+	var rels []string
+	seen := map[string]bool{}
+	for _, dep := range e.testDeps[ip] {
+		dep, _, _ = strings.Cut(dep, " ") // "p [p.test]": p built for the tests
+		if d := e.pkgs[dep]; d != nil && !seen[dep] {
+			seen[dep] = true
+			for _, f := range d.files {
+				rels = append(rels, f.Rel)
+			}
+		}
+	}
+	return rels
 }
 
 // childRecords returns the records of the processes the tests started
@@ -630,7 +649,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	for k := range dr.reads {
 		reads[k] = e.readHash(k)
 	}
-	e.next.Binaries[ip] = &BinaryState{Files: dr.files, Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
+	e.next.Binaries[ip] = &BinaryState{Files: e.linkedFiles(ip), Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
 		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again || dr.unlogged}
 	if dr.partial {
 		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))

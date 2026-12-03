@@ -42,7 +42,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "27" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered; 13: failures to read by their kind (errno), cgo's and the runtime's settings in the key; 14: recover by its type, strict comparability as go/types, no sites around line directives, operand roles apart from replacements; 15: //go:build lines hashed, wrappers in the runtime, m.Run counted by testing.M, tests used as helpers in the support hash; 16: failures from the runtime's records, test logs checked whole, temporary directories by worker, reads through a link and .. as named; 17: panics in tests as go test has them, recovered in a run for the records only, marks apart from file keys; 18: GOFLAGS, go.work, GOROOT and the zone as go and the tests have them, a link's stat error, tests by their declarations' files, one for a name, //go:linkname, bodies hidden by locals, Recover in parenthesized literals; 19: m.Run() unseen decided from the test files (Unseen), not testing.M's count, os.Exit and m.Run values as they are, records final only as main.main gets TestMain's return; 20: runs without -test.failfast once TestMain may have hidden a failure, tests forgotten as they end; 21: no copies of functions that call function values or methods through interfaces, nor of their callers; line directives as the compiler has them; replacements that apply; 22: no run for the records of a panic, the test log written out as go test is about to end at it (DyingMark); 23: reads of .. paths as named, chdir as stat, TMP and TEMP kept, logs go test's cache rejects not whole; killers of the selected tests from the records before m.Run() returned, examples run alone, tests run whole; 24: UnseenMark/ForeignMark/fromMainRun, post-m.Run() testlog, opaque TestMain whole without failfast, range-over-func twins, non-test //go:linkname, GOWORK path & quoted GOFLAGS, raw lineDirective, replacement typing/precedence/uses; 25: panic runs blind, omit -test.run when all tests selected, flag/os.Args/RunTests opaque, vendor content hash, shared-state & coverage-drop whole dry run, Example predecessor WholePkgs, CR/BOM linkname, deterministic temp overlay env:GOFLAGS, Windows env readHash/workerTemp; 26: ForTest test-only mutable dep hashing & scanning, explicit --worker-env=GOFLAGS read tracking & worker-dependent GOFLAGS Blind, no-space quoted GOFLAGS; 27: Main/workspace ForTest mutable dep tracking, -j 1 to -j 2 worker GOFLAGS target check, lastWorkerGoFlags override, absolute build-cache path in hashLocalDeps
+const cacheRev = "28" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered; 13: failures to read by their kind (errno), cgo's and the runtime's settings in the key; 14: recover by its type, strict comparability as go/types, no sites around line directives, operand roles apart from replacements; 15: //go:build lines hashed, wrappers in the runtime, m.Run counted by testing.M, tests used as helpers in the support hash; 16: failures from the runtime's records, test logs checked whole, temporary directories by worker, reads through a link and .. as named; 17: panics in tests as go test has them, recovered in a run for the records only, marks apart from file keys; 18: GOFLAGS, go.work, GOROOT and the zone as go and the tests have them, a link's stat error, tests by their declarations' files, one for a name, //go:linkname, bodies hidden by locals, Recover in parenthesized literals; 19: m.Run() unseen decided from the test files (Unseen), not testing.M's count, os.Exit and m.Run values as they are, records final only as main.main gets TestMain's return; 20: runs without -test.failfast once TestMain may have hidden a failure, tests forgotten as they end; 21: no copies of functions that call function values or methods through interfaces, nor of their callers; line directives as the compiler has them; replacements that apply; 22: no run for the records of a panic, the test log written out as go test is about to end at it (DyingMark); 23: reads of .. paths as named, chdir as stat, TMP and TEMP kept, logs go test's cache rejects not whole; killers of the selected tests from the records before m.Run() returned, examples run alone, tests run whole; 24: UnseenMark/ForeignMark/fromMainRun, post-m.Run() testlog, opaque TestMain whole without failfast, range-over-func twins, non-test //go:linkname, GOWORK path & quoted GOFLAGS, raw lineDirective, replacement typing/precedence/uses; 25: panic runs blind, omit -test.run when all tests selected, flag/os.Args/RunTests opaque, vendor content hash, shared-state & coverage-drop whole dry run, Example predecessor WholePkgs, CR/BOM linkname, deterministic temp overlay env:GOFLAGS, Windows env readHash/workerTemp; 26: ForTest test-only mutable dep hashing & scanning, explicit --worker-env=GOFLAGS read tracking & worker-dependent GOFLAGS Blind, no-space quoted GOFLAGS; 27: Main/workspace ForTest mutable dep tracking, -j 1 to -j 2 worker GOFLAGS target check, lastWorkerGoFlags override, absolute build-cache path in hashLocalDeps; 28: initialization order kept: the files' variables need no code and are declared first in the package, the runtime imports nothing (the system calls from Sys, what follows the tests in a host the external test package imports), the files a binary links from its build
 
 // Config is the configuration of a run.
 type Config struct {
@@ -155,6 +155,7 @@ type pkgData struct {
 	shared     bool // a --serial-on package
 	mutantless bool // its test binary links no package with mutants
 	commands   bool // code its test binary links (but the standard library's) imports os/exec
+	quietChild bool // and a command it starts may link instrumented packages without being able to say so (no call of Sys)
 	files      []*FileState
 	testFiles  []*instrument.TestFileResult
 	tests      []*TestState
@@ -211,6 +212,7 @@ type engine struct {
 	nonStdDeps     []*listPkg                 // all linked non-standard non-main packages (including vendor & module cache)
 	goFlagsOverlay string                     // temp quoteable overlay path for GOFLAGS when cache path cannot be quoted
 	testDeps       map[string][]string        // import path -> the packages linked into its test binary
+	variantDeps    map[string][]string        // a test package as go list names it ("p [p.test]", "p_test [p.test]") -> the packages it imports, directly or not
 	goroot         string
 	modCache       string
 	fileByRel      map[string]*FileState
@@ -693,7 +695,12 @@ func (e *engine) readPackages(list []*listPkg) error {
 		}
 	}
 	e.pkgs = map[string]*pkgData{}
-	e.modOf, e.testDeps = map[string]string{}, map[string][]string{}
+	e.modOf, e.testDeps, e.variantDeps = map[string]string{}, map[string][]string{}, map[string][]string{}
+	for _, p := range list {
+		if p.ForTest != "" {
+			e.variantDeps[p.ImportPath] = p.Deps
+		}
+	}
 	e.localDeps, e.nonStdDeps = nil, nil
 	for _, p := range list {
 		if p.Error != nil && !p.DepOnly && p.ForTest == "" {
@@ -777,10 +784,21 @@ func (e *engine) readPackages(list []*listPkg) error {
 			execs[p.ImportPath] = true
 		}
 	}
+	// A command the tests start says that it ran, and records what it
+	// reaches, through the system calls an instrumented package gives the
+	// runtime (rt.go, Sys; givesSys). One that links only instrumented
+	// packages without the call says nothing: where there is such a package,
+	// what a run of a binary that can start commands read is known whole only
+	// if its test log shows no process started (startedProcess).
+	quiet := false
+	for _, d := range e.pkgs {
+		quiet = quiet || d.target && !givesSys(d.list)
+	}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		deps := append([]string{ip}, e.testDeps[ip]...)
 		d.commands = slices.ContainsFunc(deps, func(dep string) bool { return execs[dep] })
+		d.quietChild = d.commands && quiet
 		d.mutantless = !d.commands && !slices.ContainsFunc(deps, func(dep string) bool {
 			dep, _, _ = strings.Cut(dep, " ") // "p [q.test]"
 			p := e.pkgs[dep]

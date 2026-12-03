@@ -486,6 +486,53 @@ func TestTestLogReadsDotDotAsNamed(t *testing.T) {
 // TestTestLogReadsChdir: a directory a test changed to counts as a stat
 // of it (go test's cache hashes it so): there or not, a directory or not,
 // its permissions; not what it holds.
+// TestStartedProcess: os.StartProcess logs the open of the program
+// (testlog.Open in os/exec.go), so tests that started a process leave a log
+// naming a file that can be executed, or one that is gone. One gone from the
+// worker's temporary directory is the tests' own; a log that cannot be read
+// may name any.
+func TestStartedProcess(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	for name, mode := range map[string]os.FileMode{"data.txt": 0o644, "tool": 0o755, "sub/tool": 0o700} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: append(os.Environ(), "TMPDIR="+tmp), snap: newSnapshot(), next: newSnapshot()}
+	path := filepath.Join(t.TempDir(), "test.log")
+	for _, c := range []struct {
+		name, log string
+		want      bool
+	}{
+		{"nothing", "", false},
+		{"a file that cannot be executed", "open " + filepath.Join(root, "data.txt") + "\nstat " + filepath.Join(root, "tool") + "\ngetenv HOME\n", runtime.GOOS == "windows"},
+		{"a directory", "open " + root + "\nopen sub\n", false},
+		{"a program", "open " + filepath.Join(root, "tool") + "\n", true},
+		{"a program by a relative name", "open data.txt\nopen tool\n", true},
+		{"a program after a chdir", "chdir sub\nopen tool\n", true},
+		{"no program after a chdir", "chdir sub\nopen ../data.txt\n", runtime.GOOS == "windows"},
+		{"a file gone", "open " + filepath.Join(root, "gone") + "\n", true},
+		{"a file gone from the temporary directory", "open " + filepath.Join(tmp, "built", "prog") + "\n", false},
+	} {
+		if err := os.WriteFile(path, []byte("# test log\n"+c.log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.startedProcess(path, root, 0); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !e.startedProcess(filepath.Join(root, "no.log"), root, 0) {
+		t.Error("no log: no process")
+	}
+}
+
 func TestTestLogReadsChdir(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

@@ -649,8 +649,18 @@ func TestFailureAfterKillRunsAgain(t *testing.T) {
 	}
 	e := &engine{bins: map[string]string{"p": bin}, pkgs: map[string]*pkgData{"p": {list: &listPkg{Dir: dir}}}, killed: make([]bool, 1), runBin: runProcess}
 	ctx := context.Background()
-	if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, 300*time.Millisecond, nil); !r.timedOut {
-		t.Fatalf("hanging run not killed: exit %d", r.exit)
+	// The run is killed after it left its marker: a longer time when it was
+	// killed before, as the first start of a new executable can take longer
+	// (macOS looks at it; 0.2 s to 1.3 s on a busy machine).
+	for timeout := 300 * time.Millisecond; ; timeout *= 2 {
+		if r := e.runOn(ctx, 0, "p", []string{"hang"}, nil, timeout, nil); !r.timedOut {
+			t.Fatalf("hanging run not killed: exit %d", r.exit)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "marker")); err == nil {
+			break
+		} else if timeout > 5*time.Second {
+			t.Fatalf("the hanging run left no marker in %s", timeout)
+		}
 	}
 	before := 0 // the hook runs before each process: what one left is not the next one's
 	if r := e.runOn(ctx, 0, "p", nil, nil, 5*time.Second, func() { before++ }); r.exit != 0 || before != 2 {
@@ -2253,6 +2263,60 @@ func TestPatternsAndOnly(t *testing.T) {
 	m = find(t, run(t, dir, func(c *Config) { c.Since, c.NoCache = "HEAD", true }), "Value", "NumberLiteral", "43")
 	if m.Status != Killed {
 		t.Errorf("--since 42 -> 43: %s/%s, want Killed by TestCommand", m.Status, m.Reason)
+	}
+}
+
+// TestCommandsWithoutSys: a command a test builds and starts that links
+// only instrumented packages with no syscall among their dependencies (lib
+// imports nothing) has no call of Sys from them. The module's command gets
+// the call through the overlay, though it is not among the patterns, and
+// records what it reaches. A command in testdata gets none, and says
+// nothing: what it alone reaches has no coverage, and a verdict of a run
+// whose test started a process is not reused, while one of a run that
+// started none is.
+func TestCommandsWithoutSys(t *testing.T) {
+	endToEnd(t)
+	prog := func(call string) string {
+		return "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/lib\"\n)\n\nfunc main() { fmt.Print(lib." + call + "()) }\n"
+	}
+	goRun := func(name, pkg, want string) string {
+		return "func " + name + "(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \"" + pkg + "\").CombinedOutput()\n\tif err != nil || string(out) != \"" + want + "\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n\n"
+	}
+	dir := module(t, map[string]string{
+		"lib/lib.go":                          "package lib\n\nfunc Value() int { return 42 }\n\nfunc Hidden() int { return 7 }\n\nfunc Both() int { return 5 }\n\nfunc Direct() int { return 3 }\n",
+		"cmd/probe/main.go":                   prog("Value"),
+		"integration/testdata/hidden/main.go": prog("Hidden"),
+		"integration/testdata/both/main.go":   prog("Both"),
+		"integration/integration_test.go": "package integration\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"example.com/m/lib\"\n)\n\n" +
+			goRun("TestCommand", "../cmd/probe", "42") + goRun("TestHidden", "./testdata/hidden", "7") + goRun("TestBoth", "./testdata/both", "5") +
+			"func TestBothDirect(t *testing.T) {\n\tTestBoth(t)\n\tif lib.Both() != 5 {\n\t\tt.Fatal(lib.Both())\n\t}\n}\n\n" +
+			"func TestDirect(t *testing.T) {\n\tif lib.Direct() != 3 {\n\t\tt.Fatal(lib.Direct())\n\t}\n}\n",
+	})
+	patterns := func(c *Config) { c.Patterns = []string{"./lib", "./integration"} }
+	res := run(t, dir, patterns)
+	if m := find(t, res, "Value", "NumberLiteral", "43"); m.Status != Killed || fmt.Sprint(m.KilledBy) != "[example.com/m/integration#TestCommand]" {
+		t.Errorf("42 -> 43, which the module's command reaches: %s/%s, killed by %v", m.Status, m.Reason, m.KilledBy)
+	}
+	if m := find(t, res, "Hidden", "NumberLiteral", "8"); m.Status != NoCoverage {
+		t.Errorf("7 -> 8, which only a command in testdata reaches: %s/%s, want NoCoverage (no call of Sys there)", m.Status, m.Reason)
+	}
+	for _, c := range []struct{ fn, repl string }{{"Both", "6"}, {"Direct", "4"}} {
+		if m := find(t, res, c.fn, "NumberLiteral", c.repl); m.Status != Killed {
+			t.Errorf("%s -> %s: %s/%s, want Killed", c.fn, c.repl, m.Status, m.Reason)
+		}
+	}
+	res = run(t, dir, patterns)
+	if m := find(t, res, "Both", "NumberLiteral", "6"); m.Reused {
+		t.Error("5 -> 6: its test started a process that could not say it ran: reused")
+	}
+	if m := find(t, res, "Direct", "NumberLiteral", "4"); !m.Reused && runtime.GOOS != "windows" {
+		t.Error("3 -> 4: its test started no process: not reused")
+	}
+	// Among the patterns, the command in testdata is instrumented: it
+	// imports fmt, and has the call.
+	res = run(t, dir, func(c *Config) { c.Patterns = []string{"./lib", "./integration", "./integration/testdata/hidden"} })
+	if m := find(t, res, "Hidden", "NumberLiteral", "8"); m.Status != Killed {
+		t.Errorf("7 -> 8 with the command in testdata among the patterns: %s/%s, want Killed", m.Status, m.Reason)
 	}
 }
 

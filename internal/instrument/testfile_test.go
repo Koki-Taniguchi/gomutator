@@ -598,10 +598,15 @@ func goTest(t *testing.T, files map[string]string, dry bool, args ...string) (ou
 		"go.mod":            "module example.com/m\n\ngo 1.27\n",
 		"p/p.go":            "package p\n",
 		"gomutatorrt/rt.go": rtsrc.Source(),
+		// The host, as the engine adds it: in a directory of the tested
+		// package, imported by its external test package.
+		"p/_gomutatorhost/host.go": rtsrc.HostSource(rtImport),
 	}
 	for name, text := range files {
 		all[name] = text
 	}
+	pkg := regexp.MustCompile(`(?m)^package (\w+)`).FindStringSubmatch(all["p/p.go"])[1]
+	all["p/zz_gomutator_host_test.go"] = "package " + pkg + "_test\n\nimport _ \"example.com/m/p/_gomutatorhost\"\n"
 	for name, text := range all {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

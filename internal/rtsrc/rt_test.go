@@ -1,265 +1,118 @@
 package rtsrc
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-	"weak"
 )
 
-type fakeT struct {
-	name     string
-	cleanups []func()
+// fakeSys is the system Sys is given: its files are kept in memory.
+type fakeSys struct {
+	env       map[string]string
+	unset     []string
+	files     map[string]string
+	removed   []string
+	exits     []int
+	failOpen  bool
+	failWrite bool
 }
 
-func (t *fakeT) Name() string     { return t.name }
-func (t *fakeT) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
-func (t *fakeT) finish() {
-	for _, v := range slices.Backward(t.cleanups) {
-		v()
-	}
-}
-func newT(name string) *fakeT { return &fakeT{name: name} }
-
-func credited(local int) []string {
-	mu.Lock()
-	defer mu.Unlock()
-	var names []string
-	for _, name := range order {
-		for _, e := range recs[name] {
-			if e.kind == 'H' && int(e.local) == local {
-				names = append(names, name)
-				break
+func (s *fakeSys) give() {
+	Sys(
+		func() int { return 42 },
+		func(c int) { s.exits = append(s.exits, c) },
+		func(k, v string) error { s.env[k] = v; return nil },
+		func(k string) error { s.unset = append(s.unset, k); return nil },
+		func(p string) error { s.removed = append(s.removed, p); delete(s.files, p); return nil },
+		func(p string, trunc bool) (func([]byte) bool, bool) {
+			if s.failOpen {
+				return nil, false
 			}
-		}
-	}
-	return names
+			if _, ok := s.files[p]; !ok || trunc {
+				s.files[p] = ""
+			}
+			return func(b []byte) bool {
+				if s.failWrite {
+					return false
+				}
+				s.files[p] += string(b)
+				return true
+			}, true
+		},
+	)
 }
 
-func dry(t *testing.T) *File {
+// start sets the runtime up anew, as in a process started with env.
+func start(t *testing.T, env ...string) *fakeSys {
 	t.Helper()
-	Dry = true
-	order, recs, files, keys = []string{""}, map[string][]entry{"": nil}, nil, nil
-	states, running, leakers, example, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", nil, map[string]bool{}
-	epoch.Store(1)
-	t.Cleanup(func() { Dry = false })
-	return Register("p/p.go", 10, 1)
+	Reset(env, []string{"p.test"})
+	t.Cleanup(func() { Reset(nil, nil) })
+	return &fakeSys{env: map[string]string{}, files: map[string]string{}}
 }
 
-func TestAttribution(t *testing.T) {
-	f := dry(t)
-	f.V(0, 1) // before any test: static
-	a := newT("TestA")
-	Enter(a)
-	Pause(a) // t.Parallel(): A waits
-	b := newT("TestB")
-	Enter(b)
-	sub := newT("TestB/sub")
-	Enter(sub)
-	f.V(1, 1) // only B runs
-	sub.finish()
-	Enter(a) // A resumes while B still runs
-	f.V(2, 1)
-	b.finish()
-	f.V(3, 1) // only A
-	a.finish()
-
-	for local, want := range map[int]string{0: "", 1: "TestB,TestB/sub", 2: "TestA,TestA/,TestB,TestB/", 3: "TestA,TestA/"} {
-		if got := strings.Join(credited(local), ","); got != want {
-			t.Errorf("hit %d credited to %q, want %q", local, got, want)
-		}
-	}
-	if len(running) != 0 {
-		t.Errorf("tests that run no more: %v", running)
-	}
-}
-
-func TestSubtestAttribution(t *testing.T) {
-	f := dry(t)
-	top := newT("TestT")
-	Enter(top)
-	f.V(0, 1) // the parent's own code
-	one := newT("TestT/one")
-	Enter(one)
-	deep := newT("TestT/one/deep")
-	Enter(deep)
-	f.V(1, 1)
-	deep.finish()
-	one.finish()
-	two := newT("TestT/two")
-	Enter(two)
-	Pause(two) // t.Parallel(): waits for the parent
-	f.V(2, 1)
-	Enter(two)
-	f.V(3, 1)
-	two.finish()
-	top.finish()
-
-	for local, want := range map[int]string{0: "TestT,TestT/", 1: "TestT,TestT/one", 2: "TestT,TestT/", 3: "TestT,TestT/two"} {
-		if got := strings.Join(credited(local), ","); got != want {
-			t.Errorf("hit %d credited to %q, want %q", local, got, want)
-		}
-	}
-}
-
-func TestLeakedGoroutine(t *testing.T) {
-	f := dry(t)
-	base := runtime.NumGoroutine()
-	c := newT("TestC")
-	Enter(c)
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() { <-stop; f.V(5, 1); close(done) }()
-	c.finish() // C leaves a goroutine behind
-	d := newT("TestD")
-	Enter(d)
-	close(stop)
-	<-done // C's goroutine hits while D runs
-	d.finish()
-	if got := strings.Join(credited(5), ","); got != "TestC,TestD,TestD/" {
-		t.Errorf("hit of a leaked goroutine credited to %q, want both tests", got)
-	}
-	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > base && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond) // let the goroutine exit
-	}
-	e := newT("TestE")
-	Enter(e)
-	f.V(6, 1)
-	e.finish()
-	if got := strings.Join(credited(6), ","); got != "TestE,TestE/" {
-		t.Errorf("after the goroutine ended, hit credited to %q", got)
-	}
-}
-
-func TestSubtestLeakedGoroutine(t *testing.T) {
-	f := dry(t)
-	top := newT("TestT")
-	Enter(top)
-	one := newT("TestT/one")
-	Enter(one)
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() { <-stop; f.V(0, 1); close(done) }()
-	one.finish() // one leaves a goroutine behind
-	two := newT("TestT/two")
-	Enter(two)
-	close(stop)
-	<-done
-	two.finish()
-	top.finish()
-	if got := strings.Join(credited(0), ","); got != "TestT,TestT/one,TestT/two" {
-		t.Errorf("hit of a subtest's leaked goroutine credited to %q", got)
-	}
-}
-
-func TestFlushFailsWithoutDirectory(t *testing.T) {
-	dry(t)
-	if err := flush(filepath.Join(t.TempDir(), "missing", "out.txt"), false); err == nil {
-		t.Fatal("flush into a missing directory succeeded")
-	}
-	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := flush(out, false); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(out)
-	if !strings.HasSuffix(string(b), "E\n") {
-		t.Errorf("records lack the end marker:\n%s", b)
-	}
-}
-
-// reset restores the runtime's state after the test.
-func reset(t *testing.T) {
-	t.Helper()
-	dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas, runsWas := Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit, runs
-	t.Cleanup(func() {
-		Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit, runs = dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas, runsWas
-		actHits.Store(0)
-		unseen.Store(false)
-		unseenNoted.Store(false)
-		seenTestRoot.Store(0)
-		seenFuzzRoot.Store(0)
-		watchingCount.Store(0)
-		postLogFailed.Store(false)
-		testImportPath = ""
-		testLogPath = ""
-		mainG = 0
-	})
-}
-
-// TestConfigure: what the environment sets up.
+// TestConfigure: what the environment the process started with sets up,
+// once Sys gave the system calls.
 func TestConfigure(t *testing.T) {
-	reset(t)
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	t.Setenv("GOMUTATOR_MODE", "dry")
-	t.Setenv("GOMUTATOR_OUT", out)
-	t.Setenv("GOMUTATOR_CHILD", "")
-	t.Setenv("GOMUTATOR_ACTIVE", "p/a#b.go#7")
-	t.Setenv("GOMUTATOR_HITLIMIT", "500")
-	order, recs = nil, map[string][]entry{}
-	configure()
-	if !Dry || epoch.Load() != 1 || !slices.Equal(order, []string{""}) || child != nil || os.Getenv("GOMUTATOR_CHILD") != "1" {
-		t.Errorf("dry run: Dry %v, epoch %d, order %q, child %v, GOMUTATOR_CHILD %q", Dry, epoch.Load(), order, child, os.Getenv("GOMUTATOR_CHILD"))
+	s := start(t, "OTHER=1", "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_ACTIVE=p/a#b.go#7", "GOMUTATOR_HITLIMIT=500", "GOMUTATOR_TESTLOG=/log", "GOMUTATOR_MODE=", "GOMUTATOR_ACTIVE=p/z.go#1")
+	if c := conf(); !c.dry || c.child || c.activeFile != "p/a#b.go" || c.activeLocal != 7 || c.hitLimit != 500 || c.out != "/out/dry.txt" || TestLog() != "/log" {
+		t.Errorf("dry run: %+v", c)
 	}
-	if activeFile != "p/a#b.go" || activeLocal != 7 || hitLimit != 500 {
-		t.Errorf("active %q #%d, limit %d", activeFile, activeLocal, hitLimit)
+	if !Dry() || DryChild() || IsChild() {
+		t.Errorf("Dry %v, DryChild %v, IsChild %v", Dry(), DryChild(), IsChild())
 	}
-	if v, ok := os.LookupEnv("GOMUTATOR_HITLIMIT"); ok {
-		t.Errorf("GOMUTATOR_HITLIMIT=%s left for the processes the tests start", v)
+	if len(s.env) != 0 {
+		t.Errorf("before Sys: environment %v", s.env)
+	}
+	s.give()
+	s.give() // once
+	if s.env["GOMUTATOR_CHILD"] != "1" || len(s.env) != 1 || !slices.Equal(s.unset, []string{"GOMUTATOR_TESTLOG", "GOMUTATOR_HITLIMIT"}) || len(s.files) != 0 {
+		t.Errorf("dry run: set %v, unset %v, files %v", s.env, s.unset, s.files)
 	}
 
 	// A process the tests started writes its records as they come, credited
-	// to the tests running in its parent.
-	t.Setenv("GOMUTATOR_CREDIT", "TestA"+creditSep+"TestB/")
-	t.Setenv("GOMUTATOR_ACTIVE", "p/a.go#x")
-	activeFile, activeLocal = "", -1
-	configure()
-	if child == nil {
-		t.Fatal("no records file for the process")
+	// to the tests running in its parent, and has no limit.
+	s = start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_CHILD=1", "GOMUTATOR_CREDIT=TestA"+CreditSep+"TestB/", "GOMUTATOR_ACTIVE=p/a.go#x", "GOMUTATOR_HITLIMIT=500")
+	if c := conf(); c.activeFile != "" || c.activeLocal != -1 || c.hitLimit != 0 || !DryChild() {
+		t.Errorf("a process of the dry run: %+v", c)
 	}
-	f := Register("p/p.go", 2, 1)
+	early := &File{Key: "p/early.go", Mutants: 1, Scopes: 1}
+	early.V(0, 1) // before Sys: kept
+	s.give()
+	f := &File{Key: "p/p.go", Mutants: 2, Scopes: 1}
+	f.V(1, 1)
 	f.V(1, 1)
 	f.I(1)
 	f.S(0)
-	Enter(newT("TestC")) // the parent's tests are what counts
-	if err := child.Close(); err != nil {
-		t.Fatal(err)
+	if got, want := s.files["/out/dry.txt.child.42"], "T TestA\nT TestB/\nF 0 p/early.go\nH 0 0 1\nF 1 p/p.go\nH 1 1 1\nI 1 1 1\nS 1 0 1\n"; got != want {
+		t.Errorf("records of the process:\n%s\nwant:\n%s", got, want)
 	}
-	b, err := os.ReadFile(out + ".child." + strconv.Itoa(os.Getpid()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(b); !strings.HasPrefix(got, "T TestA\nT TestB/\nF ") || !strings.HasSuffix(got, " p/p.go\nH "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 1 1\nI "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 1 1\nS "+strings.Fields(got[strings.Index(got, "F "):])[1]+" 0 1\n") {
-		t.Errorf("records of the process:\n%s", got)
-	}
-	if activeFile != "" {
-		t.Errorf("a malformed GOMUTATOR_ACTIVE set %q", activeFile)
+	if len(s.env) != 0 {
+		t.Errorf("a process of the dry run set %v", s.env)
 	}
 
 	// Without a records file, the process runs on and records nothing.
-	child = nil
-	t.Setenv("GOMUTATOR_OUT", filepath.Join(t.TempDir(), "missing", "dry.txt"))
-	configure()
-	if child != nil {
-		t.Error("a records file in a missing directory")
+	s = start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_CHILD=1")
+	s.failOpen = true
+	s.give()
+	(&File{Key: "p/p.go", Mutants: 1}).V(0, 1)
+	if len(s.files) != 0 || len(backlog) != 0 {
+		t.Errorf("no records file: files %v, kept %v", s.files, backlog)
 	}
 }
 
 // TestSwitching: which mutant a site runs, and when a function runs its
 // uninstrumented copy.
 func TestSwitching(t *testing.T) {
-	reset(t)
-	Dry, activeFile, activeLocal, noTwin = false, "p/p.go", 5, false
-	f := Register("p/p.go", 10, 0)
-	other := Register("p/q.go", 10, 0)
+	start(t, "GOMUTATOR_ACTIVE=p/p.go#5")
+	f := &File{Key: "p/p.go", Mutants: 10}
+	other := &File{Key: "p/q.go", Mutants: 10}
 	for _, c := range []struct {
 		f    *File
 		b, n int
@@ -282,311 +135,125 @@ func TestSwitching(t *testing.T) {
 			t.Errorf("Off(%d, %d): %v", c.lo, c.hi, got)
 		}
 	}
-	noTwin = true
-	if f.Off(0, 1) {
-		t.Error("copies off: Off")
-	}
-	noTwin, Dry = false, true
-	if f.Off(0, 1) {
-		t.Error("dry run: Off")
-	}
 	// Outside the dry run, nothing is recorded.
-	Dry = false
 	f.I(5)
 	f.S(0)
+	if len(Files()) != 0 || len(backlog) != 0 || len(pending) != 0 {
+		t.Errorf("recorded outside the dry run: files %v, %v, %v", Files(), backlog, pending)
+	}
+	start(t, "GOMUTATOR_ACTIVE=p/p.go#5", "GOMUTATOR_NOTWIN=1")
+	if (&File{Key: "p/p.go", Mutants: 10}).Off(0, 1) {
+		t.Error("copies off: Off")
+	}
+	start(t, "GOMUTATOR_ACTIVE=p/p.go#5", "GOMUTATOR_MODE=dry")
+	if (&File{Key: "p/p.go", Mutants: 10}).Off(0, 1) {
+		t.Error("dry run: Off")
+	}
 }
 
 // TestHitLimit: the active mutant stops the binary once it ran past the
-// limit.
+// limit: through the host, or with Sys's exit before there is one.
 func TestHitLimit(t *testing.T) {
-	reset(t)
-	code := -1
-	exit = func(c int) { code = c }
-	Dry, activeFile, activeLocal, hitLimit = false, "p/p.go", 0, 3
-	f := Register("p/p.go", 1, 0)
-	for range 3 {
-		f.V(0, 1)
+	s := start(t, "GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_HITLIMIT=3")
+	f := &File{Key: "p/p.go", Mutants: 1}
+	for range 4 {
+		f.V(0, 1) // no way to exit yet
 	}
-	if code != -1 {
-		t.Fatalf("exit %d within the limit", code)
-	}
+	s.give()
 	f.V(0, 1)
-	if code != HitLimitExit {
-		t.Errorf("exit %d past the limit", code)
+	if !slices.Equal(s.exits, []int{HitLimitExit}) {
+		t.Errorf("past the limit: exits %v", s.exits)
 	}
-	hitLimit, code = 0, -1
+	hits := 0
+	SetHost(&Host{HitLimit: func() { hits++ }})
+	f.V(0, 1)
+	if hits != 1 || len(s.exits) != 1 {
+		t.Errorf("with the host: %d, exits %v", hits, s.exits)
+	}
+
+	s = start(t, "GOMUTATOR_ACTIVE=p/p.go#0")
+	s.give()
+	f = &File{Key: "p/p.go", Mutants: 1}
 	for range 10 {
 		f.V(0, 1)
 	}
-	if code != -1 {
-		t.Errorf("exit %d without a limit", code)
+	if len(s.exits) != 0 {
+		t.Errorf("exit %v without a limit", s.exits)
 	}
 }
 
-// TestInfectionsAndScopes: a test's infections and scope entries are
-// recorded once.
-func TestInfectionsAndScopes(t *testing.T) {
-	reset(t)
-	f := dry(t)
-	a := newT("TestA")
-	Enter(a)
-	f.I(2)
-	f.I(2)
-	f.S(0)
-	f.S(0)
-	a.finish()
-	mu.Lock()
-	got := fmt.Sprint(recs["TestA"])
-	mu.Unlock()
-	if got != "[{73 0 2 1} {83 0 0 1}]" {
-		t.Errorf("records %s", got)
+// TestDryRecords: the dry run records a hit, an infection and a scope once
+// for the tests that run (an epoch), and counts the hits. What it records
+// before the host is there (the packages initialized first) is kept for it.
+func TestDryRecords(t *testing.T) {
+	s := start(t, "GOMUTATOR_MODE=dry")
+	f := &File{Key: "p/p.go", Mutants: 3, Scopes: 2}
+	f.V(0, 2)
+	f.V(0, 2)
+	s.give() // the system calls alone take nothing
+	f.S(1)
+	var got []string
+	if !SetHost(&Host{Add: func(kind byte, file int32, local, n int) {
+		got = append(got, fmt.Sprintf("%c %d %d %d", kind, file, local, n))
+	}}) || SetHost(&Host{}) {
+		t.Error("the host connects once")
 	}
-}
-
-// TestExamples: examples, which have no *testing.T, are credited one at a
-// time.
-func TestExamples(t *testing.T) {
-	reset(t)
-	f := dry(t)
-	EnterName("ExampleA")
-	f.V(1, 1)
-	EnterName("ExampleB")
-	f.V(2, 1)
-	for local, want := range map[int]string{1: "ExampleA,ExampleA/", 2: "ExampleB,ExampleB/"} {
-		if got := strings.Join(credited(local), ","); got != want {
-			t.Errorf("hit %d credited to %q, want %q", local, got, want)
-		}
+	g := &File{Key: "p/q.go", Mutants: 1, Scopes: 1}
+	g.I(0)
+	g.I(0)
+	f.S(1)
+	NextEpoch()
+	f.S(1)
+	f.V(0, 2)
+	if want := []string{"H 0 0 2", "S 0 1 1", "I 1 0 1", "S 0 1 1", "H 0 0 2"}; !slices.Equal(got, want) {
+		t.Errorf("records %q, want %q", got, want)
 	}
-	Dry = false
-	EnterName("ExampleC")
-	if running["ExampleC"] != 0 {
-		t.Error("an example entered outside the dry run")
-	}
-}
-
-// TestExitingAndFlush: in the dry run, Ran writes the records so far marked
-// provisional, Exiting and Flush write the final records once, and Exiting
-// returns the code to exit with; a run whose records cannot be written
-// fails. Outside the dry run, Exiting only returns its code.
-func TestExitingAndFlush(t *testing.T) {
-	reset(t)
-	var codes []int
-	exit = func(c int) { codes = append(codes, c) }
-	start := func(out string) {
-		t.Helper()
-		dry(t)
-		flushed, flushErr = false, nil
-		t.Setenv("GOMUTATOR_OUT", out)
-	}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	start(out)
-	if code := Ran(5); code != 5 {
-		t.Errorf("Ran returned %d", code)
-	}
-	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "\nP\nE\n") {
-		t.Errorf("provisional records %q, %v", b, err)
-	}
-	codes = append(codes, Exiting(3))
-	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "E\n") || strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records %q, %v", b, err)
-	}
-	if err := os.Remove(out); err != nil {
-		t.Fatal(err)
-	}
-	Ran(0)
-	Flush(true)
-	codes = append(codes, Exiting(0))
-	if _, err := os.Stat(out); err == nil {
-		t.Error("records written twice")
-	}
-
-	start("")
-	Flush(true)
-	codes = append(codes, Exiting(0))
-	start("")
-	codes = append(codes, Exiting(2))
-	start(filepath.Join(t.TempDir(), "flushed.txt"))
-	Flush(true)
-	Dry = false
-	codes = append(codes, Exiting(0))
-	if fmt.Sprint(codes) != "[3 0 1 1 2 0]" {
-		t.Errorf("exit codes %v", codes)
-	}
-}
-
-// TestExitingInATest: os.Exit(0) inside a test is a panic under
-// -test.paniconexit0, which the test can recover from and go on: the
-// records it writes are provisional, and the final ones come later. A code
-// other than 0 ends the process there: its records are final.
-func TestExitingInATest(t *testing.T) {
-	reset(t)
-	exit = func(int) {}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	dry(t)
-	flushed, flushErr = false, nil
-	t.Setenv("GOMUTATOR_OUT", out)
-	mu.Lock()
-	running["TestA"] = 1
-	mu.Unlock()
-	if code := Exiting(0); code != 0 {
-		t.Errorf("Exiting(0) in a test returned %d", code)
-	}
-	if b, err := os.ReadFile(out); err != nil || !strings.HasSuffix(string(b), "\nP\nE\n") {
-		t.Errorf("records of an exit 0 in a test %q, %v", b, err)
-	}
-	if code := Exiting(1); code != 1 {
-		t.Errorf("Exiting(1) in a test returned %d", code)
-	}
-	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records of an exit 1 in a test %q, %v", b, err)
-	}
-}
-
-// TestExitingAfterAnExample: nothing ends the last example but m.Run()
-// returning (Ran): the os.Exit of TestMain after it writes the final
-// records, and the code after m.Run() is credited to all the tests.
-func TestExitingAfterAnExample(t *testing.T) {
-	reset(t)
-	exit = func(int) {}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	f := dry(t)
-	flushed, flushErr = false, nil
-	t.Setenv("GOMUTATOR_OUT", out)
-	EnterName("ExampleA")
-	Ran(0)
-	f.V(3, 1)
-	if got := credited(3); len(got) != 1 || got[0] != "" {
-		t.Errorf("a hit after m.Run() credited to %q", got)
-	}
-	if code := Exiting(0); code != 0 {
-		t.Errorf("Exiting(0) after an example returned %d", code)
-	}
-	if b, err := os.ReadFile(out); err != nil || strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records of an exit 0 after an example %q, %v", b, err)
-	}
-	// Exiting alone does not: an example can recover the panic of an
-	// os.Exit(0) in it, and go on. Where m.Run() is called outside the test
-	// files (no Ran), the records stay provisional (Partial).
-	dry(t)
-	flushed, flushErr = false, nil
-	EnterName("ExampleB")
-	Exiting(0)
-	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records of an os.Exit(0) in an example %q, %v", b, err)
-	}
-	// Nor does a TestMain that returns: Flush.
-	dry(t)
-	flushed, flushErr = false, nil
-	EnterName("ExampleC")
-	Flush(true)
-	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "\nP\n") {
-		t.Errorf("records of a TestMain that returns in an example %q, %v", b, err)
-	}
-}
-
-// TestEnterNil: a helper the tests call with a nil *testing.T enters
-// nothing (its Name would panic).
-func TestEnterNil(t *testing.T) {
-	reset(t)
-	dry(t)
-	var none *fakeT
-	Enter(none)
-	if len(running) != 0 {
-		t.Errorf("running %v", running)
-	}
-}
-
-// TestRanAgain: m.Run() called a second time marks the records (R): the
-// test log holds what the first call read only.
-func TestRanAgain(t *testing.T) {
-	reset(t)
-	exit = func(int) {}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	dry(t)
-	flushed, flushErr = false, nil
-	t.Setenv("GOMUTATOR_OUT", out)
-	Ran(0)
-	if b, _ := os.ReadFile(out); strings.Contains(string(b), "\nR\n") {
-		t.Errorf("one m.Run(): %q", b)
-	}
-	Ran(0)
-	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "\nR\n") {
-		t.Errorf("m.Run() again: %q", b)
+	if fs := Files(); len(fs) != 2 || fs[0] != f || fs[1] != g || f.Count(0) != 3 || f.Count(1) != 0 {
+		t.Errorf("files %v, counts %d %d", fs, f.Count(0), f.Count(1))
 	}
 }
 
 // TestEntered: outside the dry run, with GOMUTATOR_ENTERED, the functions a
 // process enters are appended to the file as they are, once each, whatever
-// the file names hold; as m.Run() returns, its code (RanMark); as the
-// process ends (TestMain's os.Exit, outside a test, or its return), how many
-// lines it wrote before (EndMark).
+// the file names hold. Those entered before Sys gave the system calls (the
+// packages initialized first) are written then, after ChildMark in a
+// process the tests started.
 func TestEntered(t *testing.T) {
-	reset(t)
-	exit = func(int) {}
-	notes.Store(0)
-	path := filepath.Join(t.TempDir(), "entered")
-	if err := os.WriteFile(path, []byte("child 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	Dry, enteredOut = false, out
-	t.Cleanup(func() { _ = out.Close(); enteredOut = nil })
-	f := Register("p/a b.go", 1, 3)
-	Register("p/q.go", 0, 1)
+	s := start(t, "GOMUTATOR_ENTERED=/e")
+	f := &File{Key: "p/a b.go", Mutants: 1, Scopes: 3}
 	f.S(1)
+	f.S(1)
+	if Entered() || len(s.files) != 0 {
+		t.Errorf("before Sys: %v, %v", Entered(), s.files)
+	}
+	s.give()
+	if !Entered() || IsChild() || s.files["/e"] != "p/a b.go 1\n" || s.env["GOMUTATOR_CHILD"] != "1" {
+		t.Errorf("the test binary: %v, entered %q, set %v", Entered(), s.files["/e"], s.env)
+	}
 	f.S(1)
 	f.S(2)
-	if code := Ran(1); code != 1 {
-		t.Errorf("Ran(1) = %d", code)
+	Note("ran 0\n")
+	if got := s.files["/e"]; got != "p/a b.go 1\np/a b.go 2\nran 0\n" || Notes() != 3 {
+		t.Errorf("entered %q, %d lines", got, Notes())
 	}
-	if b, err := os.ReadFile(path); err != nil || string(b) != "child 0\np/a b.go 1\np/a b.go 2\nran 1\n" {
-		t.Errorf("entered %q, %v", b, err)
-	}
-	// The file held a line already (written before notes counted): the
-	// count is of what this process wrote.
-	flushed, flushErr = false, nil
-	Exiting(1)
-	if b, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(b), "\nran 1\nend 3\n") {
-		t.Errorf("entered at the end %q, %v", b, err)
-	}
-	running["TestX"] = 1 // an os.Exit(0) in a test goes on (a panic): no end
-	t.Cleanup(func() { delete(running, "TestX") })
-	flushed, flushErr = false, nil
-	Exiting(0)
-	delete(running, "TestX")
-	Flush(true) // TestMain returns to main
-	if b, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(b), "\nend 3\nend 4\n") {
-		t.Errorf("entered at TestMain's return %q, %v", b, err)
-	}
-	enteredOut = nil
-	if g := Register("p/r.go", 0, 1); g.entered != nil {
-		t.Error("recording without GOMUTATOR_ENTERED")
-	}
-}
 
-// TestNoInit: this package, which the engine links, does not set itself up
-// as it starts; the copy written into a module does. A binary that links the
-// engine and is instrumented had two runtimes: the second found
-// GOMUTATOR_CHILD, which the first set, and wrote ChildMark into
-// GOMUTATOR_ENTERED, so that no verdict of its tests was reused.
-func TestNoInit(t *testing.T) {
-	if os.Getenv("RTSRC_NOINIT") != "" {
-		// This package's state: under gomutator, the binary has the copy too.
-		if enteredOut != nil || enteredPath != "" {
-			t.Error("the package set itself up")
-		}
-		return
+	// A process the tests started finds GOMUTATOR_CHILD set and writes
+	// ChildMark first: its reads are not in its parent's test log.
+	s = start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_CHILD=1")
+	(&File{Key: "p/a.go", Scopes: 1}).S(0)
+	s.give()
+	if got := s.files["/e"]; got != ChildMark+"\np/a.go 0\n" || !IsChild() || Notes() != 2 {
+		t.Errorf("a process it started: entered %q, IsChild %v, %d lines", got, IsChild(), Notes())
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestNoInit$")
-	cmd.Env = append(os.Environ(), "RTSRC_NOINIT=1", "GOMUTATOR_MODE=", "GOMUTATOR_ENTERED="+filepath.Join(t.TempDir(), "entered"), "GOMUTATOR_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if !strings.HasSuffix(Source(), "\nfunc init() { configure() }\n") {
-		t.Error("the copy does not set itself up")
+
+	// Without GOMUTATOR_ENTERED, nothing.
+	s = start(t)
+	g := &File{Key: "p/r.go", Scopes: 1}
+	g.S(0)
+	s.give()
+	Note("ran 0\n")
+	if g.st.Load().entered != nil || len(s.files) != 0 || len(s.env) != 0 || len(pending) != 0 {
+		t.Errorf("recording without GOMUTATOR_ENTERED: %v, %v", s.files, s.env)
 	}
 }
 
@@ -594,305 +261,232 @@ func TestNoInit(t *testing.T) {
 // process that started it) or write to it removes it: the engine takes a
 // missing file for records it lacks.
 func TestEnteredLost(t *testing.T) {
-	reset(t)
-	path := filepath.Join(t.TempDir(), "entered")
-	// A directory in its place: no file mode a root or an ACL lets through.
-	if err := os.Mkdir(path, 0o755); err != nil {
-		t.Fatal(err)
+	s := start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_CHILD=1")
+	s.failOpen = true
+	(&File{Key: "p/a.go", Scopes: 2}).S(0)
+	s.give()
+	(&File{Key: "p/a.go", Scopes: 2}).S(1)
+	Note("ran 0\n")
+	// The process still tells the ones it starts that they are its
+	// children: they do not take its place in a file they make.
+	if Entered() || !slices.Equal(s.removed, []string{"/e"}) || len(s.files) != 0 || len(pending) != 0 || s.env["GOMUTATOR_CHILD"] != "1" {
+		t.Errorf("cannot open: Entered %v, removed %v, files %v, kept %v, set %v", Entered(), s.removed, s.files, pending, s.env)
 	}
-	t.Setenv("GOMUTATOR_MODE", "")
-	t.Setenv("GOMUTATOR_ENTERED", path)
-	t.Setenv("GOMUTATOR_CHILD", "1")
-	Dry = false
-	t.Cleanup(func() { enteredOut = nil })
-	configure()
-	if _, err := os.Stat(path); enteredOut != nil || !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("cannot open: enteredOut %v, %v", enteredOut, err)
-	}
-	if err := os.WriteFile(path, []byte("p/a.go 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, err := os.Open(path) // read only: a write fails
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = out.Close() })
-	enteredOut = out
-	Register("p/b.go", 0, 1).S(0)
-	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("cannot write: %v", err)
-	}
-	// The process the engine started, which cannot open it, still tells the
-	// processes it starts that they are its children: they do not take its
-	// place in a file they make.
-	t.Setenv("GOMUTATOR_ENTERED", filepath.Join(path, "missing", "entered"))
-	t.Setenv("GOMUTATOR_CHILD", "")
-	configure()
-	if enteredOut != nil || os.Getenv("GOMUTATOR_CHILD") != "1" {
-		t.Errorf("cannot open: enteredOut %v, GOMUTATOR_CHILD %q", enteredOut, os.Getenv("GOMUTATOR_CHILD"))
+
+	s = start(t, "GOMUTATOR_ENTERED=/e")
+	s.give()
+	s.failWrite = true
+	(&File{Key: "p/b.go", Scopes: 1}).S(0)
+	if _, ok := s.files["/e"]; ok || !slices.Equal(s.removed, []string{"/e"}) {
+		t.Errorf("cannot write: files %v, removed %v", s.files, s.removed)
 	}
 }
 
-// TestEnteredByAChild: with GOMUTATOR_ENTERED, the process the engine
-// started writes nothing as it starts, and the processes it starts find
-// GOMUTATOR_CHILD set and write ChildMark: their reads are not in its test
-// log.
-func TestEnteredByAChild(t *testing.T) {
-	reset(t)
-	path := filepath.Join(t.TempDir(), "entered")
-	t.Setenv("GOMUTATOR_MODE", "")
-	t.Setenv("GOMUTATOR_ENTERED", path)
-	t.Setenv("GOMUTATOR_CHILD", "")
-	Dry = false
-	t.Cleanup(func() { enteredOut = nil })
-	configure()
-	_ = enteredOut.Close()
-	if b, err := os.ReadFile(path); err != nil || len(b) != 0 || os.Getenv("GOMUTATOR_CHILD") != "1" {
-		t.Errorf("the test binary: entered %q, %v, GOMUTATOR_CHILD %q", b, err, os.Getenv("GOMUTATOR_CHILD"))
-	}
-	configure()
-	_ = enteredOut.Close()
-	if b, err := os.ReadFile(path); err != nil || string(b) != ChildMark+"\n" {
-		t.Errorf("a process it started: entered %q, %v", b, err)
-	}
-}
-
-// watchedT is a test that keeps what it was told to report, and its cleanups,
-// which runCleanups runs, as testing does, the last registered first.
-type watchedT struct {
-	name     string
-	errs     []string
-	skipped  bool
-	cleanups []func()
-}
-
-func (t *watchedT) Name() string  { return t.name }
-func (t *watchedT) Failed() bool  { return len(t.errs) > 0 }
-func (t *watchedT) Skipped() bool { return t.skipped }
-func (t *watchedT) Errorf(format string, args ...any) {
-	t.errs = append(t.errs, fmt.Sprintf(format, args...))
-}
-func (t *watchedT) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
-func (t *watchedT) runCleanups() {
-	for i := len(t.cleanups) - 1; i >= 0; i-- {
-		t.cleanups[i]()
-	}
-	t.cleanups = nil
-}
-
-// TestRecover: in a mutant's run, a panic leaving a function testing called
-// is noted (PanicMark) and goes on, as go test has it; AbortMark follows if
-// a cleanup skipped the test, which ends the panic. Nothing for a function
-// that returns or a runtime.Goexit, for a helper's panic (its caller can
-// recover it), in the dry run, in a process the tests started, nor for a
-// test whose cleanup watchFailure did not register. Without testing's test
-// log (no *testing.M, Main), the top-level test's cleanup cannot write it
-// out: no DyingMark.
-func TestRecover(t *testing.T) {
-	reset(t)
-	logWas := testLog
-	t.Cleanup(func() { isChild, testLog = false, logWas })
-	testLog = nil
-	path := filepath.Join(t.TempDir(), "entered")
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644) // as configure opens it
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = out.Close(); enteredOut = nil })
-	records := func() string {
-		b, _ := os.ReadFile(path)
-		_ = out.Truncate(0)
-		return string(b)
-	}
-	watched := func(name string) *watchedT {
-		ft := &watchedT{name: name}
-		watchFailure(ft)
-		return ft
-	}
-	// panics runs a test's function that panics with v, deferring Recover,
-	// and returns what reached the caller (testing's runner).
-	panics := func(ft *watchedT, fromRunner bool, v any) (r any) {
-		defer func() { r = recover() }()
-		defer Recover(ft, fromRunner)
-		panic(v)
-	}
-	Dry, enteredOut, isChild = false, out, false
-
-	for _, skip := range []bool{false, true} {
-		ft := watched("TestA/sub")
-		if got := panics(ft, true, "boom"); got != "boom" {
-			t.Errorf("the panic did not go on: %v", got)
-		}
-		ft.skipped = skip
-		ft.runCleanups()
-		want := PanicMark + " TestA/sub\n"
-		if skip {
-			want += AbortMark + " TestA/sub\n"
-		}
-		if got := records(); got != want || len(ft.errs) != 0 {
-			t.Errorf("skipped %v: records %q, want %q; reported %q", skip, got, want, ft.errs)
-		}
-	}
-	dying.Delete("TestA")
-	ft := watched("TestB")
-	panics(ft, true, nil) // *runtime.PanicNilError
-	ft.runCleanups()
-	if got := records(); got != PanicMark+" TestB\n" {
-		t.Errorf("no test log to write out: records %q", got)
-	}
-	if _, ok := dying.Load("TestB"); !ok {
-		t.Error("TestB not dying")
-	}
-	dying.Delete("TestB")
-
-	ft = watched("TestD")
-	func() { defer Recover(ft, true) }()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer Recover(ft, true)
-		runtime.Goexit()
-	}()
-	<-done
-	if got := panics(ft, false, "helper"); got != "helper" {
-		t.Error("a helper's panic was recovered")
-	}
-	if got := panics(&watchedT{name: "TestE"}, true, "unwatched"); got != "unwatched" {
-		t.Error("the panic of a test not watched was recovered")
-	}
-	ft.runCleanups()
-	if got := records(); got != "" || len(ft.errs) != 0 {
-		t.Errorf("no panic, Goexit, a helper's, a test not watched: records %q, reported %q", got, ft.errs)
-	}
-	ft = watched("TestF")
-	for name, set := range map[string]func(){
-		"dry run": func() { Dry, enteredOut = true, nil },
-		"a child": func() { isChild = true },
-	} {
-		Dry, enteredOut, isChild = false, out, false
-		set()
-		if got := panics(ft, true, "boom"); got != "boom" {
-			t.Errorf("%s: recovered", name)
-		}
-	}
-	Dry, enteredOut, isChild = false, out, false
-	if got := records(); got != "" {
-		t.Errorf("records %q", got)
-	}
-}
-
-// TestWatchFailureForgets: the runtime does not keep a test once it ended
-// (the garbage collector takes it, and what it holds, as without
-// gomutator): a test can see that.
-func TestWatchFailureForgets(t *testing.T) {
-	reset(t)
-	out, err := os.OpenFile(filepath.Join(t.TempDir(), "entered"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = out.Close(); enteredOut = nil })
-	Dry, enteredOut, isChild = false, out, false
-	var ws []weak.Pointer[testing.T]
-	for i := range 8 {
-		t.Run(strconv.Itoa(i), func(t *testing.T) {
-			watchFailure(t)
-			ws = append(ws, weak.Make(t))
-		})
-	}
-	for range 4 {
-		runtime.GC()
-	}
-	kept := 0
-	for _, w := range ws {
-		if w.Value() != nil {
-			kept++
-		}
-	}
-	if kept > 0 {
-		t.Errorf("%d of %d subtests kept after they ended", kept, len(ws))
-	}
-}
-
-func runnerOfHelper() bool { return Runner() }
-
-// TestRunner: Runner tells a test, or a subtest's function, which testing
-// called, from a helper the test called.
-func TestRunner(t *testing.T) {
-	if !Runner() || runnerOfHelper() {
-		t.Errorf("test %v, helper %v", Runner(), runnerOfHelper())
-	}
-	t.Run("sub", func(t *testing.T) {
-		if !Runner() {
-			t.Error("subtest: not called by testing")
-		}
-	})
-}
-
-// TestUnseen: a binary whose test files may call m.Run() where Ran does not
-// see it (Unseen) has records that never pass for whole, however many
-// calls Ran saw: the dry run's say m.Run() ran again (R), a mutant run's
-// end with a RanMark of code -1 before EndMark.
+// TestUnseen: Unseen is noted in GOMUTATOR_ENTERED at once, and once.
 func TestUnseen(t *testing.T) {
-	reset(t)
-	t.Cleanup(func() { unseen.Store(false) })
-	exit = func(int) {}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	dry(t)
-	flushed, flushErr = false, nil
-	t.Setenv("GOMUTATOR_OUT", out)
+	s := start(t, "GOMUTATOR_ENTERED=/e")
+	Unseen() // an init of a test file: before Sys
+	s.give()
 	Unseen()
-	Ran(0)
-	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "\nR\n") {
-		t.Errorf("dry run: %q", b)
+	NoteUnseen()
+	if got := s.files["/e"]; got != UnseenMark+"\n" || !IsUnseen() {
+		t.Errorf("entered %q, IsUnseen %v", got, IsUnseen())
 	}
-
-	notes.Store(0)
-	path := filepath.Join(t.TempDir(), "entered")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	Dry, enteredOut = false, f
-	t.Cleanup(func() { _ = f.Close(); enteredOut = nil })
-	Ran(0)
-	flushed, flushErr = false, nil
-	Exiting(0)
-	if b, _ := os.ReadFile(path); string(b) != "ran 0\nunseen\nend 2\n" {
-		t.Errorf("mutant run: %q", b)
-	}
-	// When enteredOut is already open, Unseen writes immediately (before any panic).
-	unseen.Store(false)
-	unseenNoted.Store(false)
-	notes.Store(0)
-	path2 := filepath.Join(t.TempDir(), "entered2")
-	f2, err := os.Create(path2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enteredOut = f2
-	t.Cleanup(func() { _ = f2.Close() })
-	Unseen()
-	if b, _ := os.ReadFile(path2); string(b) != UnseenMark+"\n" {
-		t.Errorf("immediate unseen: %q", b)
+	s = start(t, "GOMUTATOR_ENTERED=/e")
+	s.give()
+	NoteUnseen()
+	if got := s.files["/e"]; got != "" || IsUnseen() {
+		t.Errorf("not unseen: entered %q", got)
 	}
 }
 
-// TestDriver: Driver tells TestMain called by the binary's main from one the
-// tests' code called (here a test's); Flush then writes nothing.
-func TestDriver(t *testing.T) {
-	reset(t)
-	if driverOfHelper() {
-		t.Error("called by a test: driver")
+// TestWithoutHost: the functions the test files call do nothing before the
+// host is connected.
+func TestWithoutHost(t *testing.T) {
+	start(t)
+	Enter(t)
+	Pause(t)
+	EnterName("ExampleA")
+	Main(nil, true)
+	Flush(true)
+	func() { defer Recover(t, true) }()
+	if Driver() || Runner() || Exiting(3) != 3 || Ran(4) != 4 {
+		t.Error("without the host")
 	}
-	exit = func(int) {}
-	out := filepath.Join(t.TempDir(), "dry.txt")
-	dry(t)
-	flushed, flushErr = false, nil
-	t.Setenv("GOMUTATOR_OUT", out)
-	Flush(false)
-	if _, err := os.Stat(out); err == nil || flushed {
-		t.Errorf("records written, flushed %v, %v", flushed, err)
+	var codes []int
+	SetHost(&Host{Exiting: func(c int) int { return c + 1 }, Ran: func(c int) int { return c + 10 }})
+	ExitFunc(func(c int) { codes = append(codes, c) })(1)
+	codes = append(codes, RunFunc(func() int { return 2 })(), RunMethod(func(m int) int { return m })(3))
+	if !slices.Equal(codes, []int{2, 12, 13}) {
+		t.Errorf("wrapped calls: %v", codes)
 	}
 }
 
-func driverOfHelper() bool { return Driver() }
+// TestRecover: Recover recovers the panic the host says is to be noted,
+// gives it its value and raises it again; any other goes on untouched.
+func TestRecover(t *testing.T) {
+	start(t)
+	var noted []any
+	note := true
+	SetHost(&Host{
+		Panicking: func(t any) any {
+			if !note {
+				return nil
+			}
+			return t
+		},
+		Panicked: func(p, v any) { noted = append(noted, p, v) },
+	})
+	panics := func(fromRunner bool) (r any) {
+		defer func() { r = recover() }()
+		defer Recover("TestA", fromRunner)
+		panic("boom")
+	}
+	if got := panics(true); got != "boom" || !slices.Equal(noted, []any{"TestA", "boom"}) {
+		t.Errorf("the panic went on as %v, noted %v", got, noted)
+	}
+	noted = nil
+	if got := panics(false); got != "boom" || noted != nil {
+		t.Errorf("a helper's panic: %v, noted %v", got, noted)
+	}
+	note = false
+	if got := panics(true); got != "boom" || noted != nil {
+		t.Errorf("a panic not to be noted: %v, noted %v", got, noted)
+	}
+}
+
+func TestNumbers(t *testing.T) {
+	for _, n := range []int64{0, 7, -7, 1234567890123, -9223372036854775808, 9223372036854775807} {
+		if got := itoa(n); got != strconv.FormatInt(n, 10) {
+			t.Errorf("itoa(%d) = %q", n, got)
+		}
+	}
+	for _, s := range []string{"0", "7", "-7", "+7", "007", "", "-", "x", "7x", " 7", "1234567890123"} {
+		want, err := strconv.ParseInt(s, 10, 64)
+		if got, ok := atoi(s); ok != (err == nil) || got != want {
+			t.Errorf("atoi(%q) = %d, %v; want %d, %v", s, got, ok, want, err)
+		}
+	}
+	for _, s := range []string{"", "a", "a\x1fb", "\x1f", "a\x1f\x1fb\x1f"} {
+		if got, want := split(s, CreditSep), strings.Split(s, CreditSep); !slices.Equal(got, want) {
+			t.Errorf("split(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
+// TestImports: the runtime imports nothing that has, or whose imports
+// have, something to initialize, and the host what HostImports says: the
+// engine has the package that imports it import them already.
+func TestImports(t *testing.T) {
+	imports := func(src string) []string {
+		f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		for _, s := range f.Imports {
+			p, _ := strconv.Unquote(s.Path.Value)
+			paths = append(paths, p)
+		}
+		slices.Sort(paths)
+		return paths
+	}
+	if got := imports(Source()); !slices.Equal(got, []string{"sync/atomic", "unsafe"}) {
+		t.Errorf("the runtime imports %q", got)
+	}
+	want := append(slices.Clone(HostImports), "m/"+PackageName)
+	slices.Sort(want)
+	if got := imports(HostSource("m/" + PackageName)); !slices.Equal(got, want) {
+		t.Errorf("the host imports %q, HostImports is %q", got, HostImports)
+	}
+	// A test package that imports fmt or testing imports them all: the
+	// engine refuses the ones that do not.
+	for _, of := range []string{"fmt", "testing"} {
+		out, err := exec.Command("go", "list", "-deps", of).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := strings.Fields(string(out))
+		for _, p := range HostImports {
+			if !slices.Contains(deps, p) {
+				t.Errorf("%s does not import %s, which the host imports", of, p)
+			}
+		}
+	}
+}
+
+// TestNoInitTask: the build has nothing to initialize for the runtime, nor
+// for a package that only declares a file's variable and calls the
+// runtime: importing the runtime, and being instrumented, adds no package
+// to the ones the linker orders the initialization of. With the call of Sys
+// a package has something to initialize: only one that imports syscall
+// already gets it, which has anyway.
+func TestNoInitTask(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	dir := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module m\n\ngo 1.27\n")
+	write(PackageName+"/rt.go", Source())
+	write("p/p.go", `package p
+
+import rt "m/`+PackageName+`"
+
+var f = rt.File{Key: "p/p.go", Mutants: 1, Scopes: 1}
+
+func F() error {
+	f.S(0)
+	if rt.Dry() || f.Off(0, 1) || f.V(0, 1) == 1 {
+		return rt.Err
+	}
+	f.I(0)
+	return nil
+}
+`)
+	write("main.go", `package main
+
+import "m/p"
+
+func main() {
+	if p.F() == nil {
+		panic("the mutant GOMUTATOR_ACTIVE names is not active")
+	}
+}
+`)
+	bin := filepath.Join(dir, "m.bin")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err := exec.Command("go", "tool", "nm", bin).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), " runtime..inittask") {
+		t.Fatalf("no runtime..inittask among the symbols: is that still their name?")
+	}
+	for _, pkg := range []string{"m/" + PackageName, "m/p"} {
+		if strings.Contains(string(out), " "+pkg+"..inittask") {
+			t.Errorf("%s has something to initialize", pkg)
+		}
+	}
+	// The mutant is known from the environment the process started with,
+	// in a program that imports neither os nor syscall.
+	run := exec.Command(bin)
+	run.Env = append(os.Environ(), "GOMUTATOR_MODE=", "GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_NOTWIN=1")
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}

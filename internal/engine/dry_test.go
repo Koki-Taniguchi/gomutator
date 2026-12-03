@@ -79,8 +79,8 @@ func TestParseDry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(dr.files, []string{"p/a.go", "p/unknown.go"}) || !slices.Equal(dr.order, []string{"TestA", "TestB", "TestC"}) {
-		t.Errorf("files %v, order %v", dr.files, dr.order)
+	if !slices.Equal(dr.order, []string{"TestA", "TestB", "TestC"}) {
+		t.Errorf("order %v", dr.order)
 	}
 	for name, want := range map[string][3][]string{
 		"":      {{"k0"}, {}, {}},
@@ -292,11 +292,16 @@ func TestMergeDry(t *testing.T) {
 		snap := newSnapshot()
 		snap.Binaries["m/p"] = &BinaryState{Reads: map[string]string{"env:OLD": "old"}}
 		e := &engine{snap: snap, next: newSnapshot(), hits: map[string]int64{"k1": 10, "k2": 1}, env: []string{"NEW=1"},
-			modOf: map[string]string{"x.org/y": "x.org/y@v1"}, testDeps: map[string][]string{"m/p": {"x.org/y"}},
-			pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{
-				{Name: "TestA", File: "p/a_test.go", Line: 3, Hash: "ha"}, {Name: "TestB", Hash: "hb"}, {Name: "TestC"}}}}}
+			modOf: map[string]string{"x.org/y": "x.org/y@v1"}, testDeps: map[string][]string{"m/p": {"x.org/y", "m/q", "m/p [m/p.test]", "m/p_test [m/p.test]", "m/q"}},
+			pkgs: map[string]*pkgData{
+				"m/p": {files: []*FileState{{Rel: "p/p.go"}, {Rel: "p/q.go"}}, tests: []*TestState{
+					{Name: "TestA", File: "p/a_test.go", Line: 3, Hash: "ha"}, {Name: "TestB", Hash: "hb"}, {Name: "TestC"}}},
+				"m/q":      {files: []*FileState{{Rel: "q/q.go"}}},
+				"m/r":      {files: []*FileState{{Rel: "r/r.go"}}}, // not linked
+				"m/plain":  {},
+				"x.org/y2": {},
+			}}
 		e.mergeDry("m/p", names, &dryResult{
-			files:     []string{"p/p.go"},
 			tests:     map[string]*dryTest{"TestA": dt("k1"), "TestB": dt("k2"), "TestB/x": dt("k2"), "TestB/y": dt(), "": dt("init")},
 			order:     []string{"TestA", "TestB/x", "TestB/y", "TestB"},
 			subDurs:   map[string]float64{"TestB/x": 1.2, "TestB/y": 0.7},
@@ -319,7 +324,9 @@ func TestMergeDry(t *testing.T) {
 		t.Error("TestC did not run")
 	}
 	bin := e.next.Binaries["m/p"]
-	if got := fmt.Sprintf("%v %v %v %v %v", bin.Files, bin.Reached, bin.Infected, bin.Scopes, bin.Startup); got != "[p/p.go] [init] [init] [s/init] 0.5" {
+	// The files of the instrumented packages the binary links, whether
+	// their code ran or not.
+	if got := fmt.Sprintf("%v %v %v %v %v", bin.Files, bin.Reached, bin.Infected, bin.Scopes, bin.Startup); got != "[q/q.go p/p.go p/q.go] [init] [init] [s/init] 0.5" {
 		t.Errorf("binary: %s", got)
 	}
 	if fmt.Sprint(bin.Reads) != fmt.Sprintf("map[env:NEW:%s env:OLD:old]", hashStrings("1")) || bin.Modules != e.binModules("m/p") || bin.Modules == hashStrings() {
@@ -341,10 +348,10 @@ func TestMergeDry(t *testing.T) {
 // and its tests' verdicts not reused, its mutants run with its tests.
 func TestPartialRecords(t *testing.T) {
 	e := &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
-		modOf: map[string]string{}, testDeps: map[string][]string{},
-		pkgs: map[string]*pkgData{"m/p": {tests: []*TestState{{Name: "TestA"}}, list: &listPkg{TestGoFiles: []string{"p_test.go"}}}}}
+		modOf: map[string]string{}, testDeps: map[string][]string{"m/p": {"m/p [m/p.test]"}},
+		pkgs: map[string]*pkgData{"m/p": {files: []*FileState{{Rel: "p.go"}}, tests: []*TestState{{Name: "TestA"}}, list: &listPkg{TestGoFiles: []string{"p_test.go"}}}}}
 	empty := newDryTest()
-	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, files: []string{"p.go"}, partial: true})
+	e.mergeDry("m/p", []string{"TestA"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestA": empty}, partial: true})
 	bin := e.next.Binaries["m/p"]
 	if !bin.Partial || len(e.result.Warnings) != 1 || !strings.HasPrefix(e.result.Warnings[0], "m/p: TestMain ended neither") {
 		t.Errorf("partial %v, warnings %q", bin.Partial, e.result.Warnings)

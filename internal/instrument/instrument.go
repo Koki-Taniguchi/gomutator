@@ -12,6 +12,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,10 @@ type Options struct {
 	ExcludeMutators map[string]bool
 	// ProbesOnly adds the function entry probes and no mutant.
 	ProbesOnly bool
+	// Sys has the package give the runtime the system calls, with package
+	// syscall's functions: for a package that imports syscall already,
+	// directly or not (see Instrument).
+	Sys bool
 	// MutateNoise mutates what is left out as noise: logging but for the
 	// AridCallees (log, log/slog, print, fmt.Fprint* to os.Stderr), error and
 	// panic messages and usage texts, literals beside an error that is not
@@ -129,6 +134,8 @@ type FileResult struct {
 
 	shift  int
 	ranges []outRange
+	decl   string // the declaration of the file's variable
+	declAt int    // where in Out a declaration can go: after the imports
 }
 
 // outRange is where a site's instrumented text is in Out (before the shift),
@@ -176,7 +183,24 @@ func offsetOf(b []byte, line, col int) int {
 	return -1
 }
 
-// Instrument instruments every file of pkg.
+// Instrument instruments every file of pkg, in the order the compiler gets
+// them.
+//
+// The instrumentation leaves the order in which Go initializes the
+// package's variables, and the packages, as it is without it:
+//
+//   - The variables of the files (the runtime's File) need no code to
+//     initialize, and are all declared in the first file, before every
+//     other declaration of the package. Go initializes the variable that
+//     is ready and declared first, and a variable whose initialization
+//     calls a function waits for the ones the function uses: declared
+//     after it, or in a later file, a file's variable would let a variable
+//     that does not wait for it go first.
+//   - The runtime has nothing to initialize, nor do its imports: importing
+//     it adds nothing to wait for (see package rtsrc).
+//   - With opts.Sys, the first of the package's variables is the call that
+//     gives the runtime the system calls, through an import of syscall:
+//     the package imports it already, and waits for nothing more.
 func Instrument(pkg *Package, opts *Options) []*FileResult {
 	cs := make([]*collector, len(pkg.Files))
 	for i, f := range pkg.Files {
@@ -197,10 +221,39 @@ func Instrument(pkg *Package, opts *Options) []*FileResult {
 		}
 	}
 	var out []*FileResult
+	var decls strings.Builder
 	for i, f := range pkg.Files {
-		out = append(out, instrumentFile(f, opts, cs[i]))
+		r := instrumentFile(f, opts, cs[i], i == 0)
+		out = append(out, r)
+		// In the first file, which has its own name for the runtime.
+		decls.WriteString("; var " + cs[i].pfx + "F_" + cs[i].tag + " = " + cs[0].pfx + "rt." + r.decl)
+	}
+	if len(out) > 0 {
+		first, d := out[0], decls.String()
+		if opts.Sys {
+			d = "; var _ = " + cs[0].pfx + "rt.Sys(" + sysArgs(cs[0].pfx+"sys") + ")" + d
+		}
+		first.Out = slices.Concat(first.Out[:first.declAt], []byte(d), first.Out[first.declAt:])
+		first.shift += len(d)
 	}
 	return out
+}
+
+// sysArgs are the arguments of the runtime's Sys, with the functions of
+// package syscall, imported as sys: the same text on every system.
+func sysArgs(sys string) string {
+	return sys + ".Getpid, " + sys + ".Exit, " + sys + ".Setenv, " + sys + ".Unsetenv, " + sys + ".Unlink, " +
+		"func(p string, trunc bool) (func([]byte) bool, bool) { " +
+		"f := " + sys + ".O_WRONLY | " + sys + ".O_CREAT | " + sys + ".O_APPEND | " + sys + ".O_CLOEXEC; if trunc { f |= " + sys + ".O_TRUNC }; " +
+		"for { fd, err := " + sys + ".Open(p, f, 0o644); if err == " + sys + ".EINTR { continue }; if err != nil { return nil, false }; " +
+		"return func(b []byte) bool { for { n, err := " + sys + ".Write(fd, b); if err == " + sys + ".EINTR { continue }; return err == nil && n == len(b) } }, true } }"
+}
+
+// SysFile is a file for a package main that is not instrumented, with the
+// call that gives the runtime the system calls: a command that links only
+// instrumented packages without the call could write nothing.
+func SysFile(rtImport string) []byte {
+	return []byte("package main\n\nimport (\n\t_gmrt " + strconv.Quote(rtImport) + "\n\t_gmsys \"syscall\"\n)\n\nvar _ = _gmrt.Sys(" + sysArgs("_gmsys") + ")\n")
 }
 
 // FileTag is the suffix of the per-file identifiers the instrumenter declares.
@@ -218,7 +271,7 @@ func hashKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
+func instrumentFile(f *SourceFile, opts *Options, c *collector, first bool) *FileResult {
 	res := &FileResult{Rel: f.Rel, Tag: c.tag, DeclHash: c.declHash()}
 	res.Scopes = c.scopes
 
@@ -280,10 +333,20 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	r.emit(0, len(f.Src), -1)
 	body := r.buf.Bytes()
 
-	// Imports go on the package clause's line, the registration after the last line.
+	// Imports go on the package clause's line; the files' variables after
+	// the first file's imports, on the last one's line (Instrument).
 	at := c.fileOff(f.AST.Name.End())
+	declAt := at
+	for _, d := range f.AST.Decls {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+			declAt = c.fileOff(gd.End())
+		}
+	}
 	var hdr strings.Builder
 	hdr.WriteString("; import (" + c.pfx + "rt \"" + opts.RTImport + "\"")
+	if first && opts.Sys {
+		hdr.WriteString("; " + c.pfx + "sys \"syscall\"")
+	}
 	for _, p := range c.aliasOrder {
 		if r.usedAliases[p] {
 			hdr.WriteString("; " + c.aliases[p] + " \"" + p + "\"")
@@ -297,10 +360,12 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	if out[len(out)-1] != '\n' { // out has the imports at least
 		out = append(out, '\n')
 	}
-	out = append(out, "var "+r.file+" = "+r.rt+".Register("+strconv.Quote(f.Rel)+", "+itoa(n)+", "+itoa(c.probes)+")\n"...)
+	out = append(out, "var _ *"+r.rt+".File\n"...) // the import is used, whatever the file has
 	out = append(out, twins...)
 	res.Out = out
 	res.shift = hdr.Len()
 	res.ranges = r.ranges
+	res.decl = "File{Key: " + strconv.Quote(f.Rel) + ", Mutants: " + itoa(n) + ", Scopes: " + itoa(c.probes) + "}"
+	res.declAt = declAt + hdr.Len()
 	return res
 }

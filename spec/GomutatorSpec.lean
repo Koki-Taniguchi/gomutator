@@ -12,3 +12,4 @@ import GomutatorSpec.Diff
 import GomutatorSpec.Equivalent
 import GomutatorSpec.Logical
 import GomutatorSpec.Impossible
+import GomutatorSpec.InitOrder

@@ -541,7 +541,7 @@ func main() {
 	}
 	instrumented := buildProgram(t, map[string]string{
 		"dep/dep.go": depSrc,
-		"p/decl.go":  declSrc,
+		"p/decl.go":  string(results[0].Out), // the first file declares every file's variable
 		"p/x.go":     string(res.Out),
 		"main.go":    mainSrc,
 	})

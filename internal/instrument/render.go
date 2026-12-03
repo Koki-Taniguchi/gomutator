@@ -173,7 +173,7 @@ func (r *renderer) render(s *site, i int) {
 			r.setup(s, i, refs, 0, len(s.ops), begin)
 		}
 		orig := r.origExpr(s, refs)
-		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, orig)
+		r.w("if %s.Dry() { var "+r.p+"o %s = %s; ", r.rt, s.typ, orig)
 		r.earlyProbes(s)
 		for j, v := range s.vars {
 			if v.early == "" && v.weak {
@@ -215,7 +215,7 @@ func (r *renderer) render(s *site, i int) {
 				}
 			}
 		}
-		r.w("if %s.Dry { var "+r.p+"o %s = %s; ", r.rt, s.typ, refs[0])
+		r.w("if %s.Dry() { var "+r.p+"o %s = %s; ", r.rt, s.typ, refs[0])
 		if s.op == token.LAND {
 			r.w("if "+r.p+"o { "+r.p+"o = %s; ", refs[1])
 			r.w("if !"+r.p+"o { %s}; ", inner)
@@ -314,7 +314,7 @@ func (r *renderer) panicGuard(s *site) bool {
 	if marks.Len() == 0 {
 		return false
 	}
-	r.w("if %s.Dry { defer func() { if %sk == 0 { %s} }() }; ", r.rt, r.p, marks.String())
+	r.w("if %s.Dry() { defer func() { if %sk == 0 { %s} }() }; ", r.rt, r.p, marks.String())
 	return true
 }
 

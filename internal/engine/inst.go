@@ -53,7 +53,7 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
-		parts = append(parts, "probes only", strconv.FormatBool(d.probeOnly),
+		parts = append(parts, "sys", strconv.FormatBool(slices.Contains(d.list.Deps, "syscall")), "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
 		d.inputHash = hashStrings(parts...)
@@ -88,6 +88,9 @@ func (e *engine) instrument(ctx context.Context) error {
 		}
 	}
 	if err := e.instrumentTests(); err != nil {
+		return err
+	}
+	if err := e.sysCommands(ctx); err != nil {
 		return err
 	}
 	e.indexScopes()
@@ -265,6 +268,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
+	opts.Sys = givesSys(d.list)
 	results := instrument.Instrument(tpkg, opts)
 	d.files = nil
 	for _, r := range results {
@@ -416,6 +420,30 @@ func (e *engine) instrumentTests() error {
 		d.noFailfast = d.opaqueMain
 		d.sharedState = sharedState || pkgSharedState[ip]
 		d.hasPkgVar = hasPkgVar || pkgHasVar[ip]
+		// What gomutator adds to the tests goes into the external test
+		// package, which only the test binary's main imports: one that is
+		// new changes nothing in the order Go initializes the other
+		// packages in, and one that exists must import already, directly or
+		// not, what is added.
+		xdeps, xtest := e.variantDeps[ip+"_test ["+ip+".test]"], len(d.list.XTestGoFiles) > 0
+		xpkg := d.list.Name + "_test"
+		if xtest && !containsAll(xdeps, rtsrc.HostImports) {
+			return fmt.Errorf("%s: its external test package imports neither fmt nor testing, directly or not: gomutator's runtime would change the order in which the packages are initialized", ip)
+		}
+		// The host, in a directory of the tested package: its path sorts
+		// before the external test package's, which waits for it (see the
+		// host package).
+		hostDir := filepath.Join(d.list.Dir, hostDirName)
+		if fileExists(hostDir) {
+			return fmt.Errorf("%s already exists in %s; gomutator needs that directory name for its runtime", hostDirName, d.list.Dir)
+		}
+		if err := e.writeCache(hostCache, []byte(rtsrc.HostSource(e.rtImport))); err != nil {
+			return err
+		}
+		e.overlay[filepath.Join(hostDir, "host.go")] = filepath.Join(e.cache, hostCache)
+		if err := e.addTestFile(d, "zz_gomutator_host", []byte("package "+xpkg+"\n\nimport _ \""+ip+"/"+hostDirName+"\"\n")); err != nil {
+			return err
+		}
 		if !hasMain {
 			// The package's other files share its package block (and their
 			// imports' names may not be declared there).
@@ -429,37 +457,21 @@ func (e *engine) instrumentTests() error {
 				}
 				testNamedMain[0] = namesTestMain(f)
 			}
-			pkg, ok := testMainPackage(d.list, testNamedMain)
+			pkg, ok := testMainPackage(d.list, e.variantDeps[ip+" ["+ip+".test]"], xdeps, testNamedMain)
 			if !ok {
-				return fmt.Errorf("%s: a test named TestMain in both test packages leaves no package for gomutator's TestMain", ip)
+				return fmt.Errorf("%s: no test package for gomutator's TestMain: a declaration is named TestMain in both, or the one left imports neither os nor testing, directly or not", ip)
 			}
-			// A name no file of the directory has: the overlay would put it
-			// in place of that file.
-			path := filepath.Join(d.list.Dir, generatedMain)
-			for n := 1; fileExists(path); n++ {
-				path = filepath.Join(d.list.Dir, strings.TrimSuffix(generatedMain, "_test.go")+strconv.Itoa(n)+"_test.go")
-			}
-			out := overlayFile(e.rel(path))
-			if err := e.writeCache(out, instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
+			if err := e.addTestFile(d, strings.TrimSuffix(generatedMain, "_test.go"), instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
 				return err
 			}
-			e.overlay[path] = filepath.Join(e.cache, out)
 		}
 		if unseenDep && !hidesRun {
-			pkg := d.list.Name
-			if len(d.list.TestGoFiles) == 0 {
-				pkg = d.list.Name + "_test"
-			}
-			path := filepath.Join(d.list.Dir, "zz_gomutator_unseen_test.go")
-			for n := 1; fileExists(path) || e.overlay[path] != ""; n++ {
-				path = filepath.Join(d.list.Dir, "zz_gomutator_unseen"+strconv.Itoa(n)+"_test.go")
-			}
-			out := overlayFile(e.rel(path))
-			src := []byte("package " + pkg + "\n\nimport _gmrt \"" + e.rtImport + "\"\n\nfunc init() { _gmrt.Unseen() }\n")
-			if err := e.writeCache(out, src); err != nil {
+			// In the external test package, which the host gives something
+			// to initialize if nothing else does: an init in a package
+			// without any would have its importers wait for it.
+			if err := e.addTestFile(d, "zz_gomutator_unseen", []byte("package "+xpkg+"\n\nimport _gmrt \""+e.rtImport+"\"\n\nfunc init() { _gmrt.Unseen() }\n")); err != nil {
 				return err
 			}
-			e.overlay[path] = filepath.Join(e.cache, out)
 		}
 		d.tests = e.testStates(ip, d, extFiles, pkgLinkname)
 	}
@@ -616,25 +628,56 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// testMainPackage returns the package of the generated TestMain: the
-// external test package when there are only external tests, so that the
-// package is not compiled again for its test binary (with the package itself
-// the tests would run the same, built more slowly); the other one when a
-// declaration named TestMain that is no TestMain(m *testing.M) (a test
-// TestMain(t *testing.T), a variable; testNamedMain: in the package, in the
-// external one) takes the name. ok is false when both do.
-func testMainPackage(p *listPkg, testNamedMain [2]bool) (pkg string, ok bool) {
-	names := [2]string{p.Name, p.Name + "_test"}
-	first := 0
-	if len(p.TestGoFiles) == 0 {
-		first = 1
+// hostDirName is the directory of the host in a tested package's: the go
+// command leaves a directory whose name begins with an underscore out of
+// ./..., and imports a package in it by its path.
+const hostDirName = "_" + rtsrc.HostName
+
+// hostCache is where, relative to the cache, the host's source is: one
+// file for the directories of all the tested packages.
+const hostCache = "overlay/" + rtsrc.HostName + ".go"
+
+// addTestFile adds a test file with the content src to the tested package d
+// through the overlay, named base and "_test.go", or with a number where a
+// file of the directory or of the overlay has the name: the overlay would
+// put it in place of that file.
+func (e *engine) addTestFile(d *pkgData, base string, src []byte) error {
+	path := filepath.Join(d.list.Dir, base+"_test.go")
+	for n := 1; fileExists(path) || e.overlay[path] != ""; n++ {
+		path = filepath.Join(d.list.Dir, base+strconv.Itoa(n)+"_test.go")
 	}
-	for _, i := range []int{first, 1 - first} {
-		if !testNamedMain[i] {
-			return names[i], true
-		}
+	out := overlayFile(e.rel(path))
+	if err := e.writeCache(out, src); err != nil {
+		return err
+	}
+	e.overlay[path] = filepath.Join(e.cache, out)
+	return nil
+}
+
+// testMainPackage returns the package of the generated TestMain, which
+// imports os and testing: the external test package, if it is new (it has no
+// file: only the test binary's main imports it) or imports them already,
+// directly or not (xdeps); else the package's tests, if there are some and
+// they do (deps). An import the package lacked would have it wait for
+// packages it was initialized before. Not where a declaration named TestMain
+// that is no TestMain(m *testing.M) (a test TestMain(t *testing.T), a
+// variable; named: in the package, in the external one) takes the name. ok
+// is false when none is left.
+func testMainPackage(p *listPkg, deps, xdeps []string, named [2]bool) (pkg string, ok bool) {
+	need := []string{"os", "testing"}
+	if !named[1] && (len(p.XTestGoFiles) == 0 || containsAll(xdeps, need)) {
+		return p.Name + "_test", true
+	}
+	if !named[0] && len(p.TestGoFiles) > 0 && containsAll(deps, need) {
+		return p.Name, true
 	}
 	return "", false
+}
+
+// containsAll reports whether deps, a package's imports (direct or not),
+// has all of need.
+func containsAll(deps, need []string) bool {
+	return !slices.ContainsFunc(need, func(n string) bool { return !slices.Contains(deps, n) })
 }
 
 // externalFiles returns the files, with their hashes, of the module's
@@ -748,6 +791,51 @@ func (e *engine) indexScopes() {
 			}
 		}
 	}
+}
+
+// givesSys reports whether package p can give the runtime the system calls
+// (Sys) with the initialization order kept: syscall is among its
+// dependencies, so the import it gets is of a package it waits for already;
+// or it is a command without tests — package main, the last initialized of
+// the only binary that links it (a test binary would link it before others).
+func givesSys(p *listPkg) bool {
+	return slices.Contains(p.Deps, "syscall") || p.Name == "main" && len(p.TestGoFiles) == 0 && len(p.XTestGoFiles) == 0
+}
+
+// sysCommands gives the module's commands that are not instrumented a file
+// with the call of Sys, through the overlay: a test can build one that links
+// only instrumented packages without the call, which then could neither
+// record what it reaches nor say that it ran. Only where that can happen
+// (quietChild), and where the call keeps the command's initialization order
+// (givesSys). A command go list ./... does not name (in testdata, or one a
+// test writes) stays without.
+func (e *engine) sysCommands(ctx context.Context) error {
+	if !slices.ContainsFunc(e.order, func(ip string) bool { return e.pkgs[ip].quietChild }) {
+		return nil
+	}
+	args := []string{"-json=ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,Deps,Module"}
+	if e.cfg.Tags != "" {
+		args = append(args, "-tags", e.cfg.Tags)
+	}
+	list, err := e.goList(ctx, append(args, "./...")...)
+	if err != nil {
+		return err
+	}
+	for _, p := range list {
+		if d := e.pkgs[p.ImportPath]; p.Name != "main" || len(p.GoFiles) == 0 || p.Module == nil || !p.Module.Main || d != nil && d.target || !givesSys(p) {
+			continue
+		}
+		path := filepath.Join(p.Dir, "zz_gomutator_sys.go")
+		if fileExists(path) {
+			continue
+		}
+		out := overlayFile(e.rel(path))
+		if err := e.writeCache(out, instrument.SysFile(e.rtImport)); err != nil {
+			return err
+		}
+		e.overlay[path] = filepath.Join(e.cache, out)
+	}
+	return nil
 }
 
 func (e *engine) writeOverlay() error {

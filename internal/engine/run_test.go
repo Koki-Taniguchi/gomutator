@@ -1190,6 +1190,55 @@ func TestReadsNotLogged(t *testing.T) {
 	}
 }
 
+// TestQuietChild: a command the tests start that links only instrumented
+// packages with no syscall among their dependencies has no call of Sys, and
+// says nothing of itself (no ChildMark: rt.go). Where there is such a
+// package, a verdict of a binary that can start commands is not reused once
+// its runs' test log names a file that can be executed (os.StartProcess logs
+// the open of the program); one whose runs opened other files is, and so are
+// all where every instrumented package has the call.
+func TestQuietChild(t *testing.T) {
+	run := func(t *testing.T, calcSrc func(string) string) (add, pos *MutantResult) {
+		cli := &fakePkg{src: map[string]string{"cli.go": "package cli\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n"}}
+		p := calc()
+		p.src["calc.go"] = calcSrc(p.src["calc.go"])
+		p.links = []string{"cli"}
+		f := newFake(t, map[string]*fakePkg{"calc": p, "cli": cli})
+		f.write("calc/data.txt", "a")
+		f.write("calc/tool.sh", "#!/bin/sh\n")
+		if err := os.Chmod(filepath.Join(f.root, "calc", "tool.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.reads = func(m instrument.Mutant) []string {
+			switch m.Func {
+			case "Add":
+				return []string{"calc/tool.sh"}
+			case "Pos":
+				return []string{"calc/data.txt"}
+			}
+			return nil
+		}
+		f.mustRun(nil)
+		res := f.mustRun(nil)
+		return find(t, res, "Add", "ArithmeticOperator", "a - b"), find(t, res, "Pos", "EqualityOperator", "a >= 0")
+	}
+	add, pos := run(t, func(src string) string { return src })
+	if add.Reused {
+		t.Error("its runs opened a file that can be executed, and a command could not have said it ran: reused")
+	}
+	if !pos.Reused && runtime.GOOS != "windows" { // no mode to tell there: every file counts
+		t.Error("its runs opened a file that cannot be executed: not reused")
+	}
+	// calc with syscall among its dependencies: every instrumented package
+	// has the call of Sys, and a command marks itself.
+	add, pos = run(t, func(src string) string {
+		return strings.Replace(src, "package calc\n", "package calc\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n", 1)
+	})
+	if !add.Reused || !pos.Reused {
+		t.Errorf("every instrumented package has the call of Sys: reused %v, %v", add.Reused, pos.Reused)
+	}
+}
+
 // TestPanicRecorded: a mutant that makes a test panic is decided by runs
 // that end at the panic, as go test does (PanicMark); the runtime writes
 // the test log out first (DyingMark), so the runs' records hold what they
@@ -1775,12 +1824,18 @@ func TestOverlayReplaces(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"base/base.go .gomutator/overlay/base/base.go",
+		// The host of each tested package is one file, and the file of its
+		// external test package that imports it is the package's own.
+		"calc/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
 		"calc/calc.go .gomutator/overlay/calc/calc.go",
 		"calc/calc_test.go .gomutator/overlay/calc/calc_test.go",
+		"calc/zz_gomutator_host_test.go .gomutator/overlay/calc/zz_gomutator_host_test.go",
 		"calc/zz_gomutator_main_test.go .gomutator/overlay/calc/zz_gomutator_main_test.go",
 		"gomutatorrt/rt.go .gomutator/overlay/gomutatorrt/rt.go",
+		"tm/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
 		"tm/tm.go .gomutator/overlay/tm/tm.go",
 		"tm/tm_test.go .gomutator/overlay/tm/tm_test.go",
+		"tm/zz_gomutator_host_test.go .gomutator/overlay/tm/zz_gomutator_host_test.go",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("overlay\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1792,6 +1847,9 @@ func TestOverlayReplaces(t *testing.T) {
 	}
 	if rt, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorrt", "rt.go")); err != nil || string(rt) != rtsrc.Source() {
 		t.Errorf("the runtime: %v", err)
+	}
+	if host, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorhost.go")); err != nil || string(host) != rtsrc.HostSource("example.com/m/gomutatorrt") {
+		t.Errorf("the host: %v", err)
 	}
 	// An edit of a test file: the overlay is written again, the same.
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)

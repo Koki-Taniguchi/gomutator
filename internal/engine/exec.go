@@ -1054,6 +1054,9 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		})
 		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
 		maps.Copy(j.reads, reads)
+		if d != nil && d.quietChild && e.startedProcess(testLog, d.list.Dir, worker) {
+			j.blind = true // a command the tests started may have read more, with no ChildMark
+		}
 		return r, e.readEntered(entered, j.entered), cleared, logged
 	}
 	firstFailedWithFF := false

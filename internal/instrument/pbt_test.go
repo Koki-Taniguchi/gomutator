@@ -376,7 +376,7 @@ func checkSwitching(t *testing.T, seed uint64) bool {
 	// main.go: "inst" prints the instrumented functions, "ref k" the
 	// source with mutant k (-1: none), "dry" runs the dry run's recording.
 	var mb strings.Builder
-	mb.WriteString("package main\n\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"os\"\n\t\"strconv\"\n\n\trt \"example.com/m/gomutatorrt\"\n\t\"example.com/m/p\"\n\t\"example.com/m/ref\"\n)\n\n")
+	mb.WriteString("package main\n\nimport (\n\t\"fmt\"\n\t\"math\"\n\t\"os\"\n\t\"strconv\"\n\n\t_ \"example.com/m/gomutatorhost\"\n\trt \"example.com/m/gomutatorrt\"\n\t\"example.com/m/p\"\n\t\"example.com/m/ref\"\n)\n\n")
 	mb.WriteString(g.inputs() + "\n\nvar _ = math.Copysign\n\n")
 	mb.WriteString("func show(f func() any) (out string) {\n\tdefer func() {\n\t\tif recover() != nil {\n\t\t\tout = \"panic\"\n\t\t}\n\t}()\n\tv := f()\n\treturn fmt.Sprintf(\"%T %v\", v, v)\n}\n\n")
 	args := "in.a, in.b, in.c, in.s, in.u, in.p, in.q, in.x, in.y"
@@ -403,7 +403,9 @@ func checkSwitching(t *testing.T, seed uint64) bool {
 		"p/p.go":            string(res.Out),
 		"ref/ref.go":        ref.String(),
 		"gomutatorrt/rt.go": rtsrc.Source(),
-		"main.go":           mb.String(),
+		// The host writes the dry run's records.
+		"gomutatorhost/host.go": rtsrc.HostSource(rtImport),
+		"main.go":               mb.String(),
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

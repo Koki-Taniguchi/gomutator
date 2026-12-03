@@ -104,10 +104,46 @@ printing an AST, so formatting and comments outside the sites stay.
 
 ## The runtime and the test hooks
 
-The runtime (`internal/rtsrc/rt.go`) is written into the target module as a
-new package through the `-overlay` file; the overlay can add directories, and
-`-vet=off` is needed since vet does not see them. Every instrumented file
-imports it, so all packages of one test binary share one state.
+The runtime is two packages written into the target module through the
+`-overlay` file; the overlay can add directories, and `-vet=off` is needed
+since vet does not see them.
+
+`gomutatorrt` (`internal/rtsrc/rt.go`) is what every instrumented file
+imports, so all packages of one binary share one state. Nothing of it may
+change the order in which Go initializes the packages and their variables,
+which a test can observe (`spec/GomutatorSpec/InitOrder.lean`; the linker
+takes, of the packages whose imports are done, the one whose path sorts
+first, and the compiler, of the variables that wait for none, the one
+declared first):
+
+- It imports `sync/atomic` and `unsafe` only and has nothing to initialize
+  (no `init`, no variable that needs code), so it has no init task and a
+  package that imports it waits for nothing more. It reads the environment
+  and the arguments from the Go runtime's copies (`syscall.runtime_envs`,
+  `os.runtime_args`, by `//go:linkname`) at its first use.
+- A file's record (`File{Key, Mutants, Scopes}`) is a variable that needs no
+  code, and joins the runtime's list when the file's code first runs. The
+  records of all the files are declared in the package's first file, after
+  its imports: before every variable of the package, waiting for none, they
+  leave the others in their order (`front_kept`). Since the runtime only
+  knows the files whose code ran, the engine takes the files a binary links
+  from its build (`linkedFiles`).
+- The system calls (to write the records, to exit at the hit limit) are given
+  by `Sys`, called from a variable declared before the files' in every
+  instrumented package that has `syscall` among its dependencies: the import
+  it gets is of a package it waits for already (`edge_kept`). A command
+  without tests gets the call too: `package main` is the last initialized of
+  its binary, and the packages `syscall` brings wait for none of the others
+  (`added_kept`).
+
+The host (`internal/rtsrc/host/host.go`) is what follows the tests (the
+running tests, the records' end, the test log), and imports `os`, `reflect`
+and more. It is added as the directory `_gomutatorhost` of every tested
+package and imported by a file added to the package's external test package,
+which only the test binary's main imports: a new one changes nothing, and one
+that exists must depend already on all the host imports (it does when it
+imports `fmt` or `testing`), else the run stops. The host's path sorts before
+the external test package's, which waits for it (`host_kept`).
 
 Test files are instrumented too (syntactically): `Enter(t)` at the start of
 every function taking a `*testing.T` or `*testing.F` (spelled `*x.T` with x
@@ -170,10 +206,11 @@ into a panic it can recover) writes the records provisional too. What runs outsi
 any test, before or after them, is credited to every test of the binary (the
 last example, which nothing else ends, ends as `m.Run()` returns). A
 package without `TestMain` gets one through the overlay, in a file of a
-name no file of the directory has, in its external test package if it has
-only external tests or another declaration named `TestMain` in the package
-(a test `TestMain(t *testing.T)`, a variable, in a test file or not, an
-import named so in any of its files), else in the package.
+name no file of the directory has: in its external test package, if that is
+new or depends on `os` and `testing` already and has no other declaration
+named `TestMain` (a test `TestMain(t *testing.T)`, a variable, an import
+named so in any of its files); else in the package's tests, on the same
+conditions (`testMainPackage`); else the run stops.
 
 Processes the tests start: a binary whose tests can start one (its package,
 or a dependency outside the standard library, imports `os/exec`) is in scope
@@ -193,6 +230,20 @@ its dry run again at every run, as one whose records stop at `m.Run()`
 whose test files may call it unseen (the records say `R`): the test log may
 not hold what every call read. A mutant run of such a binary is not reused
 either (it notes `ran` twice, or `ran -1`).
+
+A process writes only once a package it links has called `Sys`. A command a
+test builds that links only instrumented packages without the call (none has
+`syscall` among its dependencies, and its `package main` is not
+instrumented) would write nothing, so where a binary can start commands and
+there is such a package (`quietChild`), the module's commands outside the
+patterns get a file with the call through the overlay (`sysCommands`: those
+`go list ./...` names, without tests). A command it does not name (in
+`testdata`, written by a test) stays silent: what only it reaches is not
+recorded, and since it leaves no `ChildMark` either, a run whose test log
+shows that a process may have been started is not reused, nor is a dry run
+(`startedProcess`: `os.StartProcess` logs the open of the program, so the
+log names a file that can be executed, or one gone from outside the
+temporary directories).
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind

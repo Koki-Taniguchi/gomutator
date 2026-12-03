@@ -192,6 +192,52 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 	return reads, true
 }
 
+// startedProcess reports whether the tests whose log is at path, written in
+// dir by a process of worker, may have started a process: os.StartProcess
+// logs the open of the program, so a log that names no file that can be
+// executed has none. A file that is gone counts, but in the worker's
+// temporary directories: a program built there was built by a go command
+// the tests started, itself opened. Without a mode to tell (Windows), every
+// file counts.
+func (e *engine) startedProcess(path, dir string, worker int) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	e.readDirsOnce.Do(e.setReadDirs)
+	var temp []string
+	for _, d := range e.readTemp[worker%len(e.readTemp)] {
+		if !filepath.IsAbs(d) {
+			d = filepath.Join(dir, d)
+		}
+		temp = append(temp, d)
+	}
+	temp, _ = e.resolvedDirs(temp)
+	cwd := dir
+	for l := range bytes.Lines(b) {
+		op, arg, _ := strings.Cut(strings.TrimSuffix(string(l), "\n"), " ")
+		if op != "open" && op != "chdir" {
+			continue
+		}
+		if !filepath.IsAbs(arg) {
+			arg = filepath.Join(cwd, arg)
+		}
+		if op == "chdir" {
+			cwd = arg
+			continue
+		}
+		switch fi, err := os.Stat(arg); {
+		case err != nil:
+			if !under(filepath.Clean(arg), temp) {
+				return true
+			}
+		case fi.Mode().IsRegular() && (fi.Mode()&0o111 != 0 || runtime.GOOS == "windows"):
+			return true
+		}
+	}
+	return false
+}
+
 // dotDot reports whether name has a ".." element.
 func dotDot(name string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(name), "/"), "..")
