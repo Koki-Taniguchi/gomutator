@@ -48,7 +48,8 @@ func (e *engine) instrument(ctx context.Context) error {
 			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
 		// The package's own test files: a name of the universe they declare
-		// leaves it as it is (universeName).
+		// can leave it as it is (hiddenName), and its test binary has the
+		// package with them (testInitOrder).
 		for _, n := range d.list.TestGoFiles {
 			parts = append(parts, "test "+n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
@@ -58,6 +59,16 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
+		// The package as its own test binary has it, with its test files
+		// (testInitOrder): the packages they import besides.
+		if v := e.variants[ip+" ["+ip+".test]"]; v != nil {
+			for _, dep := range v.Deps {
+				if _, ok := e.pkgs[dep]; ok && !slices.Contains(d.list.Deps, dep) {
+					parts = append(parts, dep, e.apiHash(dep, api))
+				}
+			}
+			parts = append(parts, "test modules", e.modulesHash(v.Deps))
+		}
 		var err error
 		if d.declsName, err = declsName(d.list.Dir); err != nil {
 			return err
@@ -79,7 +90,7 @@ func (e *engine) instrument(ctx context.Context) error {
 				}
 			}
 			if e.overlaysExist(old) {
-				d.files, d.initHash = old.Files, old.InitHash
+				d.files, d.initHash, d.testInitHash = old.Files, old.InitHash, old.TestInitHash
 				continue
 			}
 		}
@@ -170,11 +181,11 @@ func (f importerFunc) Import(path string) (*types.Package, error) { return f(pat
 
 // importsOf returns what the packages import, through their import maps
 // (vendoring), without the pseudo-packages C and unsafe, sorted.
-func importsOf(pkgs []*pkgData) []string {
+func importsOf(pkgs []*listPkg) []string {
 	imports := map[string]struct{}{}
-	for _, d := range pkgs {
-		for _, imp := range d.list.Imports {
-			if m, ok := d.list.ImportMap[imp]; ok {
+	for _, p := range pkgs {
+		for _, imp := range p.Imports {
+			if m, ok := p.ImportMap[imp]; ok {
 				imp = m
 			}
 			if imp != "C" && imp != "unsafe" {
@@ -212,7 +223,14 @@ func gcImporter(fset *token.FileSet, exports map[string]string) types.Importer {
 // is checked. A package that does not type-check is not mutated.
 func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 	exports := map[string]string{}
-	if imports := importsOf(need); len(imports) > 0 {
+	lists := make([]*listPkg, 0, 2*len(need))
+	for _, d := range need {
+		lists = append(lists, d.list)
+		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil {
+			lists = append(lists, v) // with its test files' imports
+		}
+	}
+	if imports := importsOf(lists); len(imports) > 0 {
 		args := []string{"-export", "-json=ImportPath,Export,Error"}
 		if e.cfg.Tags != "" {
 			args = append(args, "-tags", e.cfg.Tags)
@@ -282,6 +300,13 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 			d.target, d.files = false, nil
 			continue
 		}
+		d.testInitHash = ""
+		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil && len(d.list.TestGoFiles) > 0 {
+			var err error
+			if d.testInitHash, err = e.testInitOrder(d, v, fset, gc, goVersion, files, srcs); err != nil {
+				return err
+			}
+		}
 		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
 			return err
 		}
@@ -342,6 +367,61 @@ func hiddenName(fset *token.FileSet, p *listPkg, info *types.Info) (string, erro
 		}
 	}
 	return "", nil
+}
+
+// testInitOrder hashes the order in which the variables of package d are
+// initialized in its own test binary, which builds the package with its
+// test files (v, its row of go list -test): instrument.InitOrderHash of
+// the files together. A method or a name a test file declares changes what
+// the package's other files refer to (T{}.Load() is the method of an
+// embedded type until a test file declares (T).Load; len is the built-in
+// until one declares len), and so the order there, with an edit of a
+// function no test enters and the order of the package as other binaries
+// have it, of its files alone, as it was. files and srcs are the package's
+// files, parsed.
+//
+// Where the files do not type-check together here, the hash is of the
+// package's files as they are: any edit of them counts.
+func (e *engine) testInitOrder(d *pkgData, v *listPkg, fset *token.FileSet, gc types.Importer, goVersion string, files []*ast.File, srcs []*instrument.SourceFile) (string, error) {
+	whole := func() (string, error) {
+		parts := []string{"files"}
+		for _, n := range d.list.GoFiles {
+			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
+		}
+		return hashStrings(parts...), nil
+	}
+	files, srcs = slices.Clone(files), slices.Clone(srcs)
+	for _, n := range d.list.TestGoFiles {
+		path := filepath.Join(d.list.Dir, n)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return whole()
+		}
+		files = append(files, f)
+		srcs = append(srcs, &instrument.SourceFile{Rel: e.rel(path), Src: src, AST: f})
+	}
+	failed := false
+	info := &types.Info{}
+	conf := types.Config{
+		GoVersion: goVersion,
+		Sizes:     types.SizesFor("gc", runtime.GOARCH),
+		Importer: importerFunc(func(path string) (*types.Package, error) {
+			if m, ok := v.ImportMap[path]; ok {
+				path = m
+			}
+			return gc.Import(path)
+		}),
+		Error: func(error) { failed = true },
+	}
+	pkg, _ := conf.Check(d.list.ImportPath, fset, files, info)
+	if failed {
+		return whole()
+	}
+	return instrument.InitOrderHash(&instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}), nil
 }
 
 // instrumentPkg instruments a type-checked package and writes its overlay files.
@@ -419,7 +499,8 @@ func declsName(dir string) (string, error) {
 
 // setPkgState records a target package's instrumentation. Its declaration
 // hash covers the declarations without the functions' bodies, the embedded
-// files and the order its variables are initialized in: a change there can
+// files and the order its variables are initialized in, alone and with its
+// test files (testInitOrder): a change there can
 // change what any of its functions does, or what code that enters none of
 // them sees (a method set, the state initialization left).
 func (e *engine) setPkgState(d *pkgData) {
@@ -432,8 +513,11 @@ func (e *engine) setPkgState(d *pkgData) {
 		parts = append(parts, r, e.next.Hashes[r].Hash)
 	}
 	parts = append(parts, "init order", d.initHash)
+	if d.testInitHash != "" {
+		parts = append(parts, "init order with the test files", d.testInitHash)
+	}
 	d.declHash = hashStrings(parts...)
-	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, InitHash: d.initHash}
+	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, InitHash: d.initHash, TestInitHash: d.testInitHash}
 }
 
 // overlayFile returns where, relative to the cache, the overlay puts the

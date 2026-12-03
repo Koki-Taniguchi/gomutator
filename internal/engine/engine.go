@@ -162,8 +162,11 @@ type pkgData struct {
 	inputHash  string
 	declsName  string // the file of the files' variables (declsName)
 	declHash   string
-	initHash   string     // instrument.InitOrderHash
-	host       *hostPlace // where its host goes (placeHosts)
+	initHash   string // instrument.InitOrderHash
+	// testInitHash: the same of the package as its own test binary has it,
+	// with its test files (testInitOrder).
+	testInitHash string
+	host         *hostPlace // where its host goes (placeHosts)
 	// lineBreak: a file's name (from the module root) holds a line break,
 	// which the runtime's records, lines naming files, cannot hold: the
 	// package is left as it is.
@@ -226,6 +229,7 @@ type engine struct {
 	execs          map[string]bool            // the packages, as go list names them, whose code may start a process
 	mayStart       [][2]string                // the module's packages that do not import os/exec, each with a file of its own: findStarts reads them
 	variantDeps    map[string][]string        // a test package as go list names it ("p [p.test]", "p_test [p.test]") -> the packages it imports, directly or not
+	variants       map[string]*listPkg        // the same -> its row
 	extTests       map[string]bool            // the rows of go list that are external test packages ("p_test [p.test]"), built from p's test files: no package of import path p_test
 	goWork         string                     // the go.work the go command uses, "" for none
 	goroot         string
@@ -725,7 +729,7 @@ func (e *engine) readPackages(list []*listPkg) error {
 	}
 	e.pkgs = map[string]*pkgData{}
 	e.modOf, e.testDeps, e.variantDeps = map[string]string{}, map[string][]string{}, map[string][]string{}
-	e.extTests = map[string]bool{}
+	e.variants, e.extTests = map[string]*listPkg{}, map[string]bool{}
 	dirOf := map[string]string{}
 	for _, p := range list {
 		if p.ForTest == "" && !p.testMain() { // not the main of a's tests, which has the path of a package in a.test
@@ -735,6 +739,7 @@ func (e *engine) readPackages(list []*listPkg) error {
 	for _, p := range list {
 		if p.ForTest != "" {
 			e.variantDeps[p.ImportPath] = p.Deps
+			e.variants[p.ImportPath] = p
 			// The external test package of p, in p's directory: a package
 			// whose import path is p_test, built for p's tests, is in its own.
 			e.extTests[p.ImportPath] = p.ImportPath == p.ForTest+"_test ["+p.ForTest+".test]" && p.Dir == dirOf[p.ForTest]

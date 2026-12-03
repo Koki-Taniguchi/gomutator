@@ -44,6 +44,9 @@ type PkgState struct {
 	// InitHash is the order its variables are initialized in
 	// (instrument.InitOrderHash), which DeclHash takes in.
 	InitHash string `json:"initHash"`
+	// TestInitHash is the same with its test files, as its own test binary
+	// builds it (testInitOrder); "" for a package whose tests are not run.
+	TestInitHash string `json:"testInitHash,omitempty"`
 }
 
 // FileState is the instrumentation of one source file.

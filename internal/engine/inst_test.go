@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -174,15 +175,65 @@ func TestTestStates(t *testing.T) {
 }
 
 func TestImportsOf(t *testing.T) {
-	got := importsOf([]*pkgData{
-		{list: &listPkg{Imports: []string{"fmt", "C", "unsafe", "x.org/y"}, ImportMap: map[string]string{"x.org/y": "m/vendor/x.org/y"}}},
-		{list: &listPkg{Imports: []string{"errors", "fmt"}}},
+	got := importsOf([]*listPkg{
+		{Imports: []string{"fmt", "C", "unsafe", "x.org/y"}, ImportMap: map[string]string{"x.org/y": "m/vendor/x.org/y"}},
+		{Imports: []string{"errors", "fmt"}},
 	})
 	if fmt.Sprint(got) != "[errors fmt m/vendor/x.org/y]" {
 		t.Errorf("imports %v", got)
 	}
-	if got := importsOf([]*pkgData{{list: &listPkg{Imports: []string{"C"}}}}); len(got) != 0 {
+	if got := importsOf([]*listPkg{{Imports: []string{"C"}}}); len(got) != 0 {
 		t.Errorf("only C: %v", got)
+	}
+}
+
+// TestTestInitOrder: the order of a package's variables with its test files
+// is of the files type-checked together; where they are not (a test file
+// that does not parse, a name no file declares), the hash is of the
+// package's files as they are, and changes with any of them.
+func TestTestInitOrder(t *testing.T) {
+	const src = "package p\n\ntype Inner struct{}\n\nfunc (Inner) Load() int { return 0 }\n\ntype T struct{ Inner }\n\nfunc latent() int { return T{}.Load() }\n"
+	const test = "package p\n\nvar A = latent()\n\nvar B = 1\n"
+	hash := func(test, fileHash string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, s := range map[string]string{"p.go": src, "p_test.go": test} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e := &engine{root: dir, next: newSnapshot()}
+		e.next.Hashes["p.go"] = FileHash{Hash: fileHash}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, filepath.Join(dir, "p.go"), src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &pkgData{list: &listPkg{ImportPath: "m/p", Dir: dir, GoFiles: []string{"p.go"}, TestGoFiles: []string{"p_test.go"}}}
+		h, err := e.testInitOrder(d, &listPkg{}, fset, nil, "", []*ast.File{f}, []*instrument.SourceFile{{Rel: "p.go", Src: []byte(src), AST: f}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := hash(test, "1")
+	if got := hash(test, "2"); got != base {
+		t.Errorf("the order known: the hash follows the files' (%s, %s)", base, got)
+	}
+	if got := hash(test+"\nfunc (T) Load() int { return B }\n", "1"); got == base {
+		t.Error("a method of the test file that has A wait for B: the same hash")
+	}
+	if got := hash(test+"\nfunc (T) Other() int { return B }\n", "1"); got != base {
+		t.Error("a method of the test file no initializer names: another hash")
+	}
+	for name, broken := range map[string]string{"an undeclared name": test + "\nvar C = missing\n", "no Go": test + "\nfunc {\n"} {
+		whole := hash(broken, "1")
+		if whole == base || whole != hash(broken+"\n// more\n", "1") {
+			t.Errorf("%s: %s is not of the package's files alone (the order known: %s)", name, whole, base)
+		}
+		if whole == hash(broken, "2") {
+			t.Errorf("%s: the hash does not follow the package's files", name)
+		}
 	}
 }
 

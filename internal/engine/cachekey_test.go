@@ -237,6 +237,95 @@ var B = add(tagB())
 	}
 }
 
+// TestInitOrderWithTestFiles: a package's own test binary builds it with its
+// test files, and what one of them declares changes what the package's
+// other files refer to: a method (the selector was the embedded type's), a
+// name of the universe (len was the built-in). An edit of a function no
+// test enters changes the order of initialization there alone, with the
+// order of the package as every other binary has it, of its files without
+// the tests', as it was: the verdicts of before are not reused (Codex review
+// 23, finding 2). An edit that keeps the order there too starts nothing.
+func TestInitOrderWithTestFiles(t *testing.T) {
+	endToEnd(t)
+	const src = `package p
+
+var Order string
+
+func note(v string) int { Order += v; return 0 }
+
+type Inner struct{}
+
+func (Inner) Load() int { return 0 }
+
+type T struct{ Inner }
+
+func F(x int) bool { return x == 0 }
+
+func latent() int { return 0 }
+`
+	const test = `package p
+
+import "testing"
+
+var A = func() int { _ = latent; return note("A") }()
+
+var B = note("B")
+
+func TestF(t *testing.T) {
+	if F(1) && Order == "AB" {
+		t.Fatal("mutant", Order)
+	}
+}
+`
+	const method, builtin = "\nfunc (T) Load() int { return B }\n", "\nfunc len(s string) int { return B }\n"
+	const latent = "func latent() int { return 0 }"
+	for _, tc := range []struct {
+		name     string
+		src      string // p/p.go
+		decl     string // what the test file declares besides
+		file     string // the file edited
+		old, new string // the edit
+		same     bool   // the edit leaves what a test sees as it was
+	}{
+		{name: "a method of a test file", src: src, decl: method, file: "p/p.go", old: latent, new: "func latent() int { return T{}.Load() }"},
+		{name: "a name of the universe a test file declares", src: src, decl: builtin, file: "p/p.go", old: latent, new: `func latent() int { return len("") }`},
+		{name: "the method called, the order kept", src: strings.Replace(src, "type T struct{ Inner }", "type T struct{ Inner }\n\ntype U struct{ Inner }", 1), decl: method, file: "p/p.go", old: latent, new: "func latent() int { return U{}.Load() }", same: true},
+		{name: "the built-in called, the order kept", src: src, decl: method, file: "p/p.go", old: latent, new: `func latent() int { return len("") }`, same: true},
+		// The test file's side: its tests are of the file.
+		{name: "the test file's method", src: strings.Replace(src, latent, "func latent() int { return T{}.Load() }", 1), decl: "\nfunc (T) Load() int { return 0 }\n", file: "p/p_test.go", old: "func (T) Load() int { return 0 }", new: "func (T) Load() int { return B }"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := module(t, map[string]string{"p/p.go": tc.src, "p/p_test.go": test + tc.decl})
+			k := newKeyCase(t, dir, "p/p.go")
+			k.step("first", keyWant{a: Killed})
+			k.step("again", keyWant{a: Killed, cached: true})
+			edit(t, filepath.Join(dir, tc.file), tc.old, tc.new)
+			if tc.same {
+				k.step("edited", keyWant{a: Killed, cached: true})
+			} else {
+				k.step("edited", keyWant{a: Survived})
+			}
+			edit(t, filepath.Join(dir, tc.file), tc.new, tc.old)
+			k.step("restored", keyWant{a: Killed, cached: tc.same})
+		})
+	}
+	// The order with the test files is of the test files of now: a test
+	// file declares the method (the order changes, and its tests run for
+	// the file's sake), then the function is edited back to the order of
+	// the first run, which is not the order of the run before.
+	t.Run("the test files of the run before", func(t *testing.T) {
+		t.Parallel()
+		dir := module(t, map[string]string{"p/p.go": strings.Replace(src, latent, "func latent() int { return T{}.Load() }", 1), "p/p_test.go": test})
+		k := newKeyCase(t, dir, "p/p.go")
+		k.step("first", keyWant{a: Killed})
+		edit(t, filepath.Join(dir, "p/p_test.go"), "var B = note(\"B\")\n", "var B = note(\"B\")\n"+method)
+		k.step("the method declared", keyWant{a: Survived})
+		edit(t, filepath.Join(dir, "p/p.go"), "func latent() int { return T{}.Load() }", latent)
+		k.step("the function edited", keyWant{a: Killed})
+	})
+}
+
 // TestMethodSetCounts: what a test tells of a package without entering a
 // function of it, the methods of a type (a type assertion to an interface)
 // and the type of a function value, is in its fingerprint, for a package

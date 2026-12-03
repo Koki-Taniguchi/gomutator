@@ -420,7 +420,11 @@ always run.
   (what code that enters none of them can tell: a method set, a function
   value's type, one more `init`), the order the package's variables are
   initialized in (which follows the bodies of the functions the initializers
-  name, called or not), embedded files, and the whole file if it has a
+  name, called or not), alone and with its test files as its own test
+  binary builds it (a method or a name a test file declares changes what the
+  other files refer to: `T{}.Load()`, `len`; where the files do not
+  type-check together, the package's files whole), embedded files, and the
+  whole file if it has a
   compiler directive no token shows: `//go:embed`, `//line`, ...; what one
   applies to rests on the comments and blank lines around it, so any edit of
   such a file, a comment's too, runs again the tests of every binary that
@@ -507,7 +511,9 @@ Windows, where `syscall` gives none).
 Instrumentation is cached per package, keyed by its files, the API (the
 declarations without function bodies) of the module packages it depends on,
 the versions of the other modules it imports, whether it is only probed, and
-the instrumentation options.
+the instrumentation options; and, for a package whose tests are run, by its
+test files and what they import besides, which the order of its variables
+in its own test binary follows.
 
 A newer gomutator keeps a snapshot only if `cacheRev` is the same (it is in
 the environment key): any change to the instrumentation, the runtime, the dry
