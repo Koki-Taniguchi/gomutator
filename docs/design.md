@@ -165,7 +165,12 @@ declared first):
   files have the other (the per-declaration check of `instrumentSrc`). Any
   other (a test file's own `len` in a package that calls none) changes
   nothing, and the files gomutator adds use no name of the universe at all
-  (`TestGeneratedNamesNoUniverse`).
+  (`TestGeneratedNamesNoUniverse`). The names are among the inputs of the
+  package's instrumentation, the test files are not: an edit of a test file
+  that declares the same ones leaves the instrumentation, and the sites
+  found not to compile, as they are; the names, and the order of the
+  variables with the test files (below), are read again alone
+  (`PkgState.TestHash`).
 
 The host (`internal/rtsrc/host/host.go`) is what follows the tests (the
 running tests, the records' end, the test log), and imports `os`, `reflect`
@@ -259,7 +264,12 @@ name no file of the directory has: in its external test package, if that is
 new or depends on `os` and `testing` already and has no other declaration
 named `TestMain` (a test `TestMain(t *testing.T)`, a variable, an import
 named so in any of its files); else in the package's tests, on the same
-conditions (`testMainPackage`); else the run stops.
+conditions (`testMainPackage`); else the run stops. The file is in no build
+that has a file of the directory, left out of this one, that names
+`TestMain` (`otherTestMains`: `//go:build !custom` for a `TestMain` behind
+the tag `custom`, `!windows` for one in `main_windows_test.go`): a `go test`
+the tests start with other tags, or for another system, builds the tests
+under the overlay with that file, and a test binary has one `TestMain`.
 
 Processes the tests start: a binary whose code can start one (its package,
 or a dependency outside the standard library, imports `os/exec`, or a file
@@ -269,6 +279,10 @@ package with mutants. Every test run gets the overlay in `GOFLAGS`, after
 the `GOFLAGS` of `go env` (the variable would hide one of go's configuration
 file), so a command a test builds with `go build` or `go run` contains the
 mutants, is built as the test binaries are, and inherits `GOMUTATOR_ACTIVE`.
+With it comes `-vet=off`, which only `go test` reads: under the overlay
+`go vet` looks at the instrumented code, and cannot enter the directories
+that the overlay alone has (the runtime's, the host's), so a `go test` that
+a test starts would fail before its tests (the engine builds with it too).
 The engine gives its own process id in `GOMUTATOR_ENGINE`: a process whose
 parent is another was started by the tests (the binary run again, a command,
 whatever started it and when: a variable set by the test binary as it

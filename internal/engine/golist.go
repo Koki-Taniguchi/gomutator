@@ -30,6 +30,7 @@ type listPkg struct {
 	CgoFiles        []string
 	TestGoFiles     []string
 	XTestGoFiles    []string
+	IgnoredGoFiles  []string // left out by their build constraints (otherTestMains)
 	EmbedFiles      []string
 	TestEmbedFiles  []string
 	XTestEmbedFiles []string

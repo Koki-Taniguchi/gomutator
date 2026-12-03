@@ -47,6 +47,14 @@ type PkgState struct {
 	// TestInitHash is the same with its test files, as its own test binary
 	// builds it (testInitOrder); "" for a package whose tests are not run.
 	TestInitHash string `json:"testInitHash,omitempty"`
+	// TestHash is of what TestInitHash and Hidden are read from: the
+	// package's inputs and its test files, with what they import.
+	TestHash string `json:"testHash"`
+	// Hidden are the names of the universe its test files declare for it
+	// (hiddenNames), HiddenUsed those of them its code uses: the
+	// declarations that do are not mutated.
+	Hidden     []string `json:"hidden,omitempty"`
+	HiddenUsed []string `json:"hiddenUsed,omitempty"`
 }
 
 // FileState is the instrumentation of one source file.

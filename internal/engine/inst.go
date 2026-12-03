@@ -37,7 +37,7 @@ func (e *engine) instOptions() *instrument.Options {
 // cached instrumentation of the others, and writes the build overlay.
 func (e *engine) instrument(ctx context.Context) error {
 	api := map[string]string{}
-	var need []*pkgData
+	var need, order []*pkgData // to instrument; to read the order of the variables with the test files only
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.target {
@@ -47,28 +47,12 @@ func (e *engine) instrument(ctx context.Context) error {
 		for _, n := range d.list.GoFiles {
 			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
-		// The package's own test files: a name of the universe they declare
-		// can leave it or its declarations as they are (hiddenNames), and its
-		// test binary has the package with them (testInitOrder).
-		for _, n := range d.list.TestGoFiles {
-			parts = append(parts, "test "+n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
-		}
 		for _, dep := range d.list.Deps {
 			if _, ok := e.pkgs[dep]; ok {
 				parts = append(parts, dep, e.apiHash(dep, api))
 			}
 		}
 		parts = append(parts, "modules", e.modulesHash(d.list.Deps)) // the types of other modules
-		// The package as its own test binary has it, with its test files
-		// (testInitOrder): the packages they import besides.
-		if v := e.variants[ip+" ["+ip+".test]"]; v != nil {
-			for _, dep := range v.Deps {
-				if _, ok := e.pkgs[dep]; ok && !slices.Contains(d.list.Deps, dep) {
-					parts = append(parts, dep, e.apiHash(dep, api))
-				}
-			}
-			parts = append(parts, "test modules", e.modulesHash(v.Deps))
-		}
 		var err error
 		if d.declsName, err = declsName(d.list.Dir); err != nil {
 			return err
@@ -77,8 +61,34 @@ func (e *engine) instrument(ctx context.Context) error {
 		parts = append(parts, "sys", strconv.FormatBool(slices.Contains(d.list.Deps, "syscall")), "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
-		d.inputHash = hashStrings(parts...)
+		// The package as its own test binary has it, with its test files
+		// and the packages they import besides: the order its variables
+		// are initialized in there (testInitOrder), and the names of the
+		// universe the test files declare for it (hiddenNames). An edit of
+		// a test file has these looked at again, not the package
+		// instrumented again: only other names do that.
+		tparts := []string{hashStrings(parts...)}
+		for _, n := range d.list.TestGoFiles {
+			tparts = append(tparts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
+		}
+		v := e.variants[ip+" ["+ip+".test]"]
+		if v != nil {
+			for _, dep := range v.Deps {
+				if _, ok := e.pkgs[dep]; ok && !slices.Contains(d.list.Deps, dep) {
+					tparts = append(tparts, dep, e.apiHash(dep, api))
+				}
+			}
+			tparts = append(tparts, "test modules", e.modulesHash(v.Deps))
+		}
+		d.testHash = hashStrings(tparts...)
 		old := e.snap.Packages[ip]
+		same := old != nil && old.TestHash == d.testHash
+		if same {
+			d.hidden = old.Hidden
+		} else if d.hidden, err = hiddenNames(d.list); err != nil {
+			return err
+		}
+		d.inputHash = hashStrings(append(parts, "hidden", strings.Join(d.hidden, ","))...)
 		if old != nil && old.InputHash == d.inputHash {
 			// The sites that did not compile still do not; once the code or
 			// the types it uses change, they may.
@@ -90,7 +100,12 @@ func (e *engine) instrument(ctx context.Context) error {
 				}
 			}
 			if e.overlaysExist(old) {
-				d.files, d.initHash, d.testInitHash = old.Files, old.InitHash, old.TestInitHash
+				d.files, d.initHash, d.hiddenUsed = old.Files, old.InitHash, old.HiddenUsed
+				if same {
+					d.testInitHash = old.TestInitHash
+				} else if v != nil && len(d.list.TestGoFiles) > 0 {
+					order = append(order, d)
+				}
 				continue
 			}
 		}
@@ -98,13 +113,18 @@ func (e *engine) instrument(ctx context.Context) error {
 	}
 	if len(need) > 0 {
 		e.logf("instrumenting %d of %d packages", len(need), e.targetCount())
-		if err := e.instrumentPkgs(ctx, need); err != nil {
+	}
+	if len(need)+len(order) > 0 {
+		if err := e.instrumentPkgs(ctx, need, order); err != nil {
 			return err
 		}
 	}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if d.target {
+			if len(d.hiddenUsed) > 0 {
+				e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: its test files declare %s: the functions and variables whose code uses it are not mutated", ip, strings.Join(d.hiddenUsed, ", ")))
+			}
 			e.setPkgState(d)
 		}
 	}
@@ -220,11 +240,13 @@ func gcImporter(fset *token.FileSet, exports map[string]string) types.Importer {
 // instrumentPkgs type-checks the packages from source, importing their
 // dependencies from the export data the go command builds, and instruments
 // each in turn: its syntax and type information are let go before the next
-// is checked. A package that does not type-check is not mutated.
-func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
+// is checked. A package that does not type-check is not mutated. Those of
+// order keep their instrumentation: only the order their variables are
+// initialized in with their test files is read again (testInitOrder).
+func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) error {
 	exports := map[string]string{}
-	lists := make([]*listPkg, 0, 2*len(need))
-	for _, d := range need {
+	lists := make([]*listPkg, 0, 2*(len(need)+len(order)))
+	for _, d := range slices.Concat(need, order) {
 		lists = append(lists, d.list)
 		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil {
 			lists = append(lists, v) // with its test files' imports
@@ -246,6 +268,12 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 	fset := token.NewFileSet()
 	gc := e.importer(fset, exports)
 	goVersion := langVersion(e.modGo)
+	for _, d := range order {
+		var err error
+		if d.testInitHash, err = e.testInitOrder(d, e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"], fset, gc, goVersion, nil, nil); err != nil {
+			return err
+		}
+	}
 	for _, d := range need {
 		var files []*ast.File
 		var srcs []*instrument.SourceFile
@@ -293,19 +321,16 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 		// universe that a test file declares for the package is another
 		// thing: in the code the instrumentation adds, and in the package's
 		// own, which the instrumentation read as Go declares the name.
-		hidden, err := hiddenNames(fset, d.list)
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(hidden, instrument.MayEmit); i >= 0 {
-			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated: its test files declare %s, which the instrumentation uses as Go declares it", d.list.ImportPath, hidden[i]))
+		if i := slices.IndexFunc(d.hidden, instrument.MayEmit); i >= 0 {
+			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated: its test files declare %s, which the instrumentation uses as Go declares it", d.list.ImportPath, d.hidden[i]))
 			d.target, d.files = false, nil
 			continue
 		}
 		tpkg := &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}
-		if len(hidden) > 0 {
+		d.hiddenUsed = nil
+		if len(d.hidden) > 0 {
 			tpkg.Hidden = map[string]bool{}
-			for _, name := range hidden {
+			for _, name := range d.hidden {
 				tpkg.Hidden[name] = true
 			}
 			// Those the package's files, type-checked without the test
@@ -317,9 +342,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 					used[id.Name] = true
 				}
 			}
-			if len(used) > 0 {
-				e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: its test files declare %s: the functions and variables whose code uses it are not mutated", d.list.ImportPath, strings.Join(slices.Sorted(maps.Keys(used)), ", ")))
-			}
+			d.hiddenUsed = slices.Sorted(maps.Keys(used))
 		}
 		d.testInitHash = ""
 		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil && len(d.list.TestGoFiles) > 0 {
@@ -338,8 +361,9 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 // hiddenNames returns the names of the universe scope that the test files
 // of the package itself (not of its external test package) declare at
 // package level: in the package's test binary they are the test files'.
-func hiddenNames(fset *token.FileSet, p *listPkg) ([]string, error) {
+func hiddenNames(p *listPkg) ([]string, error) {
 	declared := map[string]bool{}
+	fset := token.NewFileSet()
 	for _, n := range p.TestGoFiles {
 		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, n), nil, parser.SkipObjectResolution)
 		if err != nil {
@@ -394,7 +418,11 @@ func (e *engine) testInitOrder(d *pkgData, v *listPkg, fset *token.FileSet, gc t
 		return hashStrings(parts...), nil
 	}
 	files, srcs = slices.Clone(files), slices.Clone(srcs)
-	for _, n := range d.list.TestGoFiles {
+	names := d.list.TestGoFiles
+	if files == nil {
+		names = slices.Concat(d.list.GoFiles, names)
+	}
+	for _, n := range names {
 		path := filepath.Join(d.list.Dir, n)
 		src, err := os.ReadFile(path)
 		if err != nil {
@@ -520,7 +548,8 @@ func (e *engine) setPkgState(d *pkgData) {
 		parts = append(parts, "init order with the test files", d.testInitHash)
 	}
 	d.declHash = hashStrings(parts...)
-	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, InitHash: d.initHash, TestInitHash: d.testInitHash}
+	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, InitHash: d.initHash,
+		TestHash: d.testHash, TestInitHash: d.testInitHash, Hidden: d.hidden, HiddenUsed: d.hiddenUsed}
 }
 
 // overlayFile returns where, relative to the cache, the overlay puts the
@@ -677,7 +706,11 @@ func (e *engine) instrumentTests() error {
 			if !ok {
 				return fmt.Errorf("%s: no test package for the TestMain gomutator adds, which imports os and testing: the external test package must import both already, directly or not (examples alone import fmt, not testing), or be new; else the package's tests must (a test file with a test does); and a declaration named TestMain that is no TestMain(m *testing.M) takes the name in its package. An import a package lacked would change the order in which the packages are initialized", ip)
 			}
-			if err := e.addTestFile(d, strings.TrimSuffix(generatedMain, "_test.go"), instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
+			src := instrument.GeneratedTestMain(pkg, e.rtImport)
+			if x := otherTestMains(d.list); x != nil {
+				src = slices.Concat([]byte("//go:build "+x.String()+"\n\n"), src)
+			}
+			if err := e.addTestFile(d, strings.TrimSuffix(generatedMain, "_test.go"), src); err != nil {
 				return err
 			}
 		}

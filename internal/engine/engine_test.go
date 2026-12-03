@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -305,21 +306,23 @@ func TestMatchPkg(t *testing.T) {
 func TestWorkerEnv(t *testing.T) {
 	e := &engine{env: []string{"A=1", "GOFLAGS=-mod=mod"}, goFlags: "-mod=mod", cache: "/c", cfg: Config{WorkerEnv: []string{"TEST_DB_SUFFIX=_w{worker}", "PLAIN=x"}}}
 	got := strings.Join(e.workerEnv(3), " ")
-	// The overlay is added to GOFLAGS, after what the user set.
-	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -overlay=/c/overlay.json GOMUTATOR_WORKER=3" {
+	// The overlay is added to GOFLAGS, after what the user set; the last
+	// names the engine's process to the runtime.
+	engine := " GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getpid())
+	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("env = %s", got)
 	}
 	// GOFLAGS as go env has it, from the configuration file (GOENV) too:
 	// the variable set for the overlay hides the file's.
 	e.env, e.goFlags = []string{"A=1"}, "-tags=blue"
-	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -overlay=/c/overlay.json GOMUTATOR_WORKER=3" {
+	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("GOFLAGS of the configuration file: env = %s", got)
 	}
 	// GOFLAGS overridden via --worker-env still keeps -overlay appended last,
 	// and a cache directory with spaces is quoted as Go's GOFLAGS parser expects.
 	e.cache = "/tmp/my cache"
 	e.cfg.WorkerEnv = []string{"GOFLAGS=-p=1", "PLAIN=x"}
-	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2" {
+	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 -vet=off '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2"+engine {
 		t.Errorf("worker GOFLAGS with spaces: env = %s", got)
 	}
 	// Case-insensitive Windows env matching: reserved GOMUTATOR_* rejected and
@@ -328,7 +331,7 @@ func TestWorkerEnv(t *testing.T) {
 		t.Error("isReservedWorkerEnv case sensitivity mismatch")
 	}
 	winEnv := mergeWorkerEnv([]string{"A=1", "goflags=-mod=readonly"}, "-mod=readonly", []string{"GoFlags=-p=1", "X=2"}, "/c/overlay.json", 1, true)
-	if got := strings.Join(winEnv, " "); got != "A=1 X=2 GOFLAGS=-p=1 -overlay=/c/overlay.json GOMUTATOR_WORKER=1" {
+	if got := strings.Join(winEnv, " "); got != "A=1 X=2 GOFLAGS=-p=1 -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=1" {
 		t.Errorf("Windows case-insensitive GOFLAGS merge: env = %s", got)
 	}
 	if _, ok := quoteGoFlag(`-overlay=/tmp/cache 'with' "all"/overlay.json`); ok {
@@ -2347,6 +2350,44 @@ func TestChildBuildsForAnotherSystem(t *testing.T) {
 	}
 	if m := find(t, res, "Twice", "ArithmeticOperator", "n / 2"); m.Status != Killed || fmt.Sprint(m.KilledBy) != "[example.com/m/q#TestCustom]" {
 		t.Errorf("n * 2 -> n / 2, which the program built with the tag reaches: %s/%s, killed by %v", m.Status, m.Reason, m.KilledBy)
+	}
+}
+
+// TestChildTestsWithOtherTags: a test that runs go test on a package with
+// other tags, or builds its tests for another system, builds them under
+// the overlay with the test files of that build: one of them can have the
+// TestMain, which the build here lacks. The TestMain gomutator adds for
+// the build here is in no such build: with both, the child's build failed
+// ("multiple definitions of TestMain"), and the test before any mutant. So
+// it did at the go vet of go test, in the directories of the overlay alone.
+func TestChildTestsWithOtherTags(t *testing.T) {
+	endToEnd(t)
+	other := "linux"
+	if runtime.GOOS == other {
+		other = "darwin"
+	}
+	const fn = "func F(x int) bool { return x == 0 }\n"
+	const mainFn = "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n"
+	dir := module(t, map[string]string{
+		"p/p.go":                       "package p\n\n" + fn,
+		"p/p_test.go":                  "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tt.Fatal(\"changed\")\n\t}\n}\n",
+		"p/main_test.go":               "//go:build custom\n\npackage p\n\n" + mainFn,
+		"p/main_" + other + "_test.go": "package p_test\n\n" + mainFn,
+		"q/q.go":                       "package q\n\nfunc G(x int) bool { return x == 0 }\n",
+		"q/q_test.go": "package q\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+			"func TestChild(t *testing.T) {\n\tif G(1) {\n\t\tt.Fatal(\"changed\")\n\t}\n" +
+			// go test runs go vet first, which cannot enter the directories
+			// that are in the overlay alone: the tests have -vet=off.
+			"\tif out, err := exec.Command(\"go\", \"test\", \"-count=1\", \"../p\").CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"as it is: %v\\n%s\", err, out)\n\t}\n" +
+			"\tif out, err := exec.Command(\"go\", \"test\", \"-count=1\", \"-tags\", \"custom\", \"../p\").CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"with the tag: %v\\n%s\", err, out)\n\t}\n" +
+			"\tcmd := exec.Command(\"go\", \"test\", \"-c\", \"-o\", os.DevNull, \"../p\")\n\tcmd.Env = append(os.Environ(), \"GOOS=" + other + "\", \"CGO_ENABLED=0\")\n" +
+			"\tif out, err := cmd.CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"for " + other + ": %v\\n%s\", err, out)\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	for _, fn := range []string{"F", "G"} {
+		if m := find(t, res, fn, "EqualityOperator", "x != 0"); m.Status != Killed {
+			t.Errorf("%s, x == 0 -> x != 0: %s/%s, want Killed", fn, m.Status, m.Reason)
+		}
 	}
 }
 

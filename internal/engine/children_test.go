@@ -247,4 +247,32 @@ func TestTestFilesDeclareUniverseNames(t *testing.T) {
 			t.Errorf("no warning %q in %q", w, res.Warnings)
 		}
 	}
+	// A run that instruments another package only says the same of used.
+	if err := os.WriteFile(filepath.Join(dir, "side", "p.go"), []byte("package p\n\nimport _ \"fmt\"\n\n"+fn+"\nfunc G(x int) bool { return x == 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again := run(t, dir, nil); !slices.Equal(again.Warnings, res.Warnings) {
+		t.Errorf("warnings of the next run %q, of the first %q", again.Warnings, res.Warnings)
+	}
+	// The names are the test files': without its cap, used is mutated as
+	// the others, and with it back, as before.
+	const withCap = "package p\n\nimport \"testing\"\n\nfunc cap(xs []int) int { return 0 }\n\n" +
+		"func TestF(t *testing.T) {\n\tif !Empty(make([]int, 1)) || Room != 1 || F(1) {\n\t\tt.Fatal(\"the package's cap\", Room)\n\t}\n}\n"
+	for _, c := range []struct {
+		test     string
+		warnings int
+		empty    bool // Empty is mutated
+	}{
+		{"package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif Empty(make([]int, 1)) || Room != 3 || F(1) {\n\t\tt.Fatal(\"Go's cap\", Room)\n\t}\n}\n", 1, true},
+		{withCap, 2, false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "used", "p_test.go"), []byte(c.test), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := run(t, dir, nil)
+		empty := slices.ContainsFunc(res.Mutants, func(m *MutantResult) bool { return strings.HasPrefix(m.File, "used/") && m.Func == "Empty" })
+		if empty != c.empty || len(res.Warnings) != c.warnings {
+			t.Errorf("the test file with cap (%v): Empty mutated %v; warnings %q", !c.empty, empty, res.Warnings)
+		}
+	}
 }

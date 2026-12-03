@@ -673,7 +673,7 @@ func TestDiscoverSettings(t *testing.T) {
 	if res.Root != f.root || res.Module != fakeModPath {
 		t.Errorf("root %s, module %s", res.Root, res.Module)
 	}
-	if got := f.flagged("list "); len(got) != 1 || !strings.HasPrefix(got[0], "list -e -deps -test -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error ") {
+	if got := f.flagged("list "); len(got) != 1 || !strings.HasPrefix(got[0], "list -e -deps -test -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error ") {
 		t.Errorf("go list %v", got)
 	}
 	if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "snapshot.json")); err != nil {

@@ -166,6 +166,9 @@ type pkgData struct {
 	// testInitHash: the same of the package as its own test binary has it,
 	// with its test files (testInitOrder).
 	testInitHash string
+	testHash     string     // of what testInitHash and hidden are read from
+	hidden       []string   // the names of the universe its test files declare for it (hiddenNames)
+	hiddenUsed   []string   // those its code uses
 	host         *hostPlace // where its host goes (placeHosts)
 	// lineBreak: a file's name (from the module root) holds a line break,
 	// which the runtime's records, lines naming files, cannot hold: the
@@ -580,7 +583,7 @@ func (e *engine) discover(ctx context.Context) error {
 		return fmt.Errorf("%s is in use by another gomutator run: %w", e.cache, err)
 	}
 
-	args := []string{"-deps", "-test", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles," + otherFields + ",Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error"}
+	args := []string{"-deps", "-test", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles," + otherFields + ",Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error"}
 	if e.cfg.Tags != "" {
 		args = append(args, "-tags", e.cfg.Tags)
 	}

@@ -321,8 +321,11 @@ what `golang.org/x/tools/go/packages` does internally.
   counts for the test that started it (a test binary that links no package
   with mutants runs when the module's code in it imports `os/exec` or names
   `os.StartProcess`). A binary built otherwise (a Makefile,
-  a container image) does not see them. Tests that run `go vet` or `go list`
-  on the module see the instrumented code too.
+  a container image) does not see them. Tests that run `go list` on the
+  module see the instrumented code too. A `go test` they run does not vet
+  (`-vet=off` comes with the overlay in `GOFLAGS`), and a `go vet` they run
+  on the module fails: it cannot enter the directories of gomutator's
+  packages, which only the overlay has.
 - Such a command records what it reaches when it links a mutated package
   that depends on `syscall` (one that imports `os`, `fmt`, `time`, ...), or
   when it is one of the module's commands (`go list ./...`) without tests.

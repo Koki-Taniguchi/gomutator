@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"fmt"
+	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -427,7 +428,7 @@ func TestHostNotAdded(t *testing.T) {
 func TestHostPlaces(t *testing.T) {
 	const m = "example.com/m"
 	mod := &listModule{Path: m, Main: true, Dir: "/m"}
-	host := []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "time", "fmt"}
+	host := append(slices.Clone(rtsrc.HostImports), "fmt")
 	for _, c := range []struct {
 		name          string
 		ip            string
