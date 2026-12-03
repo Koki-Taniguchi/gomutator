@@ -73,6 +73,10 @@ var (
 	// waits for (returned): testing runs other tests meanwhile, which have
 	// their own time.
 	clocks = map[string]*clock{}
+	// The top-level tests that failed, as testing has it when they end: the
+	// dry run's output can hold lines that look like testing's, printed by
+	// a test.
+	fails []string
 
 	watching      sync.Map     // the tests whose failure is noted (watchFailure), until they end
 	watchingCount atomic.Int64 // number of live entries in watching
@@ -536,6 +540,8 @@ func Pause(t any) {
 }
 
 func leave(t any) {
+	f, ok := t.(interface{ Failed() bool })
+	failed := ok && f.Failed() // a subtest's failure is its test's too
 	mu.Lock()
 	st := states[t]
 	if st == nil {
@@ -547,6 +553,9 @@ func leave(t any) {
 		st.run(-1)
 	}
 	st.timed(false)
+	if st.top && failed {
+		fails = append(fails, st.name)
+	}
 	if (st.top || st.first) && runtime.NumGoroutine() > st.baseG {
 		if st.top {
 			leakers[st.name] = st.baseG
@@ -1124,6 +1133,9 @@ func flush(path string, provisional bool) error {
 	slices.Sort(timed)
 	for _, name := range timed {
 		w = append(w, "D "+strconv.FormatInt(int64(durs[name]), 10)+" "+name+"\n"...)
+	}
+	for _, name := range fails {
+		w = append(w, "X "+name+"\n"...)
 	}
 	if provisional {
 		w = append(w, "P\n"...)

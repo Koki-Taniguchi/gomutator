@@ -58,7 +58,7 @@ func forget() {
 	mu.Lock()
 	order, recs = nil, map[string][]entry{}
 	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
-	durs, clocks = map[string]time.Duration{}, map[string]*clock{}
+	durs, clocks, fails = map[string]time.Duration{}, map[string]*clock{}, nil
 	kids, kidsSeen, fakeUsage = map[string]bool{}, usage{}, usage{}
 	childUsage = func() usage { return fakeUsage }
 	mu.Unlock()
@@ -878,5 +878,44 @@ func TestDurations(t *testing.T) {
 	}
 	if _, ok := got["TestT/one/deep"]; ok || len(got) != len(want) {
 		t.Errorf("durations %v, want those of the tests, the first-level subtest and the example that ended", got)
+	}
+}
+
+// TestFailedTestsRecorded: the dry run's records name the top-level tests
+// that had failed when they ended ("X" lines), in that order, as testing
+// has it (a cleanup's failure too, a subtest's through its test): the
+// engine names them from there, not from lines of the output that a test
+// can print. Not the subtests, nor the tests that passed.
+func TestFailedTestsRecorded(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	dry(t, out)
+	pass, fail, late := &watchedT{name: "TestPass"}, &watchedT{name: "TestFail"}, &watchedT{name: "TestLate"}
+	Enter(late)
+	Enter(pass)
+	pass.runCleanups()
+	Enter(fail)
+	sub := &watchedT{name: "TestFail/sub"}
+	Enter(sub)
+	sub.Errorf("no")
+	sub.runCleanups()
+	fail.Errorf("its subtest failed") // testing fails the parent with it
+	fail.runCleanups()
+	late.Cleanup(func() { late.Errorf("in a cleanup") }) // runs before the host's, registered first
+	late.runCleanups()
+	Enter(newT("TestPlain")) // no Failed method: a fake of other tests
+	if err := flush(out, false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(read(t, out), "\n") {
+		if name, ok := strings.CutPrefix(line, "X "); ok {
+			got = append(got, name)
+		}
+	}
+	if !slices.Equal(got, []string{"TestFail", "TestLate"}) {
+		t.Errorf("failed tests in the records: %q, want TestFail and TestLate", got)
+	}
+	if rec := read(t, out); !strings.HasSuffix(rec, "X TestFail\nX TestLate\nE\n") {
+		t.Errorf("the records end with %q", rec[max(0, len(rec)-60):])
 	}
 }

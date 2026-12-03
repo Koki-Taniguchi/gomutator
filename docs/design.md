@@ -312,7 +312,11 @@ subtests that run in parallel after it (testing runs other tests meanwhile).
 The host knows that a function returned from the `Recover` deferred in the
 tests and in the literals given to `t.Run`; a subtest whose function is
 declared elsewhere counts as waiting from the resumption of its first
-subtest.
+subtest. The tests that fail without mutants are named from the records too
+(`X` lines: the top-level tests testing had as failed when they ended), where
+the records are whole and name one; a test can print a line that looks like
+testing's `--- FAIL`, so the output's names only stand in otherwise (a
+binary that ended at a panic, an example).
 
 A mutant in the initializer of a package-level variable is reached once,
 before any test, but a test only observes it by reading the variable. For an

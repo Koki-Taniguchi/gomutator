@@ -364,6 +364,12 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	}
 	r.selectedOnly(own)
 	if r.exit != 0 || r.err != nil {
+		// The names the host recorded as the tests ended, where it did:
+		// the output's can be lines a test printed.
+		if names := failedInDry(out); len(names) > 0 {
+			r.failed = names
+			r.selectedOnly(own)
+		}
 		failing := ""
 		if len(r.failed) > 0 {
 			failing = "; failing tests: " + strings.Join(r.failed, ", ")
@@ -381,6 +387,38 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	// A command the tests started may have left no records of its own.
 	dr.started = d.commands && e.startedProcess(testLog, d.list.Dir, worker)
 	return dr, nil
+}
+
+// failedInDry returns the top-level tests the dry run's records name as
+// failed ("X <test>" lines, which the host writes for the tests testing had
+// as failed when they ended), if the records are whole: written to their
+// end (E) once the tests were done, not provisional (P). None otherwise (a
+// binary that ended at a panic or an exit wrote none, or not all), and none
+// for a failure testing decides after the test's cleanups (a data race) or
+// outside the tests (an example, TestMain): the caller keeps the names of
+// the output then.
+func failedInDry(path string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	whole := false
+	for line := range strings.Lines(string(b)) {
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "X "):
+			names = append(names, line[2:])
+		case line == "P":
+			return nil
+		case line == "E":
+			whole = true
+		}
+	}
+	if !whole {
+		return nil
+	}
+	return names
 }
 
 func (e *engine) parseDry(path string) (*dryResult, error) {
