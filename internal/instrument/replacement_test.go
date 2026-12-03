@@ -526,7 +526,7 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, decls := Instrument(&Package{
+	results, decls, _ := Instrument(&Package{
 		Fset:  fset,
 		Types: pPkg,
 		Info:  info,

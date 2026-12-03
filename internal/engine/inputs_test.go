@@ -490,14 +490,17 @@ func TestTestLogReadsDotDotAsNamed(t *testing.T) {
 // (testlog.Open in os/exec.go), so tests that started a process leave a log
 // naming a file that can be executed, or one that is gone. One gone from the
 // worker's temporary directory is the tests' own; a log that cannot be read
-// may name any.
+// may name any. A program's name is relative to the directory its process
+// starts in, which os looks at next (the stat of ProcAttr.Dir): a file of
+// that name in the tests' directory that cannot be executed said that no
+// process started.
 func TestStartedProcess(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	tmp := t.TempDir()
-	for name, mode := range map[string]os.FileMode{"data.txt": 0o644, "tool": 0o755, "sub/tool": 0o700} {
+	for name, mode := range map[string]os.FileMode{"data.txt": 0o644, "tool": 0o755, "sub/tool": 0o700, "sub/data.txt": 0o755, "sub/note.txt": 0o644, "sub/in/note.txt": 0o755} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -518,6 +521,11 @@ func TestStartedProcess(t *testing.T) {
 		{"a program by a relative name", "open data.txt\nopen tool\n", true},
 		{"a program after a chdir", "chdir sub\nopen tool\n", true},
 		{"no program after a chdir", "chdir sub\nopen ../data.txt\n", runtime.GOOS == "windows"},
+		{"a program of the directory its process starts in", "open data.txt\nstat sub\n", true},
+		{"a program of that directory, after a chdir", "chdir sub\nopen ./note.txt\nstat in\n", true},
+		{"no program there after a chdir", "chdir sub\nopen ./note.txt\nstat ..\n", runtime.GOOS == "windows"},
+		{"no program in the directory looked at next", "open data.txt\nstat " + filepath.Join(root, "tool") + "\nstat sub\n", runtime.GOOS == "windows"},
+		{"a directory looked at later", "open data.txt\ngetenv HOME\nstat sub\n", runtime.GOOS == "windows"},
 		{"a file gone", "open " + filepath.Join(root, "gone") + "\n", true},
 		{"a file gone from the temporary directory", "open " + filepath.Join(tmp, "built", "prog") + "\n", false},
 	} {

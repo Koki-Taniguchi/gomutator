@@ -1,0 +1,224 @@
+package engine
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestProcessInputs: a file that only a process the tests start reads
+// counts for the verdict, whichever way the process is started and whether
+// it links instrumented code (a go run) or not (a script): the verdict of
+// a mutant whose runs started one is not reused, and follows the file. The
+// tests start the process with the mutant only, so that the dry run sees
+// none.
+//
+// As found (Codex review 23, 3): the process was looked for only where the
+// test binary's code imported os/exec and a package could not give the
+// runtime the system calls, and then in the test log alone, which names
+// the program relative to the directory of the process, and whose files'
+// modes can change after: a Killed was reported with the file saying pass.
+func TestProcessInputs(t *testing.T) {
+	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("the processes are shell scripts")
+	}
+	const script = "#!/bin/sh\nread state < state\n[ \"$state\" = kill ]\n"
+	test := func(imports, body string) string {
+		return "package p\n\nimport (\n\t\"testing\"\n" + imports + ")\n\nfunc TestF(t *testing.T) {\n\tif !F(1) {\n\t\treturn\n\t}\n" + body + "}\n"
+	}
+	const fn = "func F(x int) bool { return x == 0 }\n"
+	const runTool = "\tif exec.Command(\"./tool\").Run() == nil {\n\t\tt.Fatal(\"changed\")\n\t}\n"
+	files := map[string]string{
+		// os.StartProcess, without os/exec.
+		"direct/p.go": "package p\n\n" + fn, "direct/tool": script,
+		"direct/p_test.go": test("\t\"os\"\n", "\tp, err := os.StartProcess(\"./tool\", []string{\"tool\"}, &os.ProcAttr{})\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n"+
+			"\tif s, err := p.Wait(); err != nil || s.Success() {\n\t\tt.Fatal(\"changed\", err)\n\t}\n"),
+		// A program of another directory, with a file of its name here
+		// that cannot be executed.
+		"dir/p.go": "package p\n\n" + fn, "dir/tool": "not a program\n", "dir/sub/tool": script,
+		"dir/p_test.go": test("\t\"os/exec\"\n", "\tc := exec.Command(\"./tool\")\n\tc.Dir = \"sub\"\n\tif c.Run() == nil {\n\t\tt.Fatal(\"changed\")\n\t}\n"),
+		// A program that can be executed only while it runs.
+		"chmod/p.go": "package p\n\n" + fn, "chmod/tool": script,
+		"chmod/p_test.go": test("\t\"os\"\n\t\"os/exec\"\n", "\tif err := os.Chmod(\"tool\", 0o755); err != nil {\n\t\tt.Fatal(err)\n\t}\n"+
+			"\terr := exec.Command(\"./tool\").Run()\n\tif e := os.Chmod(\"tool\", 0o644); e != nil {\n\t\tt.Fatal(e)\n\t}\n\tif err == nil {\n\t\tt.Fatal(\"changed\")\n\t}\n"),
+		"plain/p.go": "package p\n\n" + fn, "plain/tool": script,
+		"plain/p_test.go": test("\t\"os/exec\"\n", runTool),
+		// A command of testdata, which links the package and has no call
+		// of Sys, started without os/exec.
+		"gorun/p.go": "package p\n\n" + fn,
+		"gorun/testdata/app/main.go": "package main\n\nimport (\n\t\"os\"\n\n\t\"example.com/m/gorun\"\n)\n\n" +
+			"func main() {\n\tb, err := os.ReadFile(\"state\")\n\tif err != nil {\n\t\tos.Exit(3)\n\t}\n\tif p.F(1) && string(b) == \"kill\\n\" {\n\t\tos.Exit(7)\n\t}\n}\n",
+		"gorun/p_test.go": test("\t\"os\"\n\t\"path/filepath\"\n\t\"runtime\"\n", "\tp, err := os.StartProcess(filepath.Join(runtime.GOROOT(), \"bin\", \"go\"), []string{\"go\", \"run\", \"./testdata/app\"}, &os.ProcAttr{Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}})\n"+
+			"\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif s, err := p.Wait(); err != nil || !s.Success() {\n\t\tt.Fatal(\"changed\", err)\n\t}\n"),
+	}
+	states := map[string]string{"direct": "direct/state", "dir": "dir/sub/state", "chmod": "chmod/state", "plain": "plain/state", "gorun": "gorun/state"}
+	for _, state := range states {
+		files[state] = "kill\n"
+	}
+	dir := module(t, files)
+	// Every instrumented package gives the runtime the system calls, in a
+	// module of its own: a command built from them says that it ran, a
+	// script says nothing all the same.
+	withSys := module(t, map[string]string{
+		"withsys/p.go": "package p\n\nimport _ \"fmt\"\n\n" + fn, "withsys/tool": script, "withsys/state": "kill\n",
+		"withsys/p_test.go": test("\t\"os/exec\"\n", runTool),
+	})
+	if err := os.Chmod(filepath.Join(withSys, "withsys", "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"direct/tool", "dir/sub/tool", "plain/tool"} {
+		if err := os.Chmod(filepath.Join(dir, tool), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct{ state, want string }{{"kill", Killed}, {"pass", Survived}, {"kill", Killed}} {
+		for _, state := range states {
+			if err := os.WriteFile(filepath.Join(dir, state), []byte(step.state+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(withSys, "withsys", "state"), []byte(step.state+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := run(t, dir, nil)
+		res.Mutants = append(res.Mutants, run(t, withSys, nil).Mutants...)
+		for _, pkg := range append(slices.Collect(maps.Keys(states)), "withsys") {
+			found := false
+			for _, m := range res.Mutants {
+				if strings.HasPrefix(m.File, pkg+"/") && m.Mutator == "EqualityOperator" && m.Replacement == "x != 0" {
+					found = true
+					if m.Status != step.want {
+						t.Errorf("%s, the process reads %q: %s/%s (reused %v), want %s", pkg, step.state, m.Status, m.Reason, m.Reused, step.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s: no mutant x != 0", pkg)
+			}
+		}
+	}
+}
+
+// TestCommandKinds: a mutant that only a command the tests run reaches is
+// killed by the test that runs it, whatever the command: the module's
+// commands are given the call that lets them record (Sys), in a file that
+// is their first, and where one cannot be, the tests that started a process
+// run for the mutants of the packages concerned.
+//
+// As found (Codex review 23, 8), each of these was NoCoverage: a command
+// with a file of the name gomutator's file had; one whose only Go file
+// imports "C"; one that ends the process as its variables are initialized,
+// before the call, then in its last file; one with tests and no syscall
+// among its dependencies, given among the patterns; and one started as the
+// test binary's packages are initialized, before any of them had marked the
+// environment for it.
+func TestCommandKinds(t *testing.T) {
+	endToEnd(t)
+	prog := func(more, call string) string {
+		return "package main\n\n" + more + "import (\n\t\"fmt\"\n\n\t\"zz.example/m/lib\"\n)\n\nfunc main() { fmt.Print(lib." + call + "()) }\n"
+	}
+	goRun := func(name, pkg, want string) string {
+		return "func " + name + "(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \"" + pkg + "\").CombinedOutput()\n\tif err != nil || string(out) != \"" + want + "\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n\n"
+	}
+	files := map[string]string{
+		"lib/lib.go": "package lib\n\nfunc Collide() int { return 11 }\n\nfunc Cgo() int { return 22 }\n\nfunc Early() int { return 33 }\n\nfunc Tested() int { return 44 }\n\nfunc Boot() int { return 55 }\n",
+		// Files of the names gomutator's own has, or had.
+		"cmd/collide/main.go":             prog("", "Collide"),
+		"cmd/collide/zz_gomutator_sys.go": "//go:build ignore\n\npackage main\n",
+		"cmd/collide/0!gomutator_sys.go":  "//go:build ignore\n\npackage main\n",
+		"cmd/collide/0!gomutator.go":      "//go:build ignore\n\npackage main\n",
+		// The process ends as the command's variables are initialized.
+		"cmd/early/a.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"zz.example/m/lib\"\n)\n\nvar _ = func() int {\n\tfmt.Print(lib.Early())\n\tos.Exit(0)\n\treturn 0\n}()\n",
+		"cmd/early/z.go": "package main\n\nfunc main() {}\n",
+		// No syscall among its dependencies, and tests: no call of Sys.
+		"cmd/tested/main.go":      "package main\n\nimport \"zz.example/m/lib\"\n\nfunc main() { print(lib.Tested()) }\n",
+		"cmd/tested/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestNothing(t *testing.T) {}\n",
+		// Started as the test binary's packages are initialized, by one of
+		// another module, which no instrumented package comes before.
+		"cmd/boot/main.go": prog("", "Boot"),
+		"bootmod/go.mod":   "module example.com/boot\n\ngo 1.27\n",
+		"bootmod/boot.go": "package boot\n\nimport \"os/exec\"\n\nvar Out = func() string {\n\tout, err := exec.Command(\"go\", \"run\", \"../cmd/boot\").CombinedOutput()\n" +
+			"\tif err != nil {\n\t\treturn err.Error() + string(out)\n\t}\n\treturn string(out)\n}()\n",
+	}
+	tests := goRun("TestCollide", "../cmd/collide", "11") + goRun("TestEarly", "../cmd/early", "33") + goRun("TestTested", "../cmd/tested", "44") +
+		"func TestBoot(t *testing.T) {\n\tif boot.Out != \"55\" {\n\t\tt.Fatal(boot.Out)\n\t}\n}\n\n"
+	want := map[string]string{"Collide": "12", "Early": "34", "Tested": "45", "Boot": "56"}
+	if os.Getenv("CGO_ENABLED") != "0" {
+		files["cmd/cgo/main.go"] = prog("import \"C\"\n\n", "Cgo")
+		tests += goRun("TestCgo", "../cmd/cgo", "22")
+		want["Cgo"] = "23"
+	}
+	files["integration/integration_test.go"] = "package integration\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"example.com/boot\"\n)\n\n" + tests
+	dir := module(t, files)
+	mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The module's path sorts after the standard library's, so that its
+	// packages, the host among them, are initialized after the other
+	// module's, as the linker orders them.
+	mod = []byte(strings.Replace(string(mod), "module example.com/m\n", "module zz.example/m\n", 1) + "\nrequire example.com/boot v0.0.0\n\nreplace example.com/boot => ./bootmod\n")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), mod, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := run(t, dir, func(c *Config) { c.Patterns = []string{"./lib", "./integration", "./cmd/tested"} })
+	for fn, repl := range want {
+		if m := find(t, res, fn, "NumberLiteral", repl); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "zz.example/m/integration#Test"+fn {
+			t.Errorf("%s, which only the command reaches: %s/%s, killed by %v", fn, m.Status, m.Reason, m.KilledBy)
+		}
+	}
+	for _, w := range res.Warnings {
+		t.Errorf("warning: %s", w)
+	}
+}
+
+// TestTestFilesDeclareUniverseNames: a package whose test files declare,
+// for the package, a name of the universe is mutated where neither its
+// code nor what the instrumentation adds uses the name as Go declares it:
+// the test file's function is not called by gomutator's code. Where one of
+// them does, the package is left as it is, with a warning: the
+// instrumentation read the package without its test files.
+//
+// As found (Codex review 23, 4): the call that gives the runtime the system
+// calls had len, bool and nil in a function literal, and ran the len of a
+// test file, whose effect the test saw: Killed, where go test passes.
+func TestTestFilesDeclareUniverseNames(t *testing.T) {
+	endToEnd(t)
+	const fn = "func F(x int) bool { return x == 0 }\n"
+	dir := module(t, map[string]string{
+		"side/p.go": "package p\n\nimport _ \"fmt\"\n\n" + fn,
+		"side/p_test.go": "package p\n\nimport \"testing\"\n\nvar Seen bool\n\nfunc len(b []byte) int {\n\tSeen = true\n\tn := 0\n\tfor range b {\n\t\tn++\n\t}\n\treturn n\n}\n\n" +
+			"func TestF(t *testing.T) {\n\tif F(1) && Seen {\n\t\tt.Fatal(\"gomutator's code has called len\")\n\t}\n\tif len([]byte(\"ab\")) != 2 {\n\t\tt.Fatal(\"len\")\n\t}\n}\n",
+		// The instrumentation may add nil; the package's code uses cap.
+		"added/p.go":      "package p\n\nimport _ \"fmt\"\n\n" + fn,
+		"added/p_test.go": "package p\n\nimport \"testing\"\n\nvar nil = 1\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tt.Fatal(nil)\n\t}\n}\n",
+		"used/p.go":       "package p\n\nfunc F(xs []int) bool { return cap(xs) == 0 }\n",
+		"used/p_test.go":  "package p\n\nimport \"testing\"\n\nfunc cap(xs []int) int { return 0 }\n\nfunc TestF(t *testing.T) {\n\tif !F(make([]int, 1)) {\n\t\tt.Fatal(\"the package's cap\")\n\t}\n}\n",
+	})
+	res := run(t, dir, nil)
+	left := map[string]string{"added": "nil", "used": "cap"}
+	for _, m := range res.Mutants {
+		pkg, _, _ := strings.Cut(m.File, "/")
+		switch {
+		case left[pkg] != "":
+			t.Errorf("%s is mutated: %s %s", pkg, m.Mutator, m.Replacement)
+		case m.Mutator == "EqualityOperator" && m.Replacement == "x != 0" && m.Status != Survived:
+			t.Errorf("side, x != 0: %s/%s, want Survived (go test passes)", m.Status, m.Reason)
+		}
+	}
+	find(t, res, "F", "EqualityOperator", "x != 0")
+	if len(res.Warnings) != len(left) {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	for pkg, name := range left {
+		want := "example.com/m/" + pkg + ": not mutated: its test files declare " + name + ","
+		if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
+			t.Errorf("no warning %q in %q", want, res.Warnings)
+		}
+	}
+}

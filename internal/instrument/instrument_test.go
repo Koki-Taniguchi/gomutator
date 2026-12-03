@@ -60,8 +60,13 @@ func newInfo() *types.Info {
 // text needs beside it, as the package's first file.
 var fileDecls sync.Map
 
-// declsName is the name the tests give that file: before the others.
-const declsName = "0!gomutator.go"
+// declsName is the name the tests give that file: before the others. The
+// file of the call that gives the runtime the system calls (Instrument's
+// third result) follows it, as sysName.
+const (
+	declsName = "0!gomutator.go"
+	sysName   = "0!gomutator_sys.go"
+)
 
 // withDecls adds to files, a module's by their paths, the files of the
 // variables of the instrumented files among them.
@@ -97,7 +102,7 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	if opts.Module == "" {
 		opts.Module = "example.com/m"
 	}
-	results, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)
+	results, decls, _ := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: "p/p.go", Src: []byte(src), AST: f}}}, opts)
 	res := results[0]
 	fileDecls.Store(string(res.Out), decls)
 
@@ -112,8 +117,30 @@ func instrumentSrc(t *testing.T, src string, opts *Options) *FileResult {
 	}
 	im2 := &testImporter{fset: fset2, std: importer.Default()}
 	conf2 := types.Config{Importer: im2}
-	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{d2, f2}, nil); err != nil {
+	info2 := newInfo()
+	if _, err := conf2.Check("example.com/m/p", fset2, []*ast.File{d2, f2}, info2); err != nil {
 		t.Fatalf("instrumented output does not type-check: %v\n%s\n%s", err, decls, res.Out)
+	}
+	// The names of the universe the output uses are the source's, the ones
+	// the instrumentation may add (MayEmit) and those a mutant's text has:
+	// the engine leaves a package as it is when a test file declares, for
+	// the package, one of the first two kinds (hiddenName), and has no
+	// other to look for.
+	allowed := map[string]bool{}
+	for id, obj := range info.Uses {
+		if obj.Parent() == types.Universe {
+			allowed[id.Name] = true
+		}
+	}
+	for _, m := range res.Mutants {
+		for _, w := range regexp.MustCompile(`[\pL_][\pL\pN_]*`).FindAllString(m.Replacement, -1) {
+			allowed[w] = true
+		}
+	}
+	for id, obj := range info2.Uses {
+		if obj.Parent() == types.Universe && !allowed[id.Name] && !MayEmit(id.Name) {
+			t.Errorf("the output uses %s of the universe, which the source does not:\n%s", id.Name, res.Out)
+		}
 	}
 	// The uninstrumented copies of the functions follow the line that uses
 	// the runtime's import.

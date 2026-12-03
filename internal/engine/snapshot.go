@@ -31,6 +31,9 @@ type FileHash struct {
 	ModTime int64  `json:"mtime"`
 	CTime   int64  `json:"ctime,omitempty"`
 	Hash    string `json:"hash"`
+	// Starts is set for a Go file that names a function that starts a
+	// process without package os/exec (startsProcess).
+	Starts bool `json:"starts,omitempty"`
 }
 
 // PkgState is the instrumentation of a package.
@@ -69,6 +72,15 @@ type TestState struct {
 	Scopes      []string `json:"scopes,omitempty"`
 	Reached     []string `json:"reached,omitempty"`
 	Infected    []string `json:"infected,omitempty"`
+	// Kids is set when a process the test binary started ended, and was
+	// waited for, while the test ran (the host's records, where the system
+	// tells: rt/host, usage), or, for all the tests of a binary that may
+	// start one (commands), when its test log names a program
+	// (startedProcess). What the process read is in no test log; and it may
+	// have linked instrumented packages without being able to say what it
+	// reached (no call of Sys), so the test is run for every mutant of the
+	// packages that cannot give the call (partialTests).
+	Kids bool `json:"kids,omitempty"`
 	// Subs are the first-level subtests of a slow test that the runtime saw,
 	// in the order they ran, and Body what the test reached outside them.
 	Subs []SubTest `json:"subs,omitempty"`
@@ -107,6 +119,10 @@ type BinaryState struct {
 	// those read, or the later calls, is not in the test log, so the binary
 	// collects coverage again at every run.
 	Children bool `json:"children,omitempty"`
+	// Kids is set when one of its tests has Kids: what the processes they
+	// started read is in no test log, so the binary collects coverage
+	// again at every run, as with Children.
+	Kids bool `json:"kids,omitempty"`
 }
 
 // MutantState is a mutant's last verdict.

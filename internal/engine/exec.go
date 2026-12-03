@@ -535,7 +535,9 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 // environment's, or go's configuration file's, which the variable hides), or
 // any GOFLAGS override in --worker-env, with the quoted -overlay appended last.
 func (e *engine) workerEnv(w int) []string {
-	return mergeWorkerEnv(e.env, e.goFlags, e.cfg.WorkerEnv, e.overlayForGoFlags(), w, runtime.GOOS == "windows")
+	// GOMUTATOR_ENGINE: the runtime takes a process whose parent is another
+	// for one the tests started (rt.go).
+	return append(mergeWorkerEnv(e.env, e.goFlags, e.cfg.WorkerEnv, e.overlayForGoFlags(), w, runtime.GOOS == "windows"), "GOMUTATOR_ENGINE="+strconv.Itoa(os.Getpid()))
 }
 
 func (e *engine) overlayForGoFlags() string {
@@ -1054,10 +1056,14 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		})
 		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
 		maps.Copy(j.reads, reads)
-		if d != nil && d.quietChild && e.startedProcess(testLog, d.list.Dir, worker) {
-			j.blind = true // a command the tests started may have read more, with no ChildMark
+		rec = e.readEntered(entered, j.entered)
+		// A process the tests started read what no test log has: one that
+		// ended and was waited for (KidsMark), or, where the binary may
+		// start one (commands), a program its test log names.
+		if rec.kids || d != nil && d.commands && e.startedProcess(testLog, d.list.Dir, worker) {
+			j.blind = true
 		}
-		return r, e.readEntered(entered, j.entered), cleared, logged
+		return r, rec, cleared, logged
 	}
 	firstFailedWithFF := false
 	failfastCaused := false
@@ -1318,6 +1324,7 @@ type record struct {
 	ran     int      // the code m.Run() returned, the last RanMark
 	returns int      // how many times m.Run() returned
 	child   bool     // a process the tests started wrote there (ChildMark)
+	kids    bool     // processes the binary started ended (KidsMark): one may have had nothing to write with
 	unseen  bool     // m.Run() may be called unseen (UnseenMark)
 	foreign bool     // a test not launched by m.Run() panicked (ForeignMark)
 	nolog   bool     // flushing post-m.Run() test log failed (NoLogMark)
@@ -1389,6 +1396,8 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 		switch mark {
 		case rtsrc.ChildMark:
 			rec.child = true
+		case rtsrc.KidsMark:
+			rec.kids = true
 		case rtsrc.UnseenMark:
 			rec.unseen = true
 		case rtsrc.ForeignMark:
@@ -1485,14 +1494,35 @@ func (e *engine) linkingTests(rel string, reached []string) []string {
 	return slices.Compact(out)
 }
 
-// partialTests returns, by instrumented file, the tests of this run's
-// binaries that link it and whose records stop at m.Run() (Partial).
+// partialTests returns, by instrumented file, the tests whose records do
+// not say whether they reach its mutants, and so run for them: the tests of
+// this run's binaries that link it and whose records stop at m.Run()
+// (Partial); and, for a file of a package that cannot give the runtime the
+// system calls (givesSys), the tests whose process started another (Kids),
+// of any binary: a command a test builds and runs links what it likes, and
+// one that links such packages alone records nothing.
 func (e *engine) partialTests() map[string][]string {
 	out := map[string][]string{}
+	var kids []string
 	for id, t := range e.next.Tests {
-		if b := e.next.Binaries[t.Pkg]; b != nil && b.Partial && e.current(t.Pkg) {
+		if !e.current(t.Pkg) {
+			continue
+		}
+		if b := e.next.Binaries[t.Pkg]; b != nil && b.Partial {
 			for _, rel := range b.Files {
 				out[rel] = append(out[rel], id)
+			}
+		}
+		if t.Kids {
+			kids = append(kids, id)
+		}
+	}
+	if len(kids) > 0 {
+		for _, ip := range e.order {
+			if d := e.pkgs[ip]; d.target && !givesSys(d.list) {
+				for _, f := range d.files {
+					out[f.Rel] = append(out[f.Rel], kids...)
+				}
 			}
 		}
 	}

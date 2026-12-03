@@ -47,6 +47,11 @@ func (e *engine) instrument(ctx context.Context) error {
 		for _, n := range d.list.GoFiles {
 			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
+		// The package's own test files: a name of the universe they declare
+		// leaves it as it is (universeName).
+		for _, n := range d.list.TestGoFiles {
+			parts = append(parts, "test "+n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
+		}
 		for _, dep := range d.list.Deps {
 			if _, ok := e.pkgs[dep]; ok {
 				parts = append(parts, dep, e.apiHash(dep, api))
@@ -262,6 +267,18 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 			d.target, d.files = false, nil
 			continue
 		}
+		// The package is instrumented as its files alone mean it; its test
+		// binary compiles them with the test files, where a name of the
+		// universe that a test file declares for the package is another
+		// thing: in the package's own code, which the instrumentation read
+		// as Go declares the name, and in the code it adds.
+		if name, err := hiddenName(fset, d.list, info); err != nil {
+			return err
+		} else if name != "" {
+			e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: not mutated: its test files declare %s, which its code or the instrumentation uses as Go declares it", d.list.ImportPath, name))
+			d.target, d.files = false, nil
+			continue
+		}
 		if err := e.instrumentPkg(d, &instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}); err != nil {
 			return err
 		}
@@ -269,12 +286,67 @@ func (e *engine) instrumentPkgs(ctx context.Context, need []*pkgData) error {
 	return nil
 }
 
+// hiddenName returns a name of the universe scope that the test files of
+// the package itself (not of its external test package) declare at package
+// level, and that the package's files, type-checked without them (info),
+// use as Go declares it, or that the instrumentation may add to them
+// (instrument.MayEmit); "" if there is none. A test file's own len, which
+// neither does, changes nothing.
+func hiddenName(fset *token.FileSet, p *listPkg, info *types.Info) (string, error) {
+	var declared []string
+	for _, n := range p.TestGoFiles {
+		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, n), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return "", err
+		}
+		for _, decl := range f.Decls {
+			var names []*ast.Ident
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if decl.Recv == nil {
+					names = append(names, decl.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						names = append(names, spec.Names...)
+					case *ast.TypeSpec:
+						names = append(names, spec.Name)
+					}
+				}
+			}
+			for _, id := range names {
+				if types.Universe.Lookup(id.Name) != nil {
+					declared = append(declared, id.Name)
+				}
+			}
+		}
+	}
+	if len(declared) == 0 {
+		return "", nil
+	}
+	used := map[string]bool{}
+	for id, obj := range info.Uses {
+		if obj.Parent() == types.Universe {
+			used[id.Name] = true
+		}
+	}
+	slices.Sort(declared)
+	for _, name := range declared {
+		if used[name] || instrument.MayEmit(name) {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
 // instrumentPkg instruments a type-checked package and writes its overlay files.
 func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
 	opts.Sys = givesSys(d.list)
-	results, decls := instrument.Instrument(tpkg, opts)
+	results, decls, sys := instrument.Instrument(tpkg, opts)
 	d.files, d.initHash = nil, instrument.InitOrderHash(tpkg)
 	for _, r := range results {
 		out := overlayFile(r.Rel)
@@ -283,17 +355,29 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 		}
 		d.files = append(d.files, &FileState{Rel: r.Rel, Tag: r.Tag, DeclHash: r.DeclHash, Mutants: r.Mutants, Scopes: r.Scopes, Out: out, result: r})
 	}
-	if decls != nil {
-		// The files' variables: a file the overlay adds to the package, with
-		// no mutants and no source.
-		rel := e.rel(filepath.Join(d.list.Dir, d.declsName))
+	// The files' variables, and the call of Sys: files the overlay adds to
+	// the package, with no mutants and no source.
+	for name, src := range map[string][]byte{d.declsName: decls, sysName(d.declsName): sys} {
+		if src == nil {
+			continue
+		}
+		rel := e.rel(filepath.Join(d.list.Dir, name))
 		out := overlayFile(rel)
-		if err := e.writeCache(out, decls); err != nil {
+		if err := e.writeCache(out, src); err != nil {
 			return err
 		}
 		d.files = append(d.files, &FileState{Rel: rel, Out: out, result: &instrument.FileResult{Rel: rel}})
 	}
+	slices.SortFunc(d.files, func(a, b *FileState) int { return strings.Compare(a.Rel, b.Rel) })
 	return nil
+}
+
+// sysName names, from the name of the file of a package's files' variables
+// (declsName), the file of the call that gives the runtime the system
+// calls: right after it, before every Go file of the directory too ("." is
+// before "_"), and with no system's name at its end.
+func sysName(decls string) string {
+	return strings.TrimSuffix(decls, ".go") + "_sys.go"
 }
 
 // declsName names the file of the variables of a package's instrumented
@@ -489,10 +573,12 @@ func (e *engine) instrumentTests() error {
 		if fileExists(hostDir) {
 			return fmt.Errorf("%s already exists in %s; gomutator needs that directory name for its runtime", hostDirName, d.list.Dir)
 		}
-		if err := e.writeCache(hostCache, []byte(rtsrc.HostSource(e.rtImport))); err != nil {
-			return err
+		for name, src := range rtsrc.HostFiles(e.rtImport) {
+			if err := e.writeCache(path.Join(hostCache, name), []byte(src)); err != nil {
+				return err
+			}
+			e.overlay[filepath.Join(hostDir, name)] = filepath.Join(e.cache, hostCache, name)
 		}
-		e.overlay[filepath.Join(hostDir, "host.go")] = filepath.Join(e.cache, hostCache)
 		if err := e.addTestFile(d, "zz_gomutator_host", []byte("package "+xpkg+"\n\nimport _ \""+ip+"/"+hostDirName+"\"\n")); err != nil {
 			return err
 		}
@@ -685,9 +771,10 @@ func fileExists(path string) bool {
 // ./..., and imports a package in it by its path.
 const hostDirName = "_" + rtsrc.HostName
 
-// hostCache is where, relative to the cache, the host's source is: one
-// file for the directories of all the tested packages.
-const hostCache = "overlay/" + rtsrc.HostName + ".go"
+// hostCache is where, relative to the cache, the host's files are: one copy
+// for the directories of all the tested packages, in a directory no file of
+// a package maps to (overlayFile).
+const hostCache = "overlay/.host"
 
 // addTestFile adds a test file with the content src to the tested package d
 // through the overlay, named base and "_test.go", or with a number where a
@@ -858,14 +945,20 @@ func givesSys(p *listPkg) bool {
 // with the call of Sys, through the overlay: a test can build one that links
 // only instrumented packages without the call, which then could neither
 // record what it reaches nor say that it ran. Only where that can happen
-// (quietChild), and where the call keeps the command's initialization order
-// (givesSys). A command go list ./... does not name (in testdata, or one a
-// test writes) stays without.
+// (quiet, and a binary whose code may start a process: commands), and
+// where the call keeps the command's initialization order (givesSys). The
+// file is the command's first (sysName): the call comes before the
+// command's own variables, whose initialization may run instrumented code
+// and end the process. A command go list ./... does not name (in testdata,
+// or one a test writes) stays without, as does one with tests that does
+// not import syscall, and every command where no code is seen to start a
+// process: the tests that start one run for the mutants it may reach
+// (partialTests).
 func (e *engine) sysCommands(ctx context.Context) error {
-	if !slices.ContainsFunc(e.order, func(ip string) bool { return e.pkgs[ip].quietChild }) {
+	if !e.quiet || !slices.ContainsFunc(e.order, func(ip string) bool { return e.pkgs[ip].commands }) {
 		return nil
 	}
-	args := []string{"-json=ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,Deps,Module"}
+	args := []string{"-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Deps,Module"}
 	if e.cfg.Tags != "" {
 		args = append(args, "-tags", e.cfg.Tags)
 	}
@@ -874,13 +967,15 @@ func (e *engine) sysCommands(ctx context.Context) error {
 		return err
 	}
 	for _, p := range list {
-		if d := e.pkgs[p.ImportPath]; p.Name != "main" || len(p.GoFiles) == 0 || p.Module == nil || !p.Module.Main || d != nil && d.target || !givesSys(p) {
+		// A command whose Go files all import "C" has them in CgoFiles.
+		if d := e.pkgs[p.ImportPath]; p.Name != "main" || len(p.GoFiles)+len(p.CgoFiles) == 0 || p.Module == nil || !p.Module.Main || d != nil && d.target || !givesSys(p) {
 			continue
 		}
-		path := filepath.Join(p.Dir, "zz_gomutator_sys.go")
-		if fileExists(path) {
-			continue
+		decls, err := declsName(p.Dir)
+		if err != nil {
+			return err
 		}
+		path := filepath.Join(p.Dir, sysName(decls))
 		out := overlayFile(e.rel(path))
 		if err := e.writeCache(out, instrument.SysFile(e.rtImport)); err != nil {
 			return err

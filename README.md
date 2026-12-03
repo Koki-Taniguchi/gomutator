@@ -308,16 +308,31 @@ what `golang.org/x/tools/go/packages` does internally.
 - A command the tests build from the module with `go build` or `go run`
   contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
   counts for the test that started it (a test binary that links no package
-  with mutants runs when the module's code in it imports `os/exec`). A binary built otherwise (a Makefile,
+  with mutants runs when the module's code in it imports `os/exec` or names
+  `os.StartProcess`). A binary built otherwise (a Makefile,
   a container image) does not see them. Tests that run `go vet` or `go list`
   on the module see the instrumented code too.
 - Such a command records what it reaches when it links a mutated package
   that depends on `syscall` (one that imports `os`, `fmt`, `time`, ...), or
   when it is one of the module's commands (`go list ./...`) without tests.
   A command in `testdata`, or one a test writes, that links only mutated
-  packages without `syscall` records nothing: the mutants only it reaches
-  are `NoCoverage`, and the verdicts of tests that start a process are not
-  reused. Name its package among the patterns to have it followed.
+  packages without `syscall` records nothing: the tests that started a
+  process then run for every mutant of those packages, so the mutants are
+  decided as `go test` would, by more runs than the coverage would ask for.
+- What a process the tests start reads is not known (a script, a command):
+  the verdict of a mutant whose runs started one is not reused, and a test
+  binary with such a test collects its coverage again at every run. On
+  Unix the processes are the ones that ended and were waited for, by test;
+  one that was not, and every process on Windows, is taken from the test
+  log, where any file that can be executed (on Windows, any file) the tests
+  opened counts, in a binary whose code can start a process (it imports
+  `os/exec`, or the module's code in it names `os.StartProcess`; a
+  dependency of another module that starts one without `os/exec` is not
+  seen).
+- A package whose test files declare, for the package, a predeclared name
+  (`len`, `nil`, `string`) that the package's code uses, or that gomutator's
+  code may (a type, `true`, `false`, `nil`, `new`), is not mutated, with a
+  warning: the name means another thing in the test binary.
 - A package whose external test package (`package p_test`) imports neither
   `fmt` nor `testing`, directly or not, stops the run: what gomutator adds
   there would change the order in which the packages are initialized. So

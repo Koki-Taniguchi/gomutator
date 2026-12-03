@@ -61,6 +61,11 @@ var (
 	// would hold, in the dry run only).
 	durs         = map[string]time.Duration{}
 	exampleSince time.Time
+	// The tests that ran as a process this one started ended (lookKids),
+	// "" for all of them: such a process says nothing itself if it links
+	// instrumented packages but none that calls the runtime's Sys.
+	kids     = map[string]bool{}
+	kidsSeen usage // what the processes this one started had used when last looked at
 
 	watching      sync.Map     // the tests whose failure is noted (watchFailure), until they end
 	watchingCount atomic.Int64 // number of live entries in watching
@@ -96,7 +101,7 @@ func (w *buffer) Write(p []byte) (int, error) {
 // install gives the runtime the system calls, if no instrumented package
 // did, and connects the host to it: once in a binary.
 func install() {
-	rt.Sys(os.Getpid, os.Exit, os.Setenv, os.Unsetenv, os.Remove, func(path string, trunc bool) (func([]byte) bool, bool) {
+	rt.SysWith(os.Getpid, os.Getppid, os.Exit, os.Remove, func(path string, trunc bool) (func([]byte) bool, bool) {
 		flag := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		if trunc {
 			flag |= os.O_TRUNC
@@ -258,6 +263,9 @@ func noteEnd() {
 			rt.Note(rt.NoLogMark + "\n")
 		}
 		rt.NoteUnseen()
+		if childUsage() != (usage{}) {
+			rt.Note(rt.KidsMark + "\n")
+		}
 		rt.Note(rt.EndMark + " " + strconv.FormatInt(rt.Notes(), 10) + "\n")
 	}
 }
@@ -519,8 +527,27 @@ func subName(name string) string {
 	return name
 }
 
+// lookKids notes the tests that ran since the last look, if a process this
+// one started ended meanwhile: the ones hits were credited to, or all of
+// them if none ran (TestMain's processes, a package's initialization's).
+// Called with mu held, before the tests that run change.
+func lookKids() {
+	u := childUsage()
+	if u == kidsSeen {
+		return
+	}
+	kidsSeen = u
+	if len(credit) == 0 {
+		kids[""] = true
+	}
+	for _, name := range credit {
+		kids[topName(name)] = true
+	}
+}
+
 // recompute sets the tests that hits are credited to; called with mu held.
 func recompute() {
+	lookKids()
 	var c []string
 	inSub := map[string]bool{}
 	for name, n := range running {
@@ -985,6 +1012,15 @@ func flush(path string, provisional bool) error {
 				w = append(w, "C "+strconv.Itoa(i)+" "+strconv.Itoa(j)+" "+strconv.FormatInt(c, 10)+"\n"...)
 			}
 		}
+	}
+	lookKids()
+	var started []string
+	for name := range kids {
+		started = append(started, name)
+	}
+	slices.Sort(started)
+	for _, name := range started {
+		w = append(w, "K "+name+"\n"...)
 	}
 	var timed []string
 	for name := range durs {

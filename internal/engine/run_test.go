@@ -1190,19 +1190,25 @@ func TestReadsNotLogged(t *testing.T) {
 	}
 }
 
-// TestQuietChild: a command the tests start that links only instrumented
-// packages with no syscall among their dependencies has no call of Sys, and
-// says nothing of itself (no ChildMark: rt.go). Where there is such a
-// package, a verdict of a binary that can start commands is not reused once
-// its runs' test log names a file that can be executed (os.StartProcess logs
-// the open of the program); one whose runs opened other files is, and so are
-// all where every instrumented package has the call.
-func TestQuietChild(t *testing.T) {
-	run := func(t *testing.T, calcSrc func(string) string) (add, pos *MutantResult) {
+// TestProcessStarted: the verdict of a mutant whose runs started a process
+// is not reused: what the process read is in no test log, whether it links
+// instrumented packages or not (a script). A process that ended and was
+// waited for is known from the runtime's note (KidsMark), in any binary;
+// another from the test log, which names a file that can be executed
+// (os.StartProcess logs the open of the program), in a binary whose code
+// can start one. A mutant whose runs opened other files is reused.
+//
+// The log alone, read only where a package could not give the runtime the
+// system calls and the binary's code imported os/exec, let the verdicts of
+// the others be reused once what the process read had changed.
+func TestProcessStarted(t *testing.T) {
+	run := func(t *testing.T, commands bool, calcSrc func(string) string, kids func(instrument.Mutant) bool) (add, pos *MutantResult) {
 		cli := &fakePkg{src: map[string]string{"cli.go": "package cli\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n"}}
 		p := calc()
 		p.src["calc.go"] = calcSrc(p.src["calc.go"])
-		p.links = []string{"cli"}
+		if commands {
+			p.links = []string{"cli"}
+		}
 		f := newFake(t, map[string]*fakePkg{"calc": p, "cli": cli})
 		f.write("calc/data.txt", "a")
 		f.write("calc/tool.sh", "#!/bin/sh\n")
@@ -1218,50 +1224,121 @@ func TestQuietChild(t *testing.T) {
 			}
 			return nil
 		}
+		f.kids = kids
 		f.mustRun(nil)
 		res := f.mustRun(nil)
 		return find(t, res, "Add", "ArithmeticOperator", "a - b"), find(t, res, "Pos", "EqualityOperator", "a >= 0")
 	}
-	add, pos := run(t, func(src string) string { return src })
-	if add.Reused {
-		t.Error("its runs opened a file that can be executed, and a command could not have said it ran: reused")
-	}
-	if !pos.Reused && runtime.GOOS != "windows" { // no mode to tell there: every file counts
-		t.Error("its runs opened a file that cannot be executed: not reused")
-	}
+	same := func(src string) string { return src }
 	// calc with syscall among its dependencies: every instrumented package
-	// has the call of Sys, and a command marks itself.
-	add, pos = run(t, func(src string) string {
+	// has the call of Sys, and a command built from them marks itself. A
+	// script does not.
+	withSys := func(src string) string {
 		return strings.Replace(src, "package calc\n", "package calc\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n", 1)
-	})
-	if !add.Reused || !pos.Reused {
-		t.Errorf("every instrumented package has the call of Sys: reused %v, %v", add.Reused, pos.Reused)
+	}
+	for name, calcSrc := range map[string]func(string) string{"no call of Sys": same, "the call of Sys": withSys} {
+		add, pos := run(t, true, calcSrc, nil)
+		if add.Reused {
+			t.Errorf("%s: its runs opened a file that can be executed: reused", name)
+		}
+		if !pos.Reused && runtime.GOOS != "windows" { // no mode to tell there: every file counts
+			t.Errorf("%s: its runs opened a file that cannot be executed: not reused", name)
+		}
+	}
+	// No code of the binary is seen to start a process: the files its runs
+	// open are read, not run.
+	if add, pos := run(t, false, same, nil); !add.Reused || !pos.Reused {
+		t.Errorf("a binary whose code starts no process: reused %v, %v", add.Reused, pos.Reused)
+	}
+	// The runtime's note needs neither.
+	add, pos := run(t, false, same, func(m instrument.Mutant) bool { return m.Func == "Add" })
+	if add.Reused || !pos.Reused {
+		t.Errorf("a process its runs started ended: reused %v; none: reused %v", add.Reused, pos.Reused)
 	}
 }
 
-// TestQuietChildDryRun: the dry run of a binary whose tests may have
-// started a command that could not say it ran is made again at every run
-// (BinaryState.Children), as one whose command left records is; not one
-// whose tests opened only files that cannot be executed.
-func TestQuietChildDryRun(t *testing.T) {
+// TestProcessStartedDryRun: the dry run of a binary whose tests started a
+// process is made again at every run (BinaryState.Kids), as one whose
+// command left records is: by the host's records of the processes that
+// ended, or by a program its test log names where its code can start one.
+// Not one whose tests opened only files that cannot be executed.
+func TestProcessStartedDryRun(t *testing.T) {
 	for _, c := range []struct {
-		opened string
-		again  bool
-	}{{"calc/tool.sh", true}, {"calc/data.txt", runtime.GOOS == "windows"}} {
+		commands bool
+		opened   string
+		kids     []string
+		again    bool
+	}{
+		{true, "calc/tool.sh", nil, true},
+		{true, "calc/data.txt", nil, runtime.GOOS == "windows"},
+		{false, "calc/tool.sh", nil, false},
+		{false, "calc/data.txt", []string{"TestAdd"}, true},
+		{false, "calc/data.txt", []string{""}, true},
+	} {
 		cli := &fakePkg{src: map[string]string{"cli.go": "package cli\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n"}}
 		p := calc()
-		p.links = []string{"cli"}
+		if c.commands {
+			p.links = []string{"cli"}
+		}
 		f := newFake(t, map[string]*fakePkg{"calc": p, "cli": cli})
 		f.write("calc/data.txt", "a")
 		f.write("calc/tool.sh", "#!/bin/sh\n")
 		if err := os.Chmod(filepath.Join(f.root, "calc", "tool.sh"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		f.dryOpens = []string{c.opened}
+		f.dryOpens, f.dryKids = []string{c.opened}, c.kids
 		f.mustRun(nil)
 		f.mustRun(nil)
 		if got := len(f.ran("dry")) > 0; got != c.again {
-			t.Errorf("the tests opened %s: dry run again %v, want %v", c.opened, got, c.again)
+			t.Errorf("code that can start a process %v, the tests opened %s, processes ended in %q: dry run again %v, want %v", c.commands, c.opened, c.kids, got, c.again)
+		}
+	}
+}
+
+// TestKidsCandidates: a test whose process started another (the host's
+// records) runs for the mutants of the packages that cannot give the
+// runtime the system calls, whichever binary it is of: a command it builds
+// and runs can link them and record nothing. Such a mutant was NoCoverage,
+// though go test kills it. A package that gives the call is followed by
+// what its commands record, and gets no test this way.
+func TestKidsCandidates(t *testing.T) {
+	for _, c := range []struct {
+		name, runner string
+		pure         bool
+		want         string
+	}{
+		// The binary of runner links no package with mutants: it runs
+		// because its code can start a process.
+		{"os/exec", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", true, "Killed example.com/m/runner#TestRun"},
+		{"os.StartProcess", "package runner\n\nimport \"os\"\n\nvar Run = os.StartProcess\n", true, "Killed example.com/m/runner#TestRun"},
+		{"a package with the call of Sys", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", false, "Survived "},
+	} {
+		p := calc()
+		if !c.pure {
+			p.src["calc.go"] = strings.Replace(p.src["calc.go"], "package calc\n", "package calc\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n", 1)
+		}
+		runner := &fakePkg{
+			src:       map[string]string{"runner.go": c.runner, "runner_test.go": "package runner\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n"},
+			durations: map[string]float64{"TestRun": 0.01, "TestOther": 0.01},
+		}
+		f := newFake(t, map[string]*fakePkg{"calc": p, "runner": runner})
+		f.dryKids = []string{"TestRun"}
+		f.fails = func(m instrument.Mutant, run []string) []string {
+			if m.Func == "Add" && m.Mutator == "ArithmeticOperator" && slices.Contains(run, "TestRun") {
+				return []string{"TestRun"}
+			}
+			return nil
+		}
+		res := f.mustRun(nil)
+		add := find(t, res, "Add", "ArithmeticOperator", "a - b")
+		if got := add.Status + " " + strings.Join(add.KilledBy, ","); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+		// TestOther started none: it runs for no mutant.
+		for _, r := range f.ran("run ") {
+			if strings.Contains(r, "TestOther") {
+				t.Errorf("%s: a test that started no process ran: %s", c.name, r)
+			}
 		}
 	}
 }
@@ -1269,8 +1346,10 @@ func TestQuietChildDryRun(t *testing.T) {
 // TestSysCommands: where a binary can start commands and an instrumented
 // package cannot give the runtime the system calls, the module's commands
 // get a file with the call of Sys through the overlay: those go list ./...
-// names that are not instrumented, have no tests and no file of that name.
-// Elsewhere go list is not asked.
+// names that are not instrumented and have no tests, one whose only Go file
+// imports "C" too. The file is the command's first, by a name no file of
+// the command has: a file of the name gomutator would take does not leave
+// the command without. Elsewhere go list is not asked.
 func TestSysCommands(t *testing.T) {
 	command := func(more map[string]string) *fakePkg {
 		src := map[string]string{"main.go": "package main\n\nfunc main() {}\n"}
@@ -1289,19 +1368,33 @@ func TestSysCommands(t *testing.T) {
 		}
 		var got []string
 		for k, v := range overlay.Replace {
-			if filepath.Base(k) != "zz_gomutator_sys.go" {
+			if !strings.HasSuffix(k, "gomutator_sys.go") {
 				continue
+			}
+			if _, ok := overlay.Replace[strings.TrimSuffix(k, "_sys.go")+".go"]; ok {
+				continue // an instrumented package's own, beside the file of its variables
 			}
 			rel, _ := filepath.Rel(f.root, k)
 			got = append(got, filepath.ToSlash(rel))
 			if src, err := os.ReadFile(v); err != nil || string(src) != string(instrument.SysFile(fakeModPath+"/gomutatorrt")) {
 				t.Errorf("%s: %v\n%s", rel, err, src)
 			}
+			// The first of the directory's Go files, as the go command
+			// sorts them.
+			names, err := os.ReadDir(filepath.Dir(k))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, de := range names {
+				if strings.HasSuffix(de.Name(), ".go") && de.Name() <= filepath.Base(k) {
+					t.Errorf("%s is not before %s", rel, de.Name())
+				}
+			}
 		}
 		slices.Sort(got)
 		return got
 	}
-	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,Deps,Module"
+	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Deps,Module"
 	pkgs := func(links ...string) map[string]*fakePkg {
 		p := calc()
 		p.links = links
@@ -1311,13 +1404,14 @@ func TestSysCommands(t *testing.T) {
 			"tool/main":   command(nil),
 			"other/main":  command(nil),
 			"tested/main": command(map[string]string{"main_test.go": "package main\n"}),
-			"own/main":    command(map[string]string{"zz_gomutator_sys.go": "package main\n"}),
+			"own/main":    command(map[string]string{"0!gomutator_sys.go": "//go:build ignore\n\npackage main\n", "0.go": "package main\n"}),
+			"cgo/main":    {src: map[string]string{"main.go": "package main\n\nimport \"C\"\n\nfunc main() {}\n"}},
 			"lib":         {src: map[string]string{"lib.go": "package lib\n"}},
 		}
 	}
 	f := newFake(t, pkgs("cli"))
 	f.mustRun(func(c *Config) { c.Patterns, c.Tags = []string{"./calc", "./other/main"}, "it" })
-	if got := sysFiles(f); fmt.Sprint(got) != "[tool/main/zz_gomutator_sys.go]" {
+	if got := sysFiles(f); fmt.Sprint(got) != "[cgo/main/0!gomutator_sys.go own/main/0!!gomutator_sys.go tool/main/0!gomutator_sys.go]" {
 		t.Errorf("commands with the call of Sys added: %v", got)
 	}
 	if got := f.flagged(list); fmt.Sprint(got) != "["+list+" -tags it ./...]" {
@@ -1920,16 +2014,21 @@ func TestOverlayReplaces(t *testing.T) {
 		"base/0!gomutator.go .gomutator/overlay/base/0!gomutator.go",
 		"base/base.go .gomutator/overlay/base/base.go",
 		"calc/0!gomutator.go .gomutator/overlay/calc/0!gomutator.go",
-		// The host of each tested package is one file, and the file of its
-		// external test package that imports it is the package's own.
-		"calc/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
+		// The host of each tested package is the same files, and the file
+		// of its external test package that imports it is the package's
+		// own.
+		"calc/_gomutatorhost/host.go .gomutator/overlay/.host/host.go",
+		"calc/_gomutatorhost/kids_other.go .gomutator/overlay/.host/kids_other.go",
+		"calc/_gomutatorhost/kids_unix.go .gomutator/overlay/.host/kids_unix.go",
 		"calc/calc.go .gomutator/overlay/calc/calc.go",
 		"calc/calc_test.go .gomutator/overlay/calc/calc_test.go",
 		"calc/zz_gomutator_host_test.go .gomutator/overlay/calc/zz_gomutator_host_test.go",
 		"calc/zz_gomutator_main_test.go .gomutator/overlay/calc/zz_gomutator_main_test.go",
 		"gomutatorrt/rt.go .gomutator/overlay/gomutatorrt/rt.go",
 		"tm/0!gomutator.go .gomutator/overlay/tm/0!gomutator.go",
-		"tm/_gomutatorhost/host.go .gomutator/overlay/gomutatorhost.go",
+		"tm/_gomutatorhost/host.go .gomutator/overlay/.host/host.go",
+		"tm/_gomutatorhost/kids_other.go .gomutator/overlay/.host/kids_other.go",
+		"tm/_gomutatorhost/kids_unix.go .gomutator/overlay/.host/kids_unix.go",
 		"tm/tm.go .gomutator/overlay/tm/tm.go",
 		"tm/tm_test.go .gomutator/overlay/tm/tm_test.go",
 		"tm/zz_gomutator_host_test.go .gomutator/overlay/tm/zz_gomutator_host_test.go",
@@ -1945,8 +2044,10 @@ func TestOverlayReplaces(t *testing.T) {
 	if rt, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorrt", "rt.go")); err != nil || string(rt) != rtsrc.Source() {
 		t.Errorf("the runtime: %v", err)
 	}
-	if host, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorhost.go")); err != nil || string(host) != rtsrc.HostSource("example.com/m/gomutatorrt") {
-		t.Errorf("the host: %v", err)
+	for name, text := range rtsrc.HostFiles("example.com/m/gomutatorrt") {
+		if host, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", ".host", name)); err != nil || string(host) != text {
+			t.Errorf("the host's %s: %v", name, err)
+		}
 	}
 	// An edit of a test file: the overlay is written again, the same.
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)

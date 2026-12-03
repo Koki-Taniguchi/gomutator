@@ -598,9 +598,11 @@ func goTest(t *testing.T, files map[string]string, dry bool, args ...string) (ou
 		"go.mod":            "module example.com/m\n\ngo 1.27\n",
 		"p/p.go":            "package p\n",
 		"gomutatorrt/rt.go": rtsrc.Source(),
-		// The host, as the engine adds it: in a directory of the tested
-		// package, imported by its external test package.
-		"p/_gomutatorhost/host.go": rtsrc.HostSource(rtImport),
+	}
+	// The host, as the engine adds it: in a directory of the tested
+	// package, imported by its external test package.
+	for name, text := range rtsrc.HostFiles(rtImport) {
+		all["p/_gomutatorhost/"+name] = text
 	}
 	for name, text := range files {
 		all[name] = text

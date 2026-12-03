@@ -391,6 +391,61 @@ func TestPartialRecords(t *testing.T) {
 	}
 }
 
+// TestKidsRecords: the tests that ran as a process their binary started
+// ended (the host's K records), all the binary's tests when none ran then
+// or when its test log names a program, are marked (Kids): the binary
+// collects coverage again at every run, and the tests run for every mutant
+// of the packages that cannot give the runtime the system calls, another
+// binary's too; not for those of a package that gives it.
+func TestKidsRecords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dry.txt")
+	if err := os.WriteFile(path, []byte("T TestA\nT TestB\nK TestB\nK \nE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dr, err := (&engine{fileByRel: map[string]*FileState{}}).parseDry(path)
+	if err != nil || len(dr.kids) != 2 || !dr.kids["TestB"] || !dr.kids[""] {
+		t.Fatalf("kids %v, %v", dr.kids, err)
+	}
+
+	sys, pure := &listPkg{Deps: []string{"syscall"}, TestGoFiles: []string{"p_test.go"}}, &listPkg{TestGoFiles: []string{"q_test.go"}}
+	newEngine := func() *engine {
+		return &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
+			modOf: map[string]string{}, testDeps: map[string][]string{}, order: []string{"m/p", "m/q"},
+			pkgs: map[string]*pkgData{
+				"m/p": {target: true, files: []*FileState{{Rel: "p/p.go"}}, tests: []*TestState{{Name: "TestA"}, {Name: "TestB"}}, list: sys},
+				"m/q": {target: true, files: []*FileState{{Rel: "q/q.go"}}, tests: []*TestState{{Name: "TestQ"}}, list: pure},
+			}}
+	}
+	empty := newDryTest()
+	tests := map[string]*dryTest{"": empty, "TestA": empty, "TestB": empty}
+	for _, c := range []struct {
+		name    string
+		kids    map[string]bool
+		started bool
+		want    []string // the tests that run for the mutants of m/q
+	}{
+		{"no process", nil, false, nil},
+		{"one test's", map[string]bool{"TestB": true}, false, []string{"m/p#TestB"}},
+		{"outside the tests", map[string]bool{"": true}, false, []string{"m/p#TestA", "m/p#TestB"}},
+		{"a program in the test log", nil, true, []string{"m/p#TestA", "m/p#TestB"}},
+	} {
+		e := newEngine()
+		e.mergeDry("m/p", []string{"TestA", "TestB"}, &dryResult{tests: tests, kids: c.kids, started: c.started})
+		e.mergeDry("m/q", []string{"TestQ"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestQ": empty}})
+		if bin := e.next.Binaries["m/p"]; bin.Kids != (c.want != nil) || collectsAgain(bin) != (c.want != nil) {
+			t.Errorf("%s: the binary's Kids %v, collects again %v", c.name, bin.Kids, collectsAgain(bin))
+		}
+		if bin := e.next.Binaries["m/q"]; bin.Kids || collectsAgain(bin) {
+			t.Errorf("%s: a binary whose tests started none: Kids %v", c.name, bin.Kids)
+		}
+		got := e.partialTests()
+		slices.Sort(got["q/q.go"])
+		if !slices.Equal(got["q/q.go"], c.want) || len(got["p/p.go"]) != 0 {
+			t.Errorf("%s: tests by file %v, want %v for q/q.go alone", c.name, got, c.want)
+		}
+	}
+}
+
 // TestChildRecordFiles: the records of the processes a dry run's tests started,
 // found by name in the directory, whatever its path holds: a pattern's
 // characters ([ab], *, ?) match nothing else (another cache's records).

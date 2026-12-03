@@ -26,7 +26,8 @@ func (e *engine) affectedTests() map[string]bool {
 	affected := map[string]bool{}
 	for _, ip := range e.order {
 		// With --no-cache the snapshot is empty: every binary is stale.
-		all := c.staleBinary(e.snap.Binaries[ip], e.binModules(ip), e.readsChanged)
+		old := e.snap.Binaries[ip]
+		all := c.staleBinary(old, e.binModules(ip), e.readsChanged) || collectsAgain(old)
 		for _, t := range e.pkgs[ip].tests {
 			id := testID(ip, t.Name)
 			if all || c.staleTest(e.snap.Tests[id], t.Hash) {
@@ -102,6 +103,14 @@ func (c staleCode) staleBinary(bin *BinaryState, modules string, readsChanged fu
 	return bin == nil || bin.Partial || bin.Children || bin.Modules != modules || readsChanged(bin.Reads) || c.touch(bin.Scopes, bin.Files)
 }
 
+// collectsAgain reports whether the binary's records of the dry run do not
+// hold all that its tests depend on, so that it collects coverage again at
+// every run: they stop at m.Run() (Partial), or processes its tests started
+// read what no test log has (Children, Kids).
+func collectsAgain(b *BinaryState) bool {
+	return b.Partial || b.Children || b.Kids
+}
+
 // staleTest reports whether a test of a binary that did not change collects
 // coverage again: a new test (old is nil), a changed one, or one that ran
 // changed code.
@@ -123,6 +132,8 @@ type dryResult struct {
 	reads     map[string]bool // what the tests read (testLogReads)
 	partial   bool            // the records were written at m.Run(): TestMain ended another way
 	children  bool            // the tests started instrumented processes
+	kids      map[string]bool // the tests that ran as a process the binary started ended, "" for all (the host's K)
+	started   bool            // the binary may start a process (commands) and the test log names a program (startedProcess): one not waited for is in no K
 	again     bool            // m.Run() called again, or maybe unseen (Unseen): the test log may miss a call's reads
 	unlogged  bool            // no test log to read (TestMain removed it)
 }
@@ -160,7 +171,7 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 		names := byPkg[ip]
 		d := e.pkgs[ip]
 		oldBin := e.snap.Binaries[ip]
-		hasBinState := oldBin != nil && (len(oldBin.Reads) > 0 || oldBin.Partial || oldBin.Children)
+		hasBinState := oldBin != nil && (len(oldBin.Reads) > 0 || collectsAgain(oldBin))
 		if d.opaqueMain || d.sharedState || hasBinState || len(names) == len(d.tests) {
 			names = nil // all of them: no filter to match
 		}
@@ -368,7 +379,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	dr.reads, logged = e.testLogReads(testLog, d.list.Dir, worker)
 	dr.unlogged = !logged
 	// A command the tests started may have left no records of its own.
-	dr.children = dr.children || d.quietChild && e.startedProcess(testLog, d.list.Dir, worker)
+	dr.started = d.commands && e.startedProcess(testLog, d.list.Dir, worker)
 	return dr, nil
 }
 
@@ -378,7 +389,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
-	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}}
+	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}, kids: map[string]bool{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
 	// The runtime counts a site's evaluations at its first mutant (C), and
@@ -463,6 +474,8 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			} else {
 				dr.durations[p[2]] = secs
 			}
+		case 'K': // "K <test>": a process the binary started ended while the test ran; all of them without a name
+			dr.kids[strings.TrimPrefix(strings.TrimPrefix(line, "K"), " ")] = true
 		case 'P':
 			dr.partial = true
 		case 'R':
@@ -638,7 +651,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	var total float64
 	for _, n := range names {
 		t := byName[n]
-		ts := &TestState{Pkg: ip, Name: n, File: t.File, Line: t.Line, Hash: t.Hash, Duration: dr.durations[n]}
+		ts := &TestState{Pkg: ip, Name: n, File: t.File, Line: t.Line, Hash: t.Hash, Duration: dr.durations[n], Kids: dr.started || dr.kids[""] || dr.kids[n]}
 		total += ts.Duration
 		if dt := dr.tests[n]; dt != nil {
 			ts.Reached, ts.Infected, ts.Scopes = keysOf(dt.reached), keysOf(dt.infected), keysOf(dt.scopes)
@@ -663,7 +676,10 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		reads[k] = e.readHash(k)
 	}
 	e.next.Binaries[ip] = &BinaryState{Files: e.linkedFiles(ip), Reached: keysOf(st.reached), Infected: keysOf(st.infected), Scopes: keysOf(st.scopes), Startup: startup,
-		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again || dr.unlogged}
+		Reads: reads, Modules: e.binModules(ip), Partial: dr.partial, Children: dr.children || dr.again || dr.unlogged,
+		// Of the tests that did not run again too (one that has Kids makes
+		// them all run).
+		Kids: slices.ContainsFunc(d.tests, func(t *TestState) bool { ts := e.next.Tests[testID(ip, t.Name)]; return ts != nil && ts.Kids })}
 	if dr.partial {
 		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))
 	}

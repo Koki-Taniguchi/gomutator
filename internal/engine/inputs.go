@@ -195,10 +195,18 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 // startedProcess reports whether the tests whose log is at path, written in
 // dir by a process of worker, may have started a process: os.StartProcess
 // logs the open of the program, so a log that names no file that can be
-// executed has none. A file that is gone counts, but in the worker's
-// temporary directories: a program built there was built by a go command
-// the tests started, itself opened. Without a mode to tell (Windows), every
-// file counts.
+// executed has none. The program's name is relative to the directory the
+// process is started in, which the log has in the line that follows (the
+// stat of ProcAttr.Dir), where os looks at it. A file that is gone counts,
+// but in the worker's temporary directories: a program built there was
+// built by a go command the tests started, itself opened. Without a mode
+// to tell (Windows), every file counts.
+//
+// What it cannot see: a program whose mode changed since, or one started
+// in another directory that os did not look at (a ProcAttr with Sys). The
+// host's records have those processes where the system tells of the ones
+// that ended (rt/host, usage); this is for the others, and the other
+// systems.
 func (e *engine) startedProcess(path, dir string, worker int) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -213,26 +221,39 @@ func (e *engine) startedProcess(path, dir string, worker int) bool {
 		temp = append(temp, d)
 	}
 	temp, _ = e.resolvedDirs(temp)
+	program := func(fi os.FileInfo) bool {
+		return fi.Mode().IsRegular() && (fi.Mode()&0o111 != 0 || runtime.GOOS == "windows")
+	}
 	cwd := dir
-	for l := range bytes.Lines(b) {
-		op, arg, _ := strings.Cut(strings.TrimSuffix(string(l), "\n"), " ")
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		op, arg, _ := strings.Cut(l, " ")
 		if op != "open" && op != "chdir" {
 			continue
 		}
+		name := arg
 		if !filepath.IsAbs(arg) {
-			arg = filepath.Join(cwd, arg)
+			name = filepath.Join(cwd, arg)
 		}
 		if op == "chdir" {
-			cwd = arg
+			cwd = name
 			continue
 		}
-		switch fi, err := os.Stat(arg); {
+		switch fi, err := os.Stat(name); {
 		case err != nil:
-			if !under(filepath.Clean(arg), temp) {
+			if !under(filepath.Clean(name), temp) {
 				return true
 			}
-		case fi.Mode().IsRegular() && (fi.Mode()&0o111 != 0 || runtime.GOOS == "windows"):
+		case program(fi):
 			return true
+		}
+		if next, in, _ := strings.Cut(lines[min(i+1, len(lines)-1)], " "); next == "stat" && !filepath.IsAbs(arg) {
+			if !filepath.IsAbs(in) {
+				in = filepath.Join(cwd, in)
+			}
+			if fi, err := os.Stat(filepath.Join(in, arg)); err == nil && program(fi) {
+				return true
+			}
 		}
 	}
 	return false

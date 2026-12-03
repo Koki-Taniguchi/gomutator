@@ -45,12 +45,22 @@ func credited(local int) []string {
 	return names
 }
 
+// fakeUsage is what the host is told the processes this one started used:
+// the tests' own, as the processes the tests of this package start (and the
+// ones of the tests that ran before) must not count.
+var (
+	fakeUsage      usage
+	realChildUsage = childUsage
+)
+
 // forget empties the host's state.
 func forget() {
 	mu.Lock()
 	order, recs = nil, map[string][]entry{}
 	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
 	durs = map[string]time.Duration{}
+	kids, kidsSeen, fakeUsage = map[string]bool{}, usage{}, usage{}
+	childUsage = func() usage { return fakeUsage }
 	mu.Unlock()
 	watching.Clear()
 	panicked.Clear()
@@ -66,18 +76,9 @@ func forget() {
 }
 
 // startArgs sets the runtime and the host up anew, as in a process started
-// with the arguments args and the environment env. What they change in this
-// process's environment is undone as the test ends.
+// with the arguments args and the environment env.
 func startArgs(t *testing.T, args []string, env ...string) {
 	t.Helper()
-	for _, k := range []string{"GOMUTATOR_CHILD", "GOMUTATOR_TESTLOG", "GOMUTATOR_HITLIMIT", "GOMUTATOR_CREDIT"} {
-		if v, ok := os.LookupEnv(k); ok {
-			t.Setenv(k, v)
-		} else {
-			t.Setenv(k, "")
-			_ = os.Unsetenv(k)
-		}
-	}
 	rt.Reset(env, args)
 	forget()
 	install()
@@ -107,22 +108,31 @@ func read(t *testing.T, path string) string {
 	return string(b)
 }
 
+// notEngine is the value of GOMUTATOR_ENGINE that makes this process one the
+// tests started: a process that is not its parent.
+var notEngine = "GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getppid()+1)
+
 // TestInstall: the host gives the runtime the system calls, and takes what
 // the dry run recorded before it (the packages initialized first), credited
 // to all the tests. The test log's path is GOMUTATOR_TESTLOG, or the flag's
-// in the arguments the process started with.
+// in the arguments the process started with. The environment stays as the
+// tests' processes are to inherit it: they are known by their parent, which
+// is not the engine (TestDryChild), and no variable is taken from them.
 func TestInstall(t *testing.T) {
 	t.Setenv("GOMUTATOR_TESTLOG", "/log")
 	t.Setenv("GOMUTATOR_HITLIMIT", "5")
-	t.Setenv("GOMUTATOR_CHILD", "")
-	rt.Reset([]string{"GOMUTATOR_MODE=dry", "GOMUTATOR_TESTLOG=/log"}, []string{"p.test", "-test.testlogfile=/args"})
+	before := os.Environ()
+	rt.Reset([]string{"GOMUTATOR_MODE=dry", "GOMUTATOR_TESTLOG=/log", "GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getppid())}, []string{"p.test", "-test.testlogfile=/args"})
 	f := &rt.File{Key: "p/p.go", Mutants: 10, Scopes: 1}
 	f.V(4, 2)
 	forget()
 	install()
 	t.Cleanup(func() { rt.Reset(nil, nil); forget() })
-	if _, ok := os.LookupEnv("GOMUTATOR_TESTLOG"); ok || os.Getenv("GOMUTATOR_HITLIMIT") != "" || os.Getenv("GOMUTATOR_CHILD") != "1" {
-		t.Errorf("environment left for the processes the tests start: %q", os.Environ())
+	if after := os.Environ(); !slices.Equal(after, before) {
+		t.Errorf("environment %q, was %q", after, before)
+	}
+	if rt.DryChild() {
+		t.Error("the process the engine started counts as one the tests started")
 	}
 	if got := fmt.Sprint(recs[""]); got != "[{72 0 4 2}]" || !slices.Equal(order, []string{""}) || testLogPath != "/log" {
 		t.Errorf("records %s, order %q, test log %q", got, order, testLogPath)
@@ -300,7 +310,7 @@ func TestFlush(t *testing.T) {
 func TestDryChild(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "dry.txt")
 	t.Setenv("GOMUTATOR_OUT", out)
-	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, "GOMUTATOR_CHILD=1", "GOMUTATOR_CREDIT=TestA"+rt.CreditSep+"TestB/")
+	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, notEngine, "GOMUTATOR_CREDIT=TestA"+rt.CreditSep+"TestB/")
 	f := &rt.File{Key: "p/p.go", Mutants: 2, Scopes: 1}
 	f.V(1, 1)
 	Enter(newT("TestC")) // the parent's tests are what counts
@@ -654,7 +664,7 @@ func TestRecover(t *testing.T) {
 
 	for name, env := range map[string][]string{
 		"dry run": {"GOMUTATOR_MODE=dry"},
-		"a child": {"GOMUTATOR_ENTERED=" + path, "GOMUTATOR_CHILD=1"},
+		"a child": {"GOMUTATOR_ENTERED=" + path, notEngine},
 	} {
 		start(t, env...)
 		ft := &watchedT{name: "TestF"}

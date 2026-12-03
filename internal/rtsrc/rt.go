@@ -41,15 +41,20 @@
 //	                        ChildMark for a process the tests started, and
 //	                        RanMark with m.Run()'s code as it returns
 //
-// In the dry run, a process the tests start (a command built with go build or
-// go run under the overlay, a test binary run again) finds
-// GOMUTATOR_CHILD set: it writes its records as they happen to a file of its
-// own (GOMUTATOR_OUT.child.<pid>), credited to the tests that were running
-// in its parent when it started (GOMUTATOR_CREDIT). Outside it, with
-// GOMUTATOR_ENTERED, such a process writes ChildMark there: what it reads is
-// not in its parent's test log (-test.testlogfile). A process that links no
-// package with a call of Sys (none of its instrumented packages imports
-// syscall, and it is no test binary) writes nothing.
+//	GOMUTATOR_ENGINE=<pid>  the process that started the test binary
+//
+// A process the tests start (a command built with go build or go run under
+// the overlay, a test binary run again) is one whose parent is not
+// GOMUTATOR_ENGINE: whenever it starts, during the initialization of the
+// test binary too, which a variable its parent sets as it starts would be
+// too late for. In the dry run it writes its records as they happen to a
+// file of its own (GOMUTATOR_OUT.child.<pid>), credited to the tests that
+// were running in its parent when it started (GOMUTATOR_CREDIT; all of
+// them if none was). Outside it, with GOMUTATOR_ENTERED, such a process
+// writes ChildMark there: what it reads is not in its parent's test log
+// (-test.testlogfile). A process that links no package with a call of Sys
+// (none of its instrumented packages imports syscall, and it is no test
+// binary) writes nothing.
 package rtsrc
 
 import (
@@ -111,6 +116,12 @@ const ForeignMark = "foreign"
 // so the engine never trusts an incomplete earlier prefix of the test log.
 const NoLogMark = "nolog"
 
+// KidsMark is the line a test binary writes to GOMUTATOR_ENTERED as it ends
+// when processes it started, and waited for, have ended: one that links
+// instrumented packages but none that calls Sys writes no ChildMark, and
+// what it read is in no test log.
+const KidsMark = "kids"
+
 // CreditSep separates the tests of GOMUTATOR_CREDIT.
 const CreditSep = "\x1f"
 
@@ -155,6 +166,7 @@ func Reset(env, arg []string) {
 	actHits.Store(0)
 	notes.Store(0)
 	sys.Store(nil)
+	child.Store(false)
 	host.Store(nil)
 	enteredOut.Store(nil)
 	childOut.Store(nil)
@@ -165,8 +177,8 @@ func Reset(env, arg []string) {
 // config is what the environment the process started with sets up.
 type config struct {
 	dry         bool
-	child       bool // the tests started the process (GOMUTATOR_CHILD)
-	noTwin      bool // no uninstrumented copies of the functions, for tests that see them (GOMUTATOR_NOTWIN)
+	engine      int64 // GOMUTATOR_ENGINE: the parent of the test binary, not of what its tests start
+	noTwin      bool  // no uninstrumented copies of the functions, for tests that see them (GOMUTATOR_NOTWIN)
 	activeFile  string
 	activeLocal int
 	hitLimit    int64
@@ -197,7 +209,7 @@ func readConf() *config {
 	}
 	c := &config{activeLocal: -1}
 	c.dry = get("GOMUTATOR_MODE") == "dry"
-	c.child = get("GOMUTATOR_CHILD") != ""
+	c.engine, _ = atoi(get("GOMUTATOR_ENGINE"))
 	c.noTwin = get("GOMUTATOR_NOTWIN") != ""
 	if a := get("GOMUTATOR_ACTIVE"); a != "" {
 		for i := len(a) - 1; i >= 0; i-- {
@@ -209,11 +221,7 @@ func readConf() *config {
 			}
 		}
 	}
-	// The dry run does not count what the processes the tests start run:
-	// they run without the limit.
-	if !c.child {
-		c.hitLimit, _ = atoi(get("GOMUTATOR_HITLIMIT"))
-	}
+	c.hitLimit, _ = atoi(get("GOMUTATOR_HITLIMIT")) // not for the processes the tests start (act)
 	if !c.dry {
 		c.entered = get("GOMUTATOR_ENTERED")
 	}
@@ -227,16 +235,25 @@ func readConf() *config {
 // Dry reports whether the process is in the dry run (coverage collection).
 func Dry() bool { return conf().dry }
 
+// child is set by Sys in a process the tests started.
+var child atomic.Bool
+
 // DryChild reports whether the process is one the tests of the dry run
 // started: its records go to a file of its own as they happen, or nowhere.
-func DryChild() bool { c := conf(); return c.dry && c.child }
+func DryChild() bool { return conf().dry && child.Load() }
 
 // IsChild reports whether, outside the dry run and with GOMUTATOR_ENTERED,
 // the tests started the process.
-func IsChild() bool { c := conf(); return c.entered != "" && c.child }
+func IsChild() bool { return conf().entered != "" && child.Load() }
 
-// TestLog returns GOMUTATOR_TESTLOG as the process started.
-func TestLog() string { return conf().testLog }
+// TestLog returns GOMUTATOR_TESTLOG as the process started, after Sys: none
+// in a process the tests started, which has the variable of its parent.
+func TestLog() string {
+	if child.Load() {
+		return ""
+	}
+	return conf().testLog
+}
 
 // mutex is a lock without package sync: a channel made when first locked.
 type mutex struct{ ch atomic.Pointer[chan struct{}] }
@@ -285,15 +302,52 @@ type system struct {
 	unlink func(string) error
 }
 
-// Sys gives the runtime the system calls it does not import: the process's
-// number, exit, the setting and the unsetting of an environment variable,
-// the removal of a file, and open, which returns a function that appends to
-// the file at path (created, and first emptied if trunc) and reports whether
-// it wrote all it was given. The first call sets the runtime up, as the
-// environment the process started with says; the others do nothing. It
-// returns true: the call initializes a variable the instrumentation
-// declares before any other of the package.
-func Sys(getpid func() int, exit func(int), setenv func(string, string) error, unsetenv func(string) error, unlink func(string) error, open func(path string, trunc bool) (func([]byte) bool, bool)) bool {
+// Sys gives the runtime the system calls it does not import, as package
+// syscall has them: the process's number and its parent's, exit, the removal
+// of a file, open and write with the flags to append to a file (created if
+// missing) and the one that empties it first, and the error of a call a
+// signal interrupted. The call the instrumentation adds names nothing but
+// them: any other name there (len, bool, nil) would be the package's, which
+// can declare it (in its test files too), and the code would run the
+// package's. The first call sets the runtime up, as the environment the
+// process started with says; the others do nothing. It returns true: the
+// call initializes a variable the instrumentation declares before any other
+// of the package.
+func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string) error,
+	open func(string, int, uint32) (FD, error), write func(FD, []byte) (int, error), flags, trunc int, eintr error) bool {
+	if sys.Load() != nil {
+		return true
+	}
+	return SysWith(getpid, getppid, exit, unlink, func(path string, empty bool) (func([]byte) bool, bool) {
+		f := flags
+		if empty {
+			f |= trunc
+		}
+		for {
+			fd, err := open(path, f, 0o644)
+			if err == eintr {
+				continue
+			}
+			if err != nil {
+				return nil, false
+			}
+			return func(b []byte) bool {
+				for {
+					n, err := write(fd, b)
+					if err == eintr {
+						continue
+					}
+					return err == nil && n == len(b)
+				}
+			}, true
+		}
+	})
+}
+
+// SysWith is Sys with open as a function that returns one that appends to
+// the file at path (created, and first emptied if empty) and reports whether
+// it wrote all it was given: for the host, which has package os.
+func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) error, open func(path string, empty bool) (func([]byte) bool, bool)) bool {
 	if sys.Load() != nil {
 		return true
 	}
@@ -303,16 +357,17 @@ func Sys(getpid func() int, exit func(int), setenv func(string, string) error, u
 		return true
 	}
 	c := conf()
+	// The tests started the process unless the engine did: the variables
+	// for the test binary alone (the hit limit, the test log) are not its.
+	started := c.engine != 0 && int64(getppid()) != c.engine
+	child.Store(started)
 	sys.Store(&system{exit: exit, unlink: unlink}) // before the writers, whose users do not take mu
-	// For this process only: not for the ones the tests start.
-	_ = unsetenv("GOMUTATOR_TESTLOG")
-	_ = unsetenv("GOMUTATOR_HITLIMIT")
 	switch {
-	case c.dry && c.child:
+	case c.dry && started:
 		// If the file cannot be opened, or a write to it fails, the records
 		// are lost: what only the process reaches looks not reached.
 		if w, ok := open(c.out+".child."+itoa(int64(getpid())), true); ok {
-			for _, name := range split(c.credit, CreditSep) {
+			for _, name := range split(c.credit, CreditSep) { // one empty name if none: all the tests
 				w([]byte("T " + name + "\n"))
 			}
 			for _, f := range files {
@@ -325,9 +380,7 @@ func Sys(getpid func() int, exit func(int), setenv func(string, string) error, u
 		}
 		backlog = nil
 	case c.dry:
-		_ = setenv("GOMUTATOR_CHILD", "1") // fails only for an invalid name
 	case c.entered != "":
-		_ = setenv("GOMUTATOR_CHILD", "1")
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
 		w, ok := open(c.entered, false)
@@ -336,7 +389,7 @@ func Sys(getpid func() int, exit func(int), setenv func(string, string) error, u
 			enteredLost = true
 			break
 		}
-		if c.child {
+		if started {
 			pending = append([]string{ChildMark + "\n"}, pending...)
 		}
 		for _, s := range pending {
@@ -560,7 +613,7 @@ func add(kind byte, file int32, local, n int) {
 	}
 	h := host.Load()
 	if h == nil {
-		if c := conf(); !c.child || sys.Load() == nil {
+		if !child.Load() || sys.Load() == nil {
 			backlog = append(backlog, e)
 		}
 		mu.Unlock()
@@ -575,7 +628,9 @@ func add(kind byte, file int32, local, n int) {
 func NextEpoch() { epoch.Add(1) }
 
 func act(k int) int {
-	if lim := conf().hitLimit; lim > 0 && actHits.Add(1) > lim {
+	// The dry run does not count what the processes the tests start run:
+	// they run without the limit.
+	if lim := conf().hitLimit; lim > 0 && actHits.Add(1) > lim && !child.Load() {
 		if h := host.Load(); h != nil {
 			h.HitLimit()
 		} else if s := sys.Load(); s != nil {

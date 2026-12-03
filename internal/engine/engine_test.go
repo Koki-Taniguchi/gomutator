@@ -2250,9 +2250,11 @@ func TestPatternsAndOnly(t *testing.T) {
 // imports nothing) has no call of Sys from them. The module's command gets
 // the call through the overlay, though it is not among the patterns, and
 // records what it reaches. A command in testdata gets none, and says
-// nothing: what it alone reaches has no coverage, and a verdict of a run
-// whose test started a process is not reused, while one of a run that
-// started none is.
+// nothing: the tests that started a process run for the mutants of lib,
+// and the one that runs the command kills what it alone reaches (it was
+// NoCoverage, though go test fails: Codex review 23, the README's
+// limitation). A verdict of a run whose test started a process is not
+// reused, while one of a run that started none is.
 func TestCommandsWithoutSys(t *testing.T) {
 	endToEnd(t)
 	prog := func(call string) string {
@@ -2276,8 +2278,8 @@ func TestCommandsWithoutSys(t *testing.T) {
 	if m := find(t, res, "Value", "NumberLiteral", "43"); m.Status != Killed || fmt.Sprint(m.KilledBy) != "[example.com/m/integration#TestCommand]" {
 		t.Errorf("42 -> 43, which the module's command reaches: %s/%s, killed by %v", m.Status, m.Reason, m.KilledBy)
 	}
-	if m := find(t, res, "Hidden", "NumberLiteral", "8"); m.Status != NoCoverage {
-		t.Errorf("7 -> 8, which only a command in testdata reaches: %s/%s, want NoCoverage (no call of Sys there)", m.Status, m.Reason)
+	if m := find(t, res, "Hidden", "NumberLiteral", "8"); m.Status != Killed || fmt.Sprint(m.KilledBy) != "[example.com/m/integration#TestHidden]" {
+		t.Errorf("7 -> 8, which only a command in testdata reaches: %s/%s, killed by %v", m.Status, m.Reason, m.KilledBy)
 	}
 	for _, c := range []struct{ fn, repl string }{{"Both", "6"}, {"Direct", "4"}} {
 		if m := find(t, res, c.fn, "NumberLiteral", c.repl); m.Status != Killed {
@@ -2302,13 +2304,17 @@ func TestCommandsWithoutSys(t *testing.T) {
 // TestChildBuildsForAnotherSystem: a test that builds its package for
 // another system, or with other tags, builds it under the overlay, with
 // other files of the package: the instrumented files of that build have
-// what they use, the files' variables and the call of Sys, which are in a
-// file every build has (declsName). In the first file of the build here,
+// what they use, the files' variables, which are in a file every build has
+// (declsName), and the call of Sys in one beside it. In the first file of
+// the build here,
 // they were missing from a build that leaves that file out, and the test
 // failed before any mutant.
 func TestChildBuildsForAnotherSystem(t *testing.T) {
 	endToEnd(t)
-	others := []string{"linux", "windows"}
+	// Plan 9 among them: package syscall has other functions there, and
+	// the build leaves out the file of the call of Sys (it compiled, as the
+	// source does, until the call was added: Codex review 23).
+	others := []string{"linux", "windows", "plan9"}
 	if i := slices.Index(others, runtime.GOOS); i >= 0 {
 		others[i] = "darwin"
 	}

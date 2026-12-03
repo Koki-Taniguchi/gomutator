@@ -197,10 +197,12 @@ func offsetOf(b []byte, line, col int) int {
 //     let a variable that does not wait for it go first.
 //   - The runtime has nothing to initialize, nor do its imports: importing
 //     it adds nothing to wait for (see package rtsrc).
-//   - With opts.Sys, the first of the package's variables is the call that
-//     gives the runtime the system calls, through an import of syscall:
-//     the package imports it already, and waits for nothing more.
-func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls []byte) {
+//   - With opts.Sys, a variable declared before the package's own is the
+//     call that gives the runtime the system calls, through an import of
+//     syscall, in a file of its own (the third result, which the caller
+//     names so that it follows the second): the package imports syscall
+//     already, and waits for nothing more.
+func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls, sys []byte) {
 	cs := make([]*collector, len(pkg.Files))
 	for i, f := range pkg.Files {
 		cs[i] = newCollector(pkg, f, opts)
@@ -224,42 +226,70 @@ func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls []byte)
 		out = append(out, instrumentFile(f, opts, cs[i]))
 	}
 	if len(out) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	// The files' variables, and before them the call that gives the runtime
-	// the system calls, in a file of their own: the engine names it so that
-	// it is the package's first in every build (one for another system
+	// The files' variables, in a file of their own: the engine names it so
+	// that it is the package's first in every build (one for another system
 	// leaves out some of the package's files, never this one), and its
 	// variables, which wait for nothing, are declared before all the others.
+	// The call that gives the runtime the system calls is in a second one,
+	// which a build for Plan 9 leaves out.
 	rt := cs[0].pfx + "rt" // no name of the package: its first file imports the runtime by it
 	var d strings.Builder
-	d.WriteString("package " + pkg.Types.Name() + "\n\nimport " + rt + " " + strconv.Quote(opts.RTImport) + "\n")
-	if opts.Sys {
-		sys := cs[0].pfx + "sys"
-		d.WriteString("import " + sys + " \"syscall\"\n\nvar _ = " + rt + ".Sys(" + sysArgs(sys) + ")\n")
-	}
-	d.WriteString("\n")
+	d.WriteString("package " + pkg.Types.Name() + "\n\nimport " + rt + " " + strconv.Quote(opts.RTImport) + "\n\n")
 	for i, r := range out {
 		d.WriteString("var " + cs[i].pfx + "F_" + cs[i].tag + " = " + rt + "." + r.decl + "\n")
 	}
-	return out, []byte(d.String())
+	if opts.Sys {
+		sys = sysFile(pkg.Types.Name(), rt, cs[0].pfx+"sys", opts.RTImport)
+	}
+	return out, []byte(d.String()), sys
 }
 
-// sysArgs are the arguments of the runtime's Sys, with the functions of
-// package syscall, imported as sys: the same text on every system.
-func sysArgs(sys string) string {
-	return sys + ".Getpid, " + sys + ".Exit, " + sys + ".Setenv, " + sys + ".Unsetenv, " + sys + ".Unlink, " +
-		"func(p string, trunc bool) (func([]byte) bool, bool) { " +
-		"f := " + sys + ".O_WRONLY | " + sys + ".O_CREAT | " + sys + ".O_APPEND | " + sys + ".O_CLOEXEC; if trunc { f |= " + sys + ".O_TRUNC }; " +
-		"for { fd, err := " + sys + ".Open(p, f, 0o644); if err == " + sys + ".EINTR { continue }; if err != nil { return nil, false }; " +
-		"return func(b []byte) bool { for { n, err := " + sys + ".Write(fd, b); if err == " + sys + ".EINTR { continue }; return err == nil && n == len(b) } }, true } }"
+// sysCall is the call that gives the runtime the system calls, with the
+// runtime imported as rt and package syscall as sys: the same text on every
+// system that has them so (not Plan 9: sysConstraint). It names nothing but
+// what the two packages export: a name of the universe (len, bool, nil)
+// would be the package's own if it declares one, in its test files too,
+// and the call would run the package's code.
+func sysCall(rt, sys string) string {
+	return rt + ".Sys(" + sys + ".Getpid, " + sys + ".Getppid, " + sys + ".Exit, " + sys + ".Unlink, " + sys + ".Open, " + sys + ".Write, " +
+		sys + ".O_WRONLY|" + sys + ".O_CREAT|" + sys + ".O_APPEND|" + sys + ".O_CLOEXEC, " + sys + ".O_TRUNC, " + sys + ".EINTR)"
 }
+
+// MayEmit reports whether the code the instrumentation adds to a package's
+// files may use the name of the universe, meaning what Go declares: a type
+// (the result of a function literal that stands for an expression), true,
+// false and nil, and new (a type's zero value, *new(T)). It adds no other:
+// not a function of the universe but new (the call that gives the runtime
+// the system calls had len), nor iota. A mutant may: one that is another
+// function's call (min for max) is the text a hand would write.
+func MayEmit(name string) bool {
+	switch types.Universe.Lookup(name).(type) {
+	case *types.TypeName, *types.Nil:
+		return true
+	case *types.Const:
+		return name != "iota"
+	case *types.Builtin:
+		return name == "new"
+	}
+	return false
+}
+
+// sysConstraint leaves the call out of a build for Plan 9, where package
+// syscall has other functions: a program built for it under the overlay
+// (by a test) compiles, and records nothing.
+const sysConstraint = "//go:build !plan9\n\n"
 
 // SysFile is a file for a package main that is not instrumented, with the
 // call that gives the runtime the system calls: a command that links only
 // instrumented packages without the call could write nothing.
 func SysFile(rtImport string) []byte {
-	return []byte("package main\n\nimport (\n\t_gmrt " + strconv.Quote(rtImport) + "\n\t_gmsys \"syscall\"\n)\n\nvar _ = _gmrt.Sys(" + sysArgs("_gmsys") + ")\n")
+	return sysFile("main", "_gmrt", "_gmsys", rtImport)
+}
+
+func sysFile(pkg, rt, sys, rtImport string) []byte {
+	return []byte(sysConstraint + "package " + pkg + "\n\nimport (\n\t" + rt + " " + strconv.Quote(rtImport) + "\n\t" + sys + " \"syscall\"\n)\n\nvar _ = " + sysCall(rt, sys) + "\n")
 }
 
 // FileTag is the suffix of the per-file identifiers the instrumenter declares.

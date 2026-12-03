@@ -398,15 +398,18 @@ func checkSwitching(t *testing.T, seed uint64) bool {
 	mb.WriteString("func main() {\n\tswitch os.Args[1] {\n\tcase \"inst\":\n\t\tinst()\n\tcase \"ref\":\n\t\tk, _ := strconv.Atoi(os.Args[2])\n\t\tsource(k)\n\tcase \"dry\":\n\t\tos.Exit(rt.Exiting(all{}.Run()))\n\t}\n}\n")
 
 	dir := t.TempDir()
-	for name, text := range withDecls(map[string]string{
+	all := map[string]string{
 		"go.mod":            "module example.com/m\n\ngo 1.27\n",
 		"p/p.go":            string(res.Out),
 		"ref/ref.go":        ref.String(),
 		"gomutatorrt/rt.go": rtsrc.Source(),
-		// The host writes the dry run's records.
-		"gomutatorhost/host.go": rtsrc.HostSource(rtImport),
-		"main.go":               mb.String(),
-	}) {
+		"main.go":           mb.String(),
+	}
+	// The host writes the dry run's records.
+	for name, text := range rtsrc.HostFiles(rtImport) {
+		all["gomutatorhost/"+name] = text
+	}
+	for name, text := range withDecls(all) {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

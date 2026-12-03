@@ -11,6 +11,12 @@ var source string
 //go:embed host/host.go
 var hostSource string
 
+//go:embed host/kids_unix.go
+var hostKidsUnix string
+
+//go:embed host/kids_other.go
+var hostKidsOther string
+
 // PackageName is the name of the runtime package written into the target module.
 const PackageName = "gomutatorrt"
 
@@ -36,7 +42,16 @@ func HostSource(rtImport string) string {
 	return s + "\nfunc init() { install() }\n"
 }
 
+// HostFiles returns the host's files by their names: HostSource, and the
+// files that are for some systems only.
+func HostFiles(rtImport string) map[string]string {
+	rename := func(s string) string {
+		return strings.Replace(s, "\npackage host\n", "\npackage "+HostName+"\n", 1)
+	}
+	return map[string]string{"host.go": HostSource(rtImport), "kids_unix.go": rename(hostKidsUnix), "kids_other.go": rename(hostKidsOther)}
+}
+
 // HostImports are the packages the host imports besides the runtime: what a
 // package that imports the host must import already, directly or not, for
 // the import to change nothing in the order of the initialization.
-var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "time"}
+var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "syscall", "time"}

@@ -457,7 +457,7 @@ func TestFileKeyQuoted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: rel, Src: []byte(src), AST: f}}}, &Options{RTImport: rtImport, Module: "example.com/m"})
+	results, decls, _ := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: []*SourceFile{{Rel: rel, Src: []byte(src), AST: f}}}, &Options{RTImport: rtImport, Module: "example.com/m"})
 	for name, out := range map[string][]byte{"out.go": results[0].Out, "decls.go": decls} {
 		if _, err := parser.ParseFile(token.NewFileSet(), name, out, 0); err != nil {
 			t.Errorf("%s does not parse: %v\n%s", name, err, out)

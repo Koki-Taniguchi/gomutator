@@ -137,12 +137,29 @@ declared first):
   knows the files whose code ran, the engine takes the files a binary links
   from its build (`linkedFiles`).
 - The system calls (to write the records, to exit at the hit limit) are given
-  by `Sys`, called from a variable declared before the files' in every
+  by `Sys`, called from a variable declared before the package's own, in a
+  second file beside the first (`0!gomutator_sys.go`; `sysName`), in every
   instrumented package that has `syscall` among its dependencies: the import
   it gets is of a package it waits for already (`edge_kept`). A command
   without tests gets the call too: `package main` is the last initialized of
   its binary, and the packages `syscall` brings wait for none of the others
-  (`added_kept`).
+  (`added_kept`). The call is `rt.Sys(sys.Getpid, sys.Getppid, sys.Exit,
+  sys.Unlink, sys.Open, sys.Write, flags, sys.O_TRUNC, sys.EINTR)`: it names
+  nothing but what the runtime and package `syscall` export, the same on
+  every system but Plan 9, whose builds leave the file out (`//go:build
+  !plan9`; package `syscall` has other functions there, and a program a test
+  builds for it compiles as the source does). A function literal there, as
+  the call had at first, used `len`, `bool` and `nil`, which are the
+  package's own where one of its files declares them, a test file too.
+- The instrumentation reads a package without its test files, which the test
+  binary compiles it with. A test file that declares, for the package, a
+  name of the universe changes what the name means in the package's files:
+  where the package's code uses the name as Go declares it, or the
+  instrumentation may add it (a type, `true`, `false`, `nil`, `new`:
+  `instrument.MayEmit`), the package is left as it is, with a warning
+  (`hiddenName`). Any other (a test file's own `len` in a package that calls
+  none) changes nothing, and the files gomutator adds use no name of the
+  universe at all (`TestGeneratedNamesNoUniverse`).
 
 The host (`internal/rtsrc/host/host.go`) is what follows the tests (the
 running tests, the records' end, the test log), and imports `os`, `reflect`
@@ -220,38 +237,64 @@ named `TestMain` (a test `TestMain(t *testing.T)`, a variable, an import
 named so in any of its files); else in the package's tests, on the same
 conditions (`testMainPackage`); else the run stops.
 
-Processes the tests start: a binary whose tests can start one (its package,
-or a dependency outside the standard library, imports `os/exec`) is in scope
-of every `--since`. Every test run gets the overlay in `GOFLAGS`, after the
-`GOFLAGS` of `go env` (the variable would hide one of go's configuration
+Processes the tests start: a binary whose code can start one (its package,
+or a dependency outside the standard library, imports `os/exec`, or a file
+of the module in it names `StartProcess`, `ForkExec` or `CreateProcess`:
+`commands`) is in scope of every `--since`, and runs even when it links no
+package with mutants. Every test run gets the overlay in `GOFLAGS`, after
+the `GOFLAGS` of `go env` (the variable would hide one of go's configuration
 file), so a command a test builds with `go build` or `go run` contains the
-mutants, is built as the test binaries are, and
-inherits `GOMUTATOR_ACTIVE`. In the dry run, the test binary sets
-`GOMUTATOR_CHILD` in its own environment and keeps `GOMUTATOR_CREDIT` at the
-tests running now; a process that finds `GOMUTATOR_CHILD` set (a command, the
-test binary run again) has no end to flush at, so it writes its records as
-they happen to `GOMUTATOR_OUT.child.<pid>`, credited to those tests, and the
-engine merges them. What such a process reads is not in the test binary's
-test log, so a binary whose dry run had one (`BinaryState.Children`) runs
-its dry run again at every run, as one whose records stop at `m.Run()`
-(`Partial`) does; so does one whose `TestMain` called `m.Run()` twice, or
-whose test files may call it unseen (the records say `R`): the test log may
-not hold what every call read. A mutant run of such a binary is not reused
-either (it notes `ran` twice, or `ran -1`).
+mutants, is built as the test binaries are, and inherits `GOMUTATOR_ACTIVE`.
+The engine gives its own process id in `GOMUTATOR_ENGINE`: a process whose
+parent is another was started by the tests (the binary run again, a command,
+whatever started it and when: a variable set by the test binary as it
+starts would miss a process one of its packages starts while they are
+initialized). Such a process ignores the hit limit and the test log's path,
+which are the test binary's. In the dry run the test binary keeps
+`GOMUTATOR_CREDIT` at the tests running now; a process the tests started has
+no end to flush at, so it writes its records as they happen to
+`GOMUTATOR_OUT.child.<pid>`, credited to those tests (to all of them without
+the variable), and the engine merges them. In a mutant's run it notes
+`child`.
+
+What a process the tests start reads is in no test log, whether it links
+instrumented code or not (a script). So the tests that started one are
+recorded (`TestState.Kids`), and a binary that has such a test runs its dry
+run again at every run (`BinaryState.Kids`), as one whose records stop at
+`m.Run()` (`Partial`) or whose process left records (`Children`) does; so
+does one whose `TestMain` called `m.Run()` twice, or whose test files may
+call it unseen (the records say `R`): the test log may not hold what every
+call read. The verdict of a mutant whose runs started a process is not
+reused either (`Blind`), nor one that notes `ran` twice, or `ran -1`. The
+processes are known two ways:
+
+- Where the system tells what the processes a process started and waited
+  for have used (`getrusage(RUSAGE_CHILDREN)`: Unix), the host looks at it
+  each time the set of running tests changes: a change is a process that
+  ended, credited to the tests that ran since the last look, or to all of
+  them when none did (`K` in the records; `kids` in a mutant's run).
+- A process not waited for, and every process elsewhere (Windows), is
+  looked for in the test log, where the binary's code can start one
+  (`commands`): `os.StartProcess` logs the open of the program, so the log
+  names a file that can be executed, or one gone from outside the temporary
+  directories (`startedProcess`; the name is relative to the directory of
+  the process, which the log has in the next line). Without a mode to tell
+  (Windows), every file counts.
 
 A process writes only once a package it links has called `Sys`. A command a
 test builds that links only instrumented packages without the call (none has
 `syscall` among its dependencies, and its `package main` is not
-instrumented) would write nothing, so where a binary can start commands and
-there is such a package (`quietChild`), the module's commands outside the
-patterns get a file with the call through the overlay (`sysCommands`: those
-`go list ./...` names, without tests). A command it does not name (in
-`testdata`, written by a test) stays silent: what only it reaches is not
-recorded, and since it leaves no `ChildMark` either, a run whose test log
-shows that a process may have been started is not reused, nor is a dry run
-(`startedProcess`: `os.StartProcess` logs the open of the program, so the
-log names a file that can be executed, or one gone from outside the
-temporary directories).
+instrumented) would write nothing, so where there is such a package
+(`quiet`) and a binary's code can start a process, the module's commands
+outside the patterns get a file with the call through the overlay
+(`sysCommands`: those `go list ./...` names, without tests; the file is the
+command's first, so that the call comes before the command's own variables,
+whose initialization can end the process). A command it does not name (in
+`testdata`, written by a test), or one with tests and no `syscall`, stays
+silent. What only it reaches is not recorded, so the tests that started a
+process (`Kids`) run for every mutant of the packages that cannot give the
+call (`partialTests`): the mutant is decided by the tests go test would fail
+with, at the price of runs that reach nothing.
 
 Attribution: the runtime keeps the set of running top-level tests (entered,
 not paused, cleanup not run) and the tests that left goroutines behind

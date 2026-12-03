@@ -66,6 +66,10 @@ type fakeModule struct {
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
 	dryOpens  []string // files the dry run's test log says the tests opened
+	dryKids   []string // tests the dry run's records say a process the binary started ended in ("": in none)
+	// kids reports whether a process mutant m's runs started ended
+	// (KidsMark).
+	kids func(m instrument.Mutant) bool
 	// exits returns the code mutant m's runs exit with in their first test,
 	// before m.Run() returns and writes the test log out (2: a panic, 1:
 	// os.Exit), or 0 for runs that get there; a panic follows a test that
@@ -362,6 +366,8 @@ func (f *fakeModule) list(args []string) []byte {
 		}
 		for _, name := range slices.Sorted(maps.Keys(p.src)) {
 			switch {
+			case !strings.HasSuffix(name, "_test.go") && strings.Contains(p.src[name], `import "C"`):
+				lp.CgoFiles = append(lp.CgoFiles, name)
 			case !strings.HasSuffix(name, "_test.go"):
 				lp.GoFiles = append(lp.GoFiles, name)
 				if strings.Contains(p.src[name], `"os/exec"`) && !slices.Contains(lp.Imports, "os/exec") {
@@ -682,6 +688,9 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			res.exit = f.after(m)
 		}
 		if entered != "" && !f.noRuntime { // TestMain's os.Exit
+			if f.kids != nil && f.kids(m) {
+				f.note(entered, rtsrc.KidsMark)
+			}
 			b, _ := os.ReadFile(entered)
 			f.note(entered, fmt.Sprintf("%s %d", rtsrc.EndMark, strings.Count(string(b), "\n")))
 		}
@@ -824,6 +833,11 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 				fmt.Fprintf(&b, "T %s/%s\n", t, sub.name)
 				calls(sub.calls)
 			}
+		}
+	}
+	for _, t := range f.dryKids {
+		if t == "" || slices.Contains(run, t) {
+			fmt.Fprintf(&b, "K %s\n", t)
 		}
 	}
 	// How long they ran, as the host times them.

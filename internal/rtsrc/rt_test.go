@@ -15,37 +15,63 @@ import (
 
 // fakeSys is the system Sys is given: its files are kept in memory.
 type fakeSys struct {
-	env       map[string]string
-	unset     []string
+	parent    int // the process's parent: the engine (enginePid) unless set
 	files     map[string]string
 	removed   []string
 	exits     []int
 	failOpen  bool
 	failWrite bool
+	interrupt int // calls of open and write that a signal interrupts first
 }
 
+// enginePid is the GOMUTATOR_ENGINE the tests start with.
+const enginePid = 7
+
+var (
+	errInterrupted = fmt.Errorf("interrupted")
+	errFake        = fmt.Errorf("failed")
+)
+
+const fakeAppend, fakeTrunc = 0x10, 0x200
+
+// give calls Sys as the instrumentation's call does, with functions of the
+// shapes of package syscall's (a file is its path).
 func (s *fakeSys) give() {
+	interrupted := func() bool {
+		if s.interrupt > 0 {
+			s.interrupt--
+			return true
+		}
+		return false
+	}
 	Sys(
 		func() int { return 42 },
+		func() int { return s.parent },
 		func(c int) { s.exits = append(s.exits, c) },
-		func(k, v string) error { s.env[k] = v; return nil },
-		func(k string) error { s.unset = append(s.unset, k); return nil },
 		func(p string) error { s.removed = append(s.removed, p); delete(s.files, p); return nil },
-		func(p string, trunc bool) (func([]byte) bool, bool) {
-			if s.failOpen {
-				return nil, false
+		func(p string, flags int, perm uint32) (string, error) {
+			switch {
+			case interrupted():
+				return "", errInterrupted
+			case s.failOpen || flags&fakeAppend == 0 || perm != 0o644:
+				return "", errFake
 			}
-			if _, ok := s.files[p]; !ok || trunc {
+			if _, ok := s.files[p]; !ok || flags&fakeTrunc != 0 {
 				s.files[p] = ""
 			}
-			return func(b []byte) bool {
-				if s.failWrite {
-					return false
-				}
-				s.files[p] += string(b)
-				return true
-			}, true
+			return p, nil
 		},
+		func(p string, b []byte) (int, error) {
+			switch {
+			case interrupted():
+				return 0, errInterrupted
+			case s.failWrite:
+				return 0, errFake
+			}
+			s.files[p] += string(b)
+			return len(b), nil
+		},
+		fakeAppend, fakeTrunc, errInterrupted,
 	)
 }
 
@@ -54,36 +80,34 @@ func start(t *testing.T, env ...string) *fakeSys {
 	t.Helper()
 	Reset(env, []string{"p.test"})
 	t.Cleanup(func() { Reset(nil, nil) })
-	return &fakeSys{env: map[string]string{}, files: map[string]string{}}
+	return &fakeSys{parent: enginePid, files: map[string]string{}}
 }
 
 // TestConfigure: what the environment the process started with sets up,
 // once Sys gave the system calls.
 func TestConfigure(t *testing.T) {
-	s := start(t, "OTHER=1", "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_ACTIVE=p/a#b.go#7", "GOMUTATOR_HITLIMIT=500", "GOMUTATOR_TESTLOG=/log", "GOMUTATOR_MODE=", "GOMUTATOR_ACTIVE=p/z.go#1")
-	if c := conf(); !c.dry || c.child || c.activeFile != "p/a#b.go" || c.activeLocal != 7 || c.hitLimit != 500 || c.out != "/out/dry.txt" || TestLog() != "/log" {
+	engine := "GOMUTATOR_ENGINE=" + strconv.Itoa(enginePid)
+	s := start(t, "OTHER=1", engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_ACTIVE=p/a#b.go#7", "GOMUTATOR_HITLIMIT=500", "GOMUTATOR_TESTLOG=/log", "GOMUTATOR_MODE=", "GOMUTATOR_ACTIVE=p/z.go#1")
+	if c := conf(); !c.dry || c.engine != enginePid || c.activeFile != "p/a#b.go" || c.activeLocal != 7 || c.hitLimit != 500 || c.out != "/out/dry.txt" || TestLog() != "/log" {
 		t.Errorf("dry run: %+v", c)
-	}
-	if !Dry() || DryChild() || IsChild() {
-		t.Errorf("Dry %v, DryChild %v, IsChild %v", Dry(), DryChild(), IsChild())
-	}
-	if len(s.env) != 0 {
-		t.Errorf("before Sys: environment %v", s.env)
 	}
 	s.give()
 	s.give() // once
-	if s.env["GOMUTATOR_CHILD"] != "1" || len(s.env) != 1 || !slices.Equal(s.unset, []string{"GOMUTATOR_TESTLOG", "GOMUTATOR_HITLIMIT"}) || len(s.files) != 0 {
-		t.Errorf("dry run: set %v, unset %v, files %v", s.env, s.unset, s.files)
+	if !Dry() || DryChild() || IsChild() || TestLog() != "/log" || len(s.files) != 0 {
+		t.Errorf("dry run: Dry %v, DryChild %v, IsChild %v, test log %q, files %v", Dry(), DryChild(), IsChild(), TestLog(), s.files)
 	}
 
-	// A process the tests started writes its records as they come, credited
-	// to the tests running in its parent, and has no limit.
-	s = start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_CHILD=1", "GOMUTATOR_CREDIT=TestA"+CreditSep+"TestB/", "GOMUTATOR_ACTIVE=p/a.go#x", "GOMUTATOR_HITLIMIT=500")
-	if c := conf(); c.activeFile != "" || c.activeLocal != -1 || c.hitLimit != 0 || !DryChild() {
-		t.Errorf("a process of the dry run: %+v", c)
+	// A process the tests started, known by its parent, which is not the
+	// engine: it writes its records as they come, credited to the tests
+	// running in its parent, and the test binary's test log is not its.
+	s = start(t, engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_CREDIT=TestA"+CreditSep+"TestB/", "GOMUTATOR_ACTIVE=p/a.go#x", "GOMUTATOR_TESTLOG=/log")
+	s.parent = 99
+	if c := conf(); c.activeFile != "" || c.activeLocal != -1 || DryChild() {
+		t.Errorf("a process of the dry run, before Sys: %+v, DryChild %v", c, DryChild())
 	}
 	early := &File{Key: "p/early.go", Mutants: 1, Scopes: 1}
 	early.V(0, 1) // before Sys: kept
+	s.interrupt = 3
 	s.give()
 	f := &File{Key: "p/p.go", Mutants: 2, Scopes: 1}
 	f.V(1, 1)
@@ -93,17 +117,57 @@ func TestConfigure(t *testing.T) {
 	if got, want := s.files["/out/dry.txt.child.42"], "T TestA\nT TestB/\nF 0 p/early.go\nH 0 0 1\nF 1 p/p.go\nH 1 1 1\nI 1 1 1\nS 1 0 1\n"; got != want {
 		t.Errorf("records of the process:\n%s\nwant:\n%s", got, want)
 	}
-	if len(s.env) != 0 {
-		t.Errorf("a process of the dry run set %v", s.env)
+	if !DryChild() || TestLog() != "" || s.interrupt != 0 {
+		t.Errorf("a process of the dry run: DryChild %v, test log %q, interruptions left %d", DryChild(), TestLog(), s.interrupt)
+	}
+
+	// One started while no test ran (a package's initialization, TestMain)
+	// credits all the tests: the name that is empty.
+	s = start(t, engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt")
+	s.parent = 99
+	s.give()
+	(&File{Key: "p/p.go", Mutants: 1}).V(0, 1)
+	if got, want := s.files["/out/dry.txt.child.42"], "T \nF 0 p/p.go\nH 0 0 1\n"; got != want {
+		t.Errorf("records of a process started outside the tests:\n%s\nwant:\n%s", got, want)
 	}
 
 	// Without a records file, the process runs on and records nothing.
-	s = start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt", "GOMUTATOR_CHILD=1")
+	s = start(t, engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt")
+	s.parent = 99
 	s.failOpen = true
 	s.give()
 	(&File{Key: "p/p.go", Mutants: 1}).V(0, 1)
 	if len(s.files) != 0 || len(backlog) != 0 {
 		t.Errorf("no records file: files %v, kept %v", s.files, backlog)
+	}
+
+	// Without GOMUTATOR_ENGINE (a binary someone runs by hand), no process
+	// is one the tests started.
+	s = start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt")
+	s.parent = 99
+	s.give()
+	if DryChild() || len(s.files) != 0 {
+		t.Errorf("no engine: DryChild %v, files %v", DryChild(), s.files)
+	}
+}
+
+// TestHitLimitOfChild: the limit of the active mutant's runs ends the test
+// binary, not a process its tests started, which has the variable too.
+func TestHitLimitOfChild(t *testing.T) {
+	for _, c := range []struct {
+		parent int
+		want   []int
+	}{{enginePid, []int{HitLimitExit}}, {99, nil}} {
+		s := start(t, "GOMUTATOR_ENGINE="+strconv.Itoa(enginePid), "GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_HITLIMIT=2")
+		s.parent = c.parent
+		s.give()
+		f := &File{Key: "p/p.go", Mutants: 1}
+		for range 3 {
+			f.V(0, 1)
+		}
+		if !slices.Equal(s.exits, c.want) {
+			t.Errorf("parent %d: exits %v, want %v", c.parent, s.exits, c.want)
+		}
 	}
 }
 
@@ -227,8 +291,8 @@ func TestEntered(t *testing.T) {
 		t.Errorf("before Sys: %v, %v", Entered(), s.files)
 	}
 	s.give()
-	if !Entered() || IsChild() || s.files["/e"] != "p/a b.go 1\n" || s.env["GOMUTATOR_CHILD"] != "1" {
-		t.Errorf("the test binary: %v, entered %q, set %v", Entered(), s.files["/e"], s.env)
+	if !Entered() || IsChild() || s.files["/e"] != "p/a b.go 1\n" {
+		t.Errorf("the test binary: %v, entered %q", Entered(), s.files["/e"])
 	}
 	f.S(1)
 	f.S(2)
@@ -237,9 +301,10 @@ func TestEntered(t *testing.T) {
 		t.Errorf("entered %q, %d lines", got, Notes())
 	}
 
-	// A process the tests started finds GOMUTATOR_CHILD set and writes
+	// A process the tests started (its parent is not the engine) writes
 	// ChildMark first: its reads are not in its parent's test log.
-	s = start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_CHILD=1")
+	s = start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_ENGINE="+strconv.Itoa(enginePid))
+	s.parent = 99
 	(&File{Key: "p/a.go", Scopes: 1}).S(0)
 	s.give()
 	if got := s.files["/e"]; got != ChildMark+"\np/a.go 0\n" || !IsChild() || Notes() != 2 {
@@ -252,8 +317,8 @@ func TestEntered(t *testing.T) {
 	g.S(0)
 	s.give()
 	Note("ran 0\n")
-	if g.st.Load().entered != nil || len(s.files) != 0 || len(s.env) != 0 || len(pending) != 0 {
-		t.Errorf("recording without GOMUTATOR_ENTERED: %v, %v", s.files, s.env)
+	if g.st.Load().entered != nil || len(s.files) != 0 || len(pending) != 0 {
+		t.Errorf("recording without GOMUTATOR_ENTERED: %v", s.files)
 	}
 }
 
@@ -261,16 +326,15 @@ func TestEntered(t *testing.T) {
 // process that started it) or write to it removes it: the engine takes a
 // missing file for records it lacks.
 func TestEnteredLost(t *testing.T) {
-	s := start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_CHILD=1")
+	s := start(t, "GOMUTATOR_ENTERED=/e", "GOMUTATOR_ENGINE="+strconv.Itoa(enginePid))
+	s.parent = 99
 	s.failOpen = true
 	(&File{Key: "p/a.go", Scopes: 2}).S(0)
 	s.give()
 	(&File{Key: "p/a.go", Scopes: 2}).S(1)
 	Note("ran 0\n")
-	// The process still tells the ones it starts that they are its
-	// children: they do not take its place in a file they make.
-	if Entered() || !slices.Equal(s.removed, []string{"/e"}) || len(s.files) != 0 || len(pending) != 0 || s.env["GOMUTATOR_CHILD"] != "1" {
-		t.Errorf("cannot open: Entered %v, removed %v, files %v, kept %v, set %v", Entered(), s.removed, s.files, pending, s.env)
+	if Entered() || !slices.Equal(s.removed, []string{"/e"}) || len(s.files) != 0 || len(pending) != 0 {
+		t.Errorf("cannot open: Entered %v, removed %v, files %v, kept %v", Entered(), s.removed, s.files, pending)
 	}
 
 	s = start(t, "GOMUTATOR_ENTERED=/e")
@@ -396,7 +460,12 @@ func TestImports(t *testing.T) {
 	}
 	want := append(slices.Clone(HostImports), "m/"+PackageName)
 	slices.Sort(want)
-	if got := imports(HostSource("m/" + PackageName)); !slices.Equal(got, want) {
+	var got []string
+	for _, src := range HostFiles("m/" + PackageName) { // on any system
+		got = append(got, imports(src)...)
+	}
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
 		t.Errorf("the host imports %q, HostImports is %q", got, HostImports)
 	}
 	// A test package that imports fmt or testing imports them all: the

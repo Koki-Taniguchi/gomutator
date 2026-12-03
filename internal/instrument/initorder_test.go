@@ -116,7 +116,8 @@ func initOrder(t *testing.T, fset *token.FileSet, im types.Importer, names []str
 // that waits for none, and a variable waits for those the functions it
 // calls use. The files' variables wait for nothing and are declared before
 // every variable of the package, in a file of their own that is its first;
-// so is the call that gives the runtime the system calls (Sys).
+// so is the call that gives the runtime the system calls (Sys), in the file
+// that follows it.
 //
 // A file's variable declared at the end of its file, as it was, let a
 // variable declared after one that called a function of the file go first.
@@ -135,10 +136,16 @@ func TestInitOrderKept(t *testing.T) {
 		for i := range srcs {
 			sf = append(sf, &SourceFile{Rel: names[i], Src: in[i], AST: files[i]})
 		}
-		res, decls := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: sf}, &Options{RTImport: rtImport, Module: "example.com/m", Sys: sys})
+		res, decls, sysCall := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: sf}, &Options{RTImport: rtImport, Module: "example.com/m", Sys: sys})
 		// As the go command gives them to the compiler, sorted by name:
-		// the file of the variables first.
+		// the file of the variables first, then the one of Sys's call.
 		outNames, out := []string{"p/" + declsName}, [][]byte{decls}
+		if (sysCall != nil) != sys {
+			t.Errorf("Sys %v: the file of its call is\n%s", sys, sysCall)
+		}
+		if sys {
+			outNames, out = append(outNames, "p/"+sysName), append(out, sysCall)
+		}
 		for i, r := range res {
 			outNames, out = append(outNames, names[i]), append(out, r.Out)
 			mutants += len(r.Mutants)
@@ -153,16 +160,16 @@ func TestInitOrderKept(t *testing.T) {
 		}
 		fset2 := token.NewFileSet()
 		got, _, _, _ := initOrder(t, fset2, &testImporter{fset: fset2, std: importer.Default()}, outNames, out)
-		// The variables added come first, and wait for nothing: Sys's, then
-		// the files'. The source's follow as they were.
+		// The variables added come first, and wait for nothing: the files',
+		// then Sys's. The source's follow as they were.
 		added := len(srcs)
 		if sys {
 			added++
 		}
-		ok := len(got) == added+len(want) && (!sys || got[0] == "_")
+		ok := len(got) == added+len(want)
 		for i := 0; ok && i < len(got); i++ {
 			if i < added {
-				ok = got[i] == "_" && sys && i == 0 || strings.HasPrefix(got[i], "_gmF_")
+				ok = got[i] == "_" && sys && i == len(srcs) || strings.HasPrefix(got[i], "_gmF_")
 			} else {
 				ok = got[i] == want[i-added]
 			}
