@@ -69,7 +69,7 @@ func (e *engine) instrument(ctx context.Context) error {
 				}
 			}
 			if e.overlaysExist(old) {
-				d.files = old.Files
+				d.files, d.initHash = old.Files, old.InitHash
 				continue
 			}
 		}
@@ -270,7 +270,7 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts.ProbesOnly = d.probeOnly
 	opts.Sys = givesSys(d.list)
 	results := instrument.Instrument(tpkg, opts)
-	d.files = nil
+	d.files, d.initHash = nil, instrument.InitOrderHash(tpkg)
 	for _, r := range results {
 		out := overlayFile(r.Rel)
 		if err := e.writeCache(out, r.Out); err != nil {
@@ -282,8 +282,10 @@ func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 }
 
 // setPkgState records a target package's instrumentation. Its declaration
-// hash covers the non-function declarations and the embedded files: a change
-// there can change what any of its functions does.
+// hash covers the declarations without the functions' bodies, the embedded
+// files and the order its variables are initialized in: a change there can
+// change what any of its functions does, or what code that enters none of
+// them sees (a method set, the state initialization left).
 func (e *engine) setPkgState(d *pkgData) {
 	var parts []string
 	for _, f := range d.files {
@@ -293,8 +295,9 @@ func (e *engine) setPkgState(d *pkgData) {
 		r := e.rel(filepath.Join(d.list.Dir, n))
 		parts = append(parts, r, e.next.Hashes[r].Hash)
 	}
+	parts = append(parts, "init order", d.initHash)
 	d.declHash = hashStrings(parts...)
-	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash}
+	e.next.Packages[d.list.ImportPath] = &PkgState{InputHash: d.inputHash, Files: d.files, DeclHash: d.declHash, InitHash: d.initHash}
 }
 
 // overlayFile returns where, relative to the cache, the overlay puts the

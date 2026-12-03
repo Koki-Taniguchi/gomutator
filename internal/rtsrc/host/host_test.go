@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -49,6 +50,7 @@ func forget() {
 	mu.Lock()
 	order, recs = nil, map[string][]entry{}
 	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
+	durs = map[string]time.Duration{}
 	mu.Unlock()
 	watching.Clear()
 	panicked.Clear()
@@ -284,7 +286,9 @@ func TestFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	// TestA had no subtest: no records of its own code apart ("TestA/").
-	if got, want := read(t, out), "F 0 p/q.go\nF 1 p/p.go\nT \nH 0 0 1\nT TestA\nH 1 4 2\nI 1 5 1\nS 1 0 1\nT TestB\nH 1 4 2\nT TestB/sub\nH 1 4 2\nC 0 0 1\nC 1 4 3\nP\nE\n"; got != want {
+	// How long it ran is there once it ended (TestDurations).
+	got := regexp.MustCompile(`(?m)^D \d+ `).ReplaceAllString(read(t, out), "D ")
+	if want := "F 0 p/q.go\nF 1 p/p.go\nT \nH 0 0 1\nT TestA\nH 1 4 2\nI 1 5 1\nS 1 0 1\nT TestB\nH 1 4 2\nT TestB/sub\nH 1 4 2\nC 0 0 1\nC 1 4 3\nD TestA\nP\nE\n"; got != want {
 		t.Errorf("records:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -755,5 +759,60 @@ func TestDriver(t *testing.T) {
 	Flush(false)
 	if _, err := os.Stat(out); err == nil || flushed {
 		t.Errorf("records written, flushed %v, %v", flushed, err)
+	}
+}
+
+// TestDurations: the dry run has no -test.v (testing.Verbose() would hold
+// there only), so the host times the top-level tests, the first-level
+// subtests and the examples itself, and the records say how long each ran:
+// not while paused in t.Parallel, and a deeper subtest in its first-level
+// one's time.
+func TestDurations(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	dry(t, out)
+	const step = 20 * time.Millisecond
+	top := newT("TestT")
+	Enter(top)
+	time.Sleep(step)
+	one := newT("TestT/one")
+	Enter(one)
+	deep := newT("TestT/one/deep")
+	Enter(deep)
+	time.Sleep(step)
+	deep.finish()
+	one.finish()
+	par := newT("TestP")
+	Enter(par)
+	Pause(par) // t.Parallel(): until the others are done
+	top.finish()
+	time.Sleep(3 * step)
+	Enter(par)
+	time.Sleep(step)
+	par.finish()
+	EnterName("ExampleA")
+	time.Sleep(step)
+	EnterName("ExampleB")
+	if err := flush(out, false); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Duration{}
+	for _, line := range strings.Split(read(t, out), "\n") {
+		if p := strings.Fields(line); len(p) == 3 && p[0] == "D" {
+			ns, err := strconv.ParseInt(p[1], 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[p[2]] = time.Duration(ns)
+		}
+	}
+	// At least the time slept; at most that and what a busy machine adds,
+	// which stays under the pause of TestP.
+	for name, want := range map[string]time.Duration{"TestT": 2 * step, "TestT/one": step, "TestP": step, "ExampleA": step} {
+		if d, ok := got[name]; !ok || d < want || d >= want+3*step {
+			t.Errorf("%s ran %s (recorded %v), want %s or a little more", name, d, ok, want)
+		}
+	}
+	if _, ok := got["TestT/one/deep"]; ok || len(got) != 4 {
+		t.Errorf("durations %v, want those of the tests, the first-level subtest and the example that ended", got)
 	}
 }

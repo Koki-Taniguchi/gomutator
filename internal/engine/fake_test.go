@@ -374,12 +374,12 @@ func (f *fakeModule) list(args []string) []byte {
 			}
 		}
 		emit(lp)
-		if given[dir] {
+		if given[dir] && slices.Contains(args, "-test") {
 			deps := []string{lp.ImportPath, "testing"}
 			for _, l := range p.links {
 				deps = append(deps, fakeModPath+"/"+l)
 			}
-			emit(&listPkg{ImportPath: lp.ImportPath + ".test", Name: "main", Module: main, Deps: deps})
+			emit(testMainRow(lp.ImportPath, lp.Dir, main, deps...))
 		}
 	}
 	return out
@@ -520,7 +520,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		}
 		return ""
 	}
-	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	res := &procResult{}
 	w := &lineWriter{res: res}
 	switch {
 	case getenv("GOMUTATOR_MODE") == "dry" && f.dryHangs:
@@ -548,12 +548,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			if slices.Contains(f.dryFails, t) {
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\n", t)
 				res.exit = 1
-				continue
 			}
-			for _, sub := range f.pkgs[rel].subs[t] {
-				_, _ = fmt.Fprintf(w, "    --- PASS: %s/%s (%.2fs)\n", t, sub.name, sub.dur)
-			}
-			_, _ = fmt.Fprintf(w, "--- PASS: %s (%.2fs)\n", t, f.pkgs[rel].durations[t])
 		}
 	case getenv("GOMUTATOR_ACTIVE") != "":
 		file, local, _ := strings.Cut(getenv("GOMUTATOR_ACTIVE"), "#")
@@ -824,6 +819,13 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 				fmt.Fprintf(&b, "T %s/%s\n", t, sub.name)
 				calls(sub.calls)
 			}
+		}
+	}
+	// How long they ran, as the host times them.
+	for _, t := range run {
+		fmt.Fprintf(&b, "D %d %s\n", time.Duration(p.durations[t]*float64(time.Second)), t)
+		for _, sub := range p.subs[t] {
+			fmt.Fprintf(&b, "D %d %s/%s\n", time.Duration(sub.dur*float64(time.Second)), t, sub.name)
 		}
 	}
 	// As the runtime does: a site's evaluations counted at its first mutant.

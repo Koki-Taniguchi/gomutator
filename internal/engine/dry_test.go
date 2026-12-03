@@ -58,6 +58,9 @@ func TestParseDry(t *testing.T) {
 		"T TestB",
 		"T TestA",
 		"I 0 4 1",
+		"D 1500000000 TestA",
+		"D 250000000 TestA/sub",
+		"D 2000000 TestB",
 		"E",
 	)
 	write(path+".child.1",
@@ -103,6 +106,11 @@ func TestParseDry(t *testing.T) {
 	// makes k1's count k2's too, H 0 3 9 the count of 3 k4's.
 	if fmt.Sprint(dr.counts) != "map[k1:7 k2:7 k4:1]" {
 		t.Errorf("counts %v", dr.counts)
+	}
+
+	// How long the tests ran, in seconds: the host's, not the output's.
+	if fmt.Sprint(dr.durations, dr.subDurs) != "map[TestA:1.5 TestB:0.002] map[TestA/sub:0.25]" {
+		t.Errorf("durations %v %v", dr.durations, dr.subDurs)
 	}
 
 	if dr.partial || dr.again {

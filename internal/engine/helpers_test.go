@@ -26,8 +26,7 @@ func TestDryName(t *testing.T) {
 }
 
 // TestSubtests: a test's first-level subtests in the order they ran, and
-// what it reached outside them; none when it has fewer than two or one ran
-// unobserved.
+// what it reached outside them; none when it has fewer than two.
 func TestSubtests(t *testing.T) {
 	reached := func(keys ...string) *dryTest {
 		dt := newDryTest()
@@ -51,10 +50,6 @@ func TestSubtests(t *testing.T) {
 	}
 	if subs, _ := subtests("TestB", dr); subs != nil {
 		t.Errorf("one subtest: %+v", subs)
-	}
-	dr.subDurs["TestA/three"] = 1 // ran where the runtime did not see it
-	if subs, _ := subtests("TestA", dr); subs != nil {
-		t.Errorf("a subtest unobserved: %+v", subs)
 	}
 }
 

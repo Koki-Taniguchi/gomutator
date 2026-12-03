@@ -514,7 +514,8 @@ func quickConfig(t *testing.T, c quick.Config) *quick.Config {
 }
 
 // TestDeclHash: a file's declarations hash changes with its package clause,
-// imports, types, constants and variables, and not with its functions or
+// imports, types, constants and variables, and not with the bodies of its
+// functions (TestDeclHashFunctions has what of a function counts) or its
 // layout.
 func TestDeclHash(t *testing.T) {
 	const src = `package p

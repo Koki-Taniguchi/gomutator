@@ -39,4 +39,4 @@ func HostSource(rtImport string) string {
 // HostImports are the packages the host imports besides the runtime: what a
 // package that imports the host must import already, directly or not, for
 // the import to change nothing in the order of the initialization.
-var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic"}
+var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "time"}

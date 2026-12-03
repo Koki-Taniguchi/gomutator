@@ -250,7 +250,12 @@ not paused, cleanup not run) and the tests that left goroutines behind
 (goroutine count above the count when they started). A hit is credited to all
 of them; a hit while none runs (initialization, `TestMain`) is credited to all
 tests of the binary. The dry run uses `-test.parallel=1` so that the set is
-usually one test.
+usually one test. It runs without `-test.v`, as the mutant runs and a plain
+`go test` do (`testing.Verbose()` must not hold in the dry run only: a test
+that returns when it does would reach nothing there), so how long each test
+ran, which the timeouts and the order of the tests need, is what the host
+measured between a test's start and its end, without the time it was paused
+(`D` lines of the records), not what `-test.v` prints.
 
 A mutant in the initializer of a package-level variable is reached once,
 before any test, but a test only observes it by reading the variable. For an
@@ -332,7 +337,11 @@ always run.
   `//go:build` lines).
 - Test fingerprint: the test hash plus the hashes of every function the test
   ran or the binary's initialization ran, the declaration hashes (types,
-  constants, variables, embedded files, and the whole file if it has a
+  constants, variables, the name, receiver and signature of every function
+  (what code that enters none of them can tell: a method set, a function
+  value's type, one more `init`), the order the package's variables are
+  initialized in (which follows the bodies of the functions the initializers
+  name, called or not), embedded files, and the whole file if it has a
   compiler directive no token shows: `//go:embed`, `//line`, ...; what one
   applies to rests on the comments and blank lines around it, so any edit of
   such a file, a comment's too, runs again the tests of every binary that

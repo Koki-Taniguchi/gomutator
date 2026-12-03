@@ -38,6 +38,9 @@ type PkgState struct {
 	InputHash string       `json:"inputHash"`
 	Files     []*FileState `json:"files"`
 	DeclHash  string       `json:"declHash"`
+	// InitHash is the order its variables are initialized in
+	// (instrument.InitOrderHash), which DeclHash takes in.
+	InitHash string `json:"initHash"`
 }
 
 // FileState is the instrumentation of one source file.
@@ -66,9 +69,8 @@ type TestState struct {
 	Scopes      []string `json:"scopes,omitempty"`
 	Reached     []string `json:"reached,omitempty"`
 	Infected    []string `json:"infected,omitempty"`
-	// Subs are the first-level subtests of a slow test in the order they
-	// ran, and Body what the test reached in its own code, outside its
-	// subtests. Both are empty when a subtest ran unobserved.
+	// Subs are the first-level subtests of a slow test that the runtime saw,
+	// in the order they ran, and Body what the test reached outside them.
 	Subs []SubTest `json:"subs,omitempty"`
 	Body []string  `json:"body,omitempty"`
 }

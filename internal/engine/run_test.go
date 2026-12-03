@@ -619,7 +619,7 @@ func TestTestBinaryFlags(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.fails = killAdd
 	f.mustRun(nil)
-	const dry = `^test calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.v=test2json -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
+	const dry = `^test calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
 	mutant := regexp.MustCompile(`^test calc -test\.count=1 -test\.paniconexit0 (-test\.failfast )?-test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
 	count := func(re *regexp.Regexp) int {
 		n := 0

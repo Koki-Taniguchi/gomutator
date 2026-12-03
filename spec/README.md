@@ -75,7 +75,10 @@ The model makes these assumptions explicit. The Go code has to make them true.
   its support code (with the tests and benchmarks the test files call by
   name, or any a `//go:linkname` can bind, each with its file) and
   testdata, the
-  functions it ran, and the declarations of its binary's packages with
+  functions it ran, and the declarations of its binary's packages (of a
+  function its name, receiver and signature, not its body; the order the
+  package's variables are initialized in, which follows the bodies of the
+  functions the initializers name) with
   the whole of a file with a compiler directive (`//go:embed`, `//line`,
   ...: what one applies to rests on the comments and blank lines around it)
   and the `//go:build` lines of the others (the language version a file is
@@ -152,10 +155,11 @@ The model makes these assumptions explicit. The Go code has to make them true.
   and in records no write left cut short (a line without its line break
   counts for nothing). Elsewhere, where the record is not whole, non-Example
   stdout names are not adopted (only runtime-recorded failures or verified
-  examples stand in; the verdict is not reused anyway). The dry run reads
-  testing's own lines only (the marked ones of `-test.v=test2json`, a mark
-  within a line beginning one, as test2json reads them), of the binary's
-  tests (a test can pass on the marked lines of a binary it runs). What a worker's tests read under
+  examples stand in; the verdict is not reused anyway). The dry run runs
+  without `-test.v`, as the mutant runs and a plain `go test` do
+  (`testing.Verbose()` is the same in all), takes how long each test ran from
+  the host's records, and of its output only the names of the binary's tests
+  that failed, for the error of a failing baseline. What a worker's tests read under
   the temporary directories that worker's processes get counts for no other
   worker; a path with `..` is kept as the test named it, whatever it leads
   to as the log is read (a link can point elsewhere later, the file be made);

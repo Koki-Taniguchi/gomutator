@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	rt "github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
@@ -55,6 +56,11 @@ var (
 	runs    int // calls of m.Run() that returned (Ran)
 	credit  []string
 	hadSub  = map[string]bool{} // top-level tests that started a subtest
+	// How long each top-level test, first-level subtest and example ran, not
+	// paused: the dry run has no -test.v to print them (testing.Verbose()
+	// would hold, in the dry run only).
+	durs         = map[string]time.Duration{}
+	exampleSince time.Time
 
 	watching      sync.Map     // the tests whose failure is noted (watchFailure), until they end
 	watchingCount atomic.Int64 // number of live entries in watching
@@ -181,6 +187,17 @@ type tstate struct {
 	first  bool // t is a first-level subtest
 	active bool
 	baseG  int
+	since  time.Time // when it became active
+}
+
+// timed adds the time st ran since it became active to its test's, and to
+// its first-level subtest's.
+func (st *tstate) timed() {
+	if d := time.Since(st.since); st.top {
+		durs[st.name] += d
+	} else if st.first {
+		durs[st.sub] += d
+	}
 }
 
 func (st *tstate) run(d int) {
@@ -286,6 +303,7 @@ func Enter(t any) {
 	}
 	if !st.active {
 		st.active = true
+		st.since = time.Now()
 		st.run(1)
 		recompute()
 	}
@@ -422,6 +440,7 @@ func Pause(t any) {
 	defer mu.Unlock()
 	if st := states[t]; st != nil && st.active {
 		st.active = false
+		st.timed()
 		st.run(-1)
 		recompute()
 	}
@@ -436,6 +455,7 @@ func leave(t any) {
 	}
 	if st.active {
 		st.active = false
+		st.timed()
 		st.run(-1)
 	}
 	if (st.top || st.first) && runtime.NumGoroutine() > st.baseG {
@@ -472,9 +492,10 @@ func EnterName(name string) {
 	mu.Lock()
 	defer mu.Unlock()
 	if example != "" {
+		durs[example] += time.Since(exampleSince)
 		move(example, -1)
 	}
-	example = name
+	example, exampleSince = name, time.Now()
 	move(name, 1)
 	recompute()
 }
@@ -897,6 +918,7 @@ func flushPostLog() bool {
 // returned. Called with mu held.
 func endExample() {
 	if example != "" {
+		durs[example] += time.Since(exampleSince)
 		move(example, -1)
 		example = ""
 		recompute()
@@ -963,6 +985,14 @@ func flush(path string, provisional bool) error {
 				w = append(w, "C "+strconv.Itoa(i)+" "+strconv.Itoa(j)+" "+strconv.FormatInt(c, 10)+"\n"...)
 			}
 		}
+	}
+	var timed []string
+	for name := range durs {
+		timed = append(timed, name)
+	}
+	slices.Sort(timed)
+	for _, name := range timed {
+		w = append(w, "D "+strconv.FormatInt(int64(durs[name]), 10)+" "+name+"\n"...)
 	}
 	if provisional {
 		w = append(w, "P\n"...)

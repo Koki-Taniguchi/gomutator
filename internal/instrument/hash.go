@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/scanner"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -84,20 +85,54 @@ func code(src []byte) string {
 	return b.String()
 }
 
-// declHash hashes the file's declarations other than functions (package
-// clause, imports, types, constants and variables), and the whole file if it
-// has a compiler directive (directivesHash).
+// declHash hashes the file's declarations without the bodies of its
+// functions (package clause, imports, types, constants, variables, and of
+// each function its name, receiver and signature), and the whole file if it
+// has a compiler directive (directivesHash). A function counts by what code
+// that does not enter it can tell: a method set (a type assertion to an
+// interface, reflection), a function value's type, and that there is one
+// more init. Its body counts where it is entered (its scope's hash), and
+// where it changes the order of initialization (InitOrderHash).
 func (c *collector) declHash() string {
 	h := sha256.New()
 	h.Write([]byte(c.file.AST.Name.Name))
 	for _, d := range c.file.AST.Decls {
-		if _, ok := d.(*ast.FuncDecl); ok {
-			continue
+		end := d.End()
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+			end = fd.Body.Lbrace
 		}
-		h.Write([]byte(tokenHash(c.file.Src[c.fileOff(d.Pos()):c.fileOff(d.End())])))
+		h.Write([]byte(tokenHash(c.file.Src[c.fileOff(d.Pos()):c.fileOff(end)])))
 	}
 	h.Write([]byte(directivesHash(c.file.AST, c.file.Src)))
 	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// InitOrderHash hashes the order in which pkg's package-level variables are
+// initialized (go/types' InitOrder, which is the compiler's): each
+// initializer by its file and its place among the file's initializers. The
+// order follows from what the initializers refer to, through the bodies of
+// the functions they name, called or not: an edit of a function that no
+// test enters can change it, with every declaration besides as it was.
+func InitOrderHash(pkg *Package) string {
+	rel := map[*token.File]string{}
+	for _, f := range pkg.Files {
+		rel[pkg.Fset.File(f.AST.Pos())] = f.Rel
+	}
+	inFile := map[*token.File][]token.Pos{}
+	for _, in := range pkg.Info.InitOrder {
+		tf := pkg.Fset.File(in.Rhs.Pos())
+		inFile[tf] = append(inFile[tf], in.Rhs.Pos())
+	}
+	for _, ps := range inFile {
+		slices.Sort(ps)
+	}
+	var parts []string
+	for _, in := range pkg.Info.InitOrder {
+		tf := pkg.Fset.File(in.Rhs.Pos())
+		i, _ := slices.BinarySearch(inFile[tf], in.Rhs.Pos())
+		parts = append(parts, rel[tf], strconv.Itoa(i))
+	}
+	return hashKey(parts...)
 }
 
 // directivesHash hashes the source of file f as it is when it holds a

@@ -514,52 +514,24 @@ func setSlowTest(t *testing.T, secs float64) {
 }
 
 func TestResultLines(t *testing.T) {
-	res := &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
+	res := &procResult{}
 	w := &lineWriter{res: res}
-	if _, err := w.Write([]byte("--- FAIL: TestA (1.50s)\n    --- FAIL: TestA/x_y (0.25s)\n    --- PASS: TestA/z (0.10s)\n\x16--- PASS: TestB/w (0.20s)\n")); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(res.failed, ",") != "TestA" {
-		t.Errorf("failed %v", res.failed)
-	}
-	if res.durations["TestA"] != 1.5 || res.subDurs["TestA/z"] != 0.1 || res.subDurs["TestB/w"] != 0.2 {
-		t.Errorf("durations %v %v", res.durations, res.subDurs)
-	}
-	// With -test.v=test2json, only testing's own lines (marked) count: the
-	// others are what a test printed.
-	res = &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
-	w = &lineWriter{res: res, json: true}
-	if _, err := w.Write([]byte("\x16--- FAIL: TestA/sub (0.00s)\n--- FAIL: TestGhost (0.00s)\n    --- FAIL: TestA/other (0.00s)\n\x16--- FAIL: TestA (0.00s)\n")); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(res.failed, ",") != "TestA" {
-		t.Errorf("test2json: failed %v", res.failed)
-	}
-	// As test2json reads it: a mark that does not begin a line begins one
-	// (what a test printed ends without a line break), but not an escaped
-	// one (testing escapes the marks in what a test logs), across writes too.
-	res = &procResult{durations: map[string]float64{}, subDurs: map[string]float64{}}
-	w = &lineWriter{res: res, json: true}
-	for _, s := range []string{"tail without newline\x16--- FAIL: TestA (0.00s)\n", "\x1b\x16--- FAIL: TestEsc (0.00s)\n", "x\x1b", "\x16--- FAIL: TestEsc2 (0.00s)\n"} {
+	for _, s := range []string{"--- FAIL: TestA (1.50s)\n    --- FAIL: TestA/x_y (0.25s)\n    --- PASS: TestA/z (0.10s)\n--- PASS: TestB (0.20s)\n--- FA", "IL: TestC (0.00s)\nno line break", "--- FAIL: TestD (0.00s)\n"} {
 		if _, err := w.Write([]byte(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if strings.Join(res.failed, ",") != "TestA" {
-		t.Errorf("test2json, marks within lines: failed %v", res.failed)
+	if strings.Join(res.failed, ",") != "TestA,TestC,TestD" {
+		t.Errorf("failed %v", res.failed)
 	}
 }
 
-// TestSelectedOnly: of the results, those of the tests selected and their
-// subtests, durations too.
+// TestSelectedOnly: of the results, those of the tests selected.
 func TestSelectedOnly(t *testing.T) {
-	r := &procResult{
-		failed:    []string{"TestA", "TestOther", "ProbePrivate"},
-		durations: map[string]float64{"TestA": 1, "TestOther": 2}, subDurs: map[string]float64{"TestA/x": 1, "TestOther/y": 2},
-	}
+	r := &procResult{failed: []string{"TestA", "TestOther", "ProbePrivate"}}
 	r.selectedOnly([]string{"TestA", "TestB"})
-	if fmt.Sprint(r.failed, r.durations, r.subDurs) != "[TestA] map[TestA:1] map[TestA/x:1]" {
-		t.Errorf("%v %v %v", r.failed, r.durations, r.subDurs)
+	if fmt.Sprint(r.failed) != "[TestA]" {
+		t.Errorf("%v", r.failed)
 	}
 }
 
@@ -1999,10 +1971,10 @@ func TestOuter(t *testing.T) {
 	}
 }
 
-// TestDryRunFailures: the dry run's failing tests are the binary's, as
-// test2json reads testing's marks: one that does not begin a line begins
-// one (a cleanup printed no line break before testing's result), and a
-// marked line of a test the binary does not have is another binary's.
+// TestDryRunFailures: the dry run's failing tests are the binary's: a
+// result that does not begin a line counts (a cleanup printed no line break
+// before testing's), and one of a test the binary does not have is what a
+// test printed, another binary's.
 func TestDryRunFailures(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{

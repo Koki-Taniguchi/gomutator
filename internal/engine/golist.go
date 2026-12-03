@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -64,7 +65,18 @@ func (p *listPkg) otherFiles() []string {
 const otherFields = "CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles"
 
 func (p *listPkg) main() bool {
-	return p.Module != nil && p.Module.Main && p.ForTest == "" && !strings.Contains(p.ImportPath, " [") && !strings.HasSuffix(p.ImportPath, ".test")
+	return p.Module != nil && p.Module.Main && p.ForTest == "" && !strings.Contains(p.ImportPath, " [") && !p.testMain()
+}
+
+// testMain reports whether p is the main package go test generates for a
+// test binary, and not a package of the same import path: go list -test
+// names it "<package>.test", which a directory can be named too (a.test
+// beside a, the library example.org/rules.test, the root of the module
+// sample.test). The generated one holds one file, the _testmain.go go list
+// wrote into the build cache, by its absolute path (cmd/go/internal/list);
+// the files of a package are names in its directory.
+func (p *listPkg) testMain() bool {
+	return strings.HasSuffix(p.ImportPath, ".test") && len(p.GoFiles) == 1 && filepath.IsAbs(p.GoFiles[0])
 }
 
 // execGo runs the go command in the module root: the engine's goRun.

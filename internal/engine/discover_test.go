@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,19 @@ func TestParseGoMod(t *testing.T) {
 	}
 }
 
+// testMainRow is the row go list -deps -test gives for the main package go
+// test generates for the test binary of package ip in dir: named ip.test, a
+// package main in the package's directory, its one file the _testmain.go
+// written into the build cache, an absolute path (the shape of go 1.27.4's
+// output: cmd/go/internal/list puts the cache's file in GoFiles[0]).
+func testMainRow(ip, dir string, mod *listModule, deps ...string) *listPkg {
+	gen, err := filepath.Abs("/gocache/4e/4e7c0e6d3e9baedf0c902a9e0792ef7b2ced87e4e56b0694c796f347cf9120c6-d")
+	if err != nil {
+		panic(err)
+	}
+	return &listPkg{ImportPath: ip + ".test", Name: "main", Dir: dir, GoFiles: []string{gen}, Deps: deps, Module: mod}
+}
+
 // TestReadPackages: which packages of go list's output are mutated, probed
 // or tested, and what else is kept of it.
 func TestReadPackages(t *testing.T) {
@@ -33,21 +47,21 @@ func TestReadPackages(t *testing.T) {
 		{ImportPath: "m/a", Dir: "/m/a", GoFiles: []string{"a.go"}, XTestGoFiles: []string{"x_test.go"}, Module: main},
 		{ImportPath: "m/a", Dir: "/m/a", Module: main}, // listed once more: the first counts
 		{ImportPath: "m/a [m/a.test]", Dir: "/m/a", GoFiles: []string{"a.go"}, ForTest: "m/a", Module: main},
-		{ImportPath: "m/a.test", Deps: []string{"m/a", "m/dep [m/a.test]", "x.org/y"}, Module: main},
+		testMainRow("m/a", "/m/a", main, "m/a", "m/dep [m/a.test]", "x.org/y"),
 		{ImportPath: "m/a_test [m/a.test]", ForTest: "m/a", Module: main},
 		{ImportPath: "m/dep", Dir: "/m/dep", GoFiles: []string{"dep.go"}, DepOnly: true, Module: main},
 		{ImportPath: "m/cgo", Dir: "/m/cgo", GoFiles: []string{"c.go"}, CgoFiles: []string{"cgo.go"}, TestGoFiles: []string{"c_test.go"}, Module: main},
-		{ImportPath: "m/cgo.test", Deps: []string{"m/cgo", "m/dep"}, Module: main},
+		testMainRow("m/cgo", "/m/cgo", main, "m/cgo", "m/dep"),
 		{ImportPath: "m/embeds", Dir: "/m/embeds", GoFiles: []string{"e.go"}, EmbedFiles: []string{"../gen/gen.go"}, Module: main},
 		{ImportPath: "m/gen", Dir: "/m/gen", GoFiles: []string{"gen.go"}, TestGoFiles: []string{"gen_test.go"}, Module: main},
-		{ImportPath: "m/gen.test", Deps: []string{"m/gen", "m/b [m/gen.test]"}, Module: main},
+		testMainRow("m/gen", "/m/gen", main, "m/gen", "m/b [m/gen.test]"),
 		{ImportPath: "m/tembeds", Dir: "/m/tembeds", GoFiles: []string{"t.go"}, TestEmbedFiles: []string{"t.go"}, Module: main},
 		{ImportPath: "m/xembeds", Dir: "/m/xembeds", GoFiles: []string{"x.go"}, XTestEmbedFiles: []string{"x.go"}, Module: main},
 		{ImportPath: "m/shared", Dir: "/m/shared", GoFiles: []string{"s.go"}, Module: main},
 		{ImportPath: "m/broken", Dir: "/m/broken", GoFiles: []string{"broken.go"}, DepOnly: true, Module: main, Error: &struct{ Err string }{"syntax error"}},
 		{ImportPath: "m/broken [m/a.test]", ForTest: "m/a", Module: main, Error: &struct{ Err string }{"syntax error"}},
 		{ImportPath: "m/empty", Dir: "/m/empty", Module: main},
-		{ImportPath: "m/probed.test", Deps: []string{"m/probed"}, Module: main},
+		testMainRow("m/probed", "/m/probed", main, "m/probed"),
 		{ImportPath: "m/probed", Dir: "/m/probed", GoFiles: []string{"p.go"}, TestGoFiles: []string{"p_test.go"}, Module: main},
 		{ImportPath: "x.org/y", Dir: "/mod/y", GoFiles: []string{"y.go"}, Module: y},
 		{ImportPath: "x.org/z", Dir: "/z", GoFiles: []string{"z.go"}, Module: z},
@@ -99,11 +113,11 @@ func TestCommandsThroughDependencies(t *testing.T) {
 	dep := &listModule{Path: "x.org/runner", Version: "v1.0.0"}
 	list := []*listPkg{
 		{ImportPath: "m/a", Dir: "/m/a", GoFiles: []string{"a.go"}, TestGoFiles: []string{"a_test.go"}, Module: main},
-		{ImportPath: "m/a.test", Deps: []string{"m/a", "x.org/runner"}, Module: main},
+		testMainRow("m/a", "/m/a", main, "m/a", "x.org/runner"),
 		{ImportPath: "m/b", Dir: "/m/b", GoFiles: []string{"b.go"}, TestGoFiles: []string{"b_test.go"}, Module: main},
-		{ImportPath: "m/b.test", Deps: []string{"m/b", "net/http/cgi", "os/exec"}, Module: main},
+		testMainRow("m/b", "/m/b", main, "m/b", "net/http/cgi", "os/exec"),
 		{ImportPath: "m/c", Dir: "/m/c", GoFiles: []string{"c.go"}, TestGoFiles: []string{"c_test.go"}, Module: main},
-		{ImportPath: "m/c.test", Deps: []string{"m/c", "m/cli"}, Module: main},
+		testMainRow("m/c", "/m/c", main, "m/c", "m/cli"),
 		{ImportPath: "m/cli", Dir: "/m/cli", GoFiles: []string{"cli.go"}, Imports: []string{"os/exec"}, DepOnly: true, Module: main},
 		{ImportPath: "x.org/runner", Dir: "/mod/runner", GoFiles: []string{"r.go"}, Imports: []string{"os/exec"}, Module: dep},
 		{ImportPath: "net/http/cgi", Imports: []string{"os/exec"}, Standard: true},
@@ -140,7 +154,7 @@ func TestEnvHash(t *testing.T) {
 	goMod := []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.0.0\n")
 	base := envHash(fields, false, goMod, nil)
 	// Fixed: a change starts every cache over (bump cacheRev for that).
-	if base != "2847dcd5aab93218" {
+	if base != "6712cd9cd181aad2" {
 		t.Errorf("hash %s", base)
 	}
 	differ := func(name, h string) {
@@ -231,9 +245,9 @@ func TestReadPackagesMainModForTest(t *testing.T) {
 		{ImportPath: "m/internal/bridge [m/p.test]", Dir: "/m/internal/bridge", GoFiles: []string{"bridge.go"}, ForTest: "m/p", Module: main},
 		{ImportPath: "sib/bridge [m/p.test]", Dir: "/sib/bridge", GoFiles: []string{"bridge.go"}, ForTest: "m/p", Module: sib},
 		{ImportPath: "dep.test/lib", Dir: "/lib", GoFiles: []string{"lib.go"}, Module: rep},
-		{ImportPath: "dep.test/lib.test", Dir: "/lib", GoFiles: []string{"/gocache/gen_main.go"}, Module: rep},
+		testMainRow("dep.test/lib", "/lib", rep),
 		{ImportPath: "dep.test/lib_test [dep.test/lib.test]", Dir: "/lib", XTestGoFiles: []string{"lib_test.go"}, ForTest: "dep.test/lib", Module: rep},
-		{ImportPath: "m/p.test", Deps: []string{"m/p [m/p.test]", "m/internal/bridge [m/p.test]", "sib/bridge [m/p.test]", "dep.test/lib"}, Module: main},
+		testMainRow("m/p", "/m/p", main, "m/p [m/p.test]", "m/internal/bridge [m/p.test]", "sib/bridge [m/p.test]", "dep.test/lib"),
 	}
 	e := &engine{modPath: "m"}
 	if err := e.readPackages(list); err != nil {

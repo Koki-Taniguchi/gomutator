@@ -326,7 +326,11 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 			return nil, err
 		}
 	}
-	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.v=test2json", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
+	// Without -test.v, as go test runs them: testing.Verbose() must not hold
+	// in the dry run only (a test that returns when it does would reach
+	// nothing here, and its mutants). How long each test ran is in the
+	// records instead of the output.
+	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
@@ -342,7 +346,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		return nil, fmt.Errorf("%s: the dry run did not end within %s (a TestMain that does not reach m.Run?)\n%s", ip, dryTimeout+time.Minute, r.tail())
 	}
 	// Of the binary's tests: a test can pass on what a test binary it runs
-	// with -test.v=test2json prints, marked as testing's own lines are.
+	// prints.
 	var own []string
 	for _, t := range d.tests {
 		own = append(own, t.Name)
@@ -359,8 +363,6 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", ip, err)
 	}
-	dr.durations = r.durations
-	dr.subDurs = r.subDurs
 	dr.wall = wall
 	var logged bool
 	dr.reads, logged = e.testLogReads(testLog, d.list.Dir, worker)
@@ -376,7 +378,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
-	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}}
+	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
 	// The runtime counts a site's evaluations at its first mutant (C), and
@@ -449,6 +451,17 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 						dr.counts[k] += n
 					}
 				}
+			}
+		case 'D': // "D <nanoseconds> <test>": how long a test, or a first-level subtest, ran
+			p := strings.SplitN(line, " ", 3)
+			if len(p) != 3 {
+				return nil, fmt.Errorf("dry run records: malformed record %q", line)
+			}
+			ns, _ := strconv.ParseInt(p[1], 10, 64)
+			if secs := time.Duration(ns).Seconds(); strings.Contains(p[2], "/") {
+				dr.subDurs[p[2]] = secs
+			} else {
+				dr.durations[p[2]] = secs
 			}
 		case 'P':
 			dr.partial = true
@@ -661,14 +674,12 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	}
 }
 
-// subtests returns the first-level subtests of test n and what n reached
-// outside them, or nothing when n has fewer than two subtests or one of them
-// ran without the runtime seeing it (its function is not in a test file), so
-// that its hits were not told apart.
+// subtests returns the first-level subtests of test n that the runtime saw
+// and what n reached outside them (in one whose function is in no test file
+// too), or nothing when n has fewer than two.
 func subtests(n string, dr *dryResult) ([]SubTest, []string) {
 	prefix := n + "/"
 	var subs []SubTest
-	seen := map[string]bool{}
 	for _, name := range dr.order {
 		rest, ok := strings.CutPrefix(name, prefix)
 		if !ok || rest == "" || strings.Contains(rest, "/") {
@@ -676,19 +687,6 @@ func subtests(n string, dr *dryResult) ([]SubTest, []string) {
 		}
 		dt := dr.tests[name]
 		subs = append(subs, SubTest{Name: rest, Duration: dr.subDurs[name], Reached: keysOf(dt.reached), Infected: keysOf(dt.infected)})
-		seen[rest] = true
-	}
-	for name := range dr.subDurs {
-		rest, ok := strings.CutPrefix(name, prefix)
-		if !ok {
-			continue
-		}
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			rest = rest[:i]
-		}
-		if !seen[rest] {
-			return nil, nil
-		}
 	}
 	if len(subs) < 2 {
 		return nil, nil
