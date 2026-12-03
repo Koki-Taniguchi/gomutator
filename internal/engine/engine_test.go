@@ -493,11 +493,17 @@ func TestSlowTestsWhole(t *testing.T) {
 // under -short. These check what only the real toolchain and runtime show;
 // the engine's decisions and steps are the unit tests' (run_test.go, on a
 // fake go command and fake test binaries).
+//
+// The fixture of such a test is no workspace unless the test says so: the
+// go.work that go test's environment names (GOWORK, or off) is not the
+// fixture's. A test of a workspace sets GOWORK=auto, for go to find the
+// fixture's own.
 func endToEnd(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("end to end")
 	}
+	t.Setenv("GOWORK", "off")
 }
 
 // setSlowTest lowers the duration from which a test is slow, for the test.
@@ -1089,6 +1095,7 @@ func TestTwinsOffWhenTestsSeeThem(t *testing.T) {
 // the cache is created or changed.
 func TestWorkspaceWritesOnlyTheCache(t *testing.T) {
 	endToEnd(t)
+	t.Setenv("GOWORK", "auto") // the fixture's go.work, whatever go test's environment names
 	ws := t.TempDir()
 	files := map[string]string{
 		"go.work":                  "go 1.27\n\nuse (\n\t./apps/service\n\t./libs/math\n)\n",

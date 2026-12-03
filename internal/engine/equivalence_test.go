@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -60,49 +58,114 @@ func TestPlanRunsMatchesSelectionPrecondition(t *testing.T) {
 	}
 }
 
-type goTestJSONEvent struct {
-	Action      string `json:"Action"`
-	Package     string `json:"Package"`
-	Test        string `json:"Test"`
-	FailedBuild string `json:"FailedBuild"`
-}
-
-// evalPlainGoTest runs `go test -json -count=1` on an independent copy of
-// workDir (entering modSubDir if non-empty) with oldSub -> newSub applied
-// directly to mutFile. Build/compile errors or setup failures return a non-nil
-// error instead of being conflated with Killed.
-func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, patterns, extraEnv []string) (string, error) {
-	handDir, err := os.MkdirTemp("", "gomutator-plain-*")
-	if err != nil {
-		return "", err
+// copyFixture copies the tree at src into the directory dst, which exists,
+// as the tests of src see it: a link stays a link (to a file or to a
+// directory, with the target as written), and files and directories keep
+// their permission bits. .gomutator (a cache) is left out. A file of another
+// kind (a FIFO, a socket) is an error: a copy that is a regular file would
+// make the fixture another one.
+func copyFixture(src, dst string) error {
+	type dirMode struct {
+		path string
+		perm fs.FileMode
 	}
-	defer func() { _ = os.RemoveAll(handDir) }()
-
-	err = filepath.WalkDir(workDir, func(path string, d fs.DirEntry, err error) error {
+	var dirs []dirMode
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(workDir, path)
+		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
-		if filepath.Base(rel) == ".gomutator" {
+		if d.Name() == ".gomutator" && rel != "." {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		dst := filepath.Join(handDir, rel)
-		if d.IsDir() {
-			return os.MkdirAll(dst, 0o755)
-		}
-		b, err := os.ReadFile(path)
+		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dst, b, 0o644)
+		to := filepath.Join(dst, rel)
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, to)
+		case info.IsDir():
+			if rel != "." {
+				// Writable while it is filled: its bits are set at the end.
+				if err := os.Mkdir(to, 0o755); err != nil {
+					return err
+				}
+			}
+			dirs = append(dirs, dirMode{to, info.Mode().Perm()})
+			return nil
+		case info.Mode().IsRegular():
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(to, b, 0o600); err != nil {
+				return err
+			}
+			return os.Chmod(to, info.Mode().Perm()) // not what the umask leaves
+		default:
+			return fmt.Errorf("%s: a file of kind %v is not copied", path, info.Mode().Type())
+		}
 	})
 	if err != nil {
+		return err
+	}
+	for _, d := range slices.Backward(dirs) { // a directory after what is in it
+		if err := os.Chmod(d.path, d.perm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeFixture removes a copy made by copyFixture, whose directories need
+// not be writable.
+func removeFixture(dir string) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(dir)
+}
+
+// errPlainBuild is evalPlainGoTest's error for a hand-applied mutation that
+// does not compile.
+var errPlainBuild = errors.New("plain go test failed to build")
+
+// evalPlainGoTest decides the mutation oldSub -> newSub of mutFile as a
+// developer would by hand: on an independent copy of workDir (copyFixture;
+// in modSubDir of it if non-empty) it runs `go test -count=1` on the
+// patterns, as go test starts the binaries (no -json and no -v: either one
+// changes testing.Verbose() and how the binaries are started), and takes
+// the exit status alone: 0 is Survived, even if a TestMain hid a failure.
+// The unmutated copy must pass first. A failure is Killed only if every test
+// binary of the patterns still compiles (go test -c, package by package);
+// one that does not compile is errPlainBuild, never a detection.
+func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, patterns, extraEnv []string) (string, error) {
+	handDir, err := os.MkdirTemp("", "gomutator-plain-*")
+	if err != nil {
+		return "", err
+	}
+	defer removeFixture(handDir)
+	binDir, err := os.MkdirTemp("", "gomutator-plain-bin-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(binDir) }()
+	if err := copyFixture(workDir, handDir); err != nil {
 		return "", err
 	}
 
@@ -113,64 +176,34 @@ func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, pattern
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-
-	runJSON := func() (string, error) {
-		args := append([]string{"test", "-json", "-count=1"}, patterns...)
+	// goCmd runs go in the copy; failed reports a run that ended with a
+	// status other than 0, err one that did not run.
+	goCmd := func(args ...string) (out string, failed bool, err error) {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = runDir
 		cmd.Env = withPWD(append(os.Environ(), extraEnv...), runDir)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		runErr := cmd.Run()
-
-		var sawBuildFail, sawPkgPass, sawPkgFail, sawTestFail bool
-		for line := range bytes.Lines(stdout.Bytes()) {
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) == 0 {
-				continue
-			}
-			var ev goTestJSONEvent
-			if uerr := json.Unmarshal(trimmed, &ev); uerr != nil {
-				return "", fmt.Errorf("non-JSON line from go test -json (%v): %q\nstderr:\n%s", uerr, trimmed, stderr.String())
-			}
-			if ev.Action == "build-fail" || ev.FailedBuild != "" {
-				sawBuildFail = true
-			}
-			if ev.Action == "pass" && ev.Test == "" {
-				sawPkgPass = true
-			}
-			if ev.Action == "fail" && ev.Test == "" {
-				sawPkgFail = true
-			}
-			if ev.Action == "fail" && ev.Test != "" {
-				sawTestFail = true
-			}
+		b, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return string(b), true, nil
 		}
-		if sawBuildFail {
-			return "", fmt.Errorf("plain go test failed to build:\n%s\n%s", stdout.String(), stderr.String())
-		}
-		if runErr == nil {
-			if !sawPkgPass || sawPkgFail || sawTestFail {
-				return "", fmt.Errorf("plain go test exited 0 without clean package pass:\n%s\n%s", stdout.String(), stderr.String())
-			}
-			return Survived, nil
-		}
-		if !sawPkgFail && !sawTestFail {
-			return "", fmt.Errorf("plain go test failed outside test execution (%v):\n%s\n%s", runErr, stdout.String(), stderr.String())
-		}
-		return Killed, nil
+		return string(b), false, err
 	}
+	test := append([]string{"test", "-count=1"}, patterns...)
 
-	baseStatus, err := runJSON()
+	out, failed, err := goCmd(test...)
 	if err != nil {
-		return "", fmt.Errorf("baseline error: %w", err)
+		return "", err
 	}
-	if baseStatus != Survived {
-		return "", fmt.Errorf("baseline did not pass: got %s", baseStatus)
+	if failed {
+		return "", fmt.Errorf("baseline did not pass:\n%s", out)
 	}
 
 	target := filepath.Join(runDir, mutFile)
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", err
+	}
 	b, err := os.ReadFile(target)
 	if err != nil {
 		return "", err
@@ -179,10 +212,41 @@ func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, pattern
 	if n := strings.Count(s, oldSub); n != 1 {
 		return "", fmt.Errorf("%s contains %q %d times, want 1", mutFile, oldSub, n)
 	}
-	if err := os.WriteFile(target, []byte(strings.Replace(s, oldSub, newSub, 1)), 0o644); err != nil {
+	// Written in place, with the file's bits as they were after it.
+	if err := os.Chmod(target, info.Mode().Perm()|0o200); err != nil {
 		return "", err
 	}
-	return runJSON()
+	if err := os.WriteFile(target, []byte(strings.Replace(s, oldSub, newSub, 1)), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(target, info.Mode().Perm()); err != nil {
+		return "", err
+	}
+
+	out, failed, err = goCmd(test...)
+	if err != nil {
+		return "", err
+	}
+	if !failed {
+		return Survived, nil
+	}
+	list, listFailed, err := goCmd(append([]string{"list"}, patterns...)...)
+	if err != nil {
+		return "", err
+	}
+	if listFailed {
+		return "", fmt.Errorf("%w: go list:\n%s", errPlainBuild, list)
+	}
+	for i, pkg := range strings.Fields(list) {
+		// One at a time: go test -c refuses two packages whose paths end
+		// alike (one test binary name).
+		if cout, cfailed, err := goCmd("test", "-c", "-o", filepath.Join(binDir, strconv.Itoa(i)+".test"), pkg); err != nil {
+			return "", err
+		} else if cfailed {
+			return "", fmt.Errorf("%w:\n%s\n%s", errPlainBuild, out, cout)
+		}
+	}
+	return Killed, nil
 }
 
 func plainGoTestVerdict(t *testing.T, workDir, modSubDir, mutFile, oldSub, newSub string, patterns, extraEnv []string) string {
@@ -204,11 +268,181 @@ func TestPlainGoTestVerdictRejectsCompileError(t *testing.T) {
 		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = F(0) }\n",
 	})
 	v, err := evalPlainGoTest(dir, "", "p/p.go", "x == 0", "missingFunction()", nil, nil)
-	if err == nil {
-		t.Fatalf("evalPlainGoTest returned (%q, nil) for compile error, want build error", v)
+	if !errors.Is(err, errPlainBuild) {
+		t.Fatalf("evalPlainGoTest returned (%q, %v) for a compile error, want errPlainBuild", v, err)
 	}
-	if !strings.Contains(err.Error(), "failed to build") {
-		t.Fatalf("unexpected error %v, want build failure diagnostic", err)
+}
+
+// TestPlainGoTestOracleMatchesNativeRun covers Review 22 #4: evalPlainGoTest
+// must decide as go test -count=1 does on the fixture itself, with the
+// mutation written into it. Each case first decides that way (raw: the exit
+// status, and go vet for whether the packages still compile), then asks the
+// helper about the restored fixture. The cases are the ones the earlier
+// helper got wrong (it ran go test -json, which makes testing.Verbose() true
+// and read a TestMain's hidden failure from the events, and it copied every
+// file as a regular one of mode 0644), and the ones it got right.
+func TestPlainGoTestOracleMatchesNativeRun(t *testing.T) {
+	endToEnd(t)
+	const buildError = "build-error"
+	const orig = "package p\n\nfunc F(x int) bool { return x == 0 }\n"
+	testFile := func(body, more string) string {
+		return "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nvar _ = os.Args\n\nfunc TestF(t *testing.T) {\n" + body + "\n}\n" + more
+	}
+	detect := testFile("\tif F(1) {\n\t\tt.Fatal(\"detect\")\n\t}", "")
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		to    string                         // the replacement of x == 0
+		setup func(t *testing.T, dir string) // after the files are written
+		posix bool                           // permission bits and links as on Unix
+		want  string
+	}{
+		{name: "verbose_returns_early", want: Killed, files: map[string]string{
+			"x_test.go": testFile("\tif testing.Verbose() {\n\t\treturn\n\t}\n\tif F(1) {\n\t\tt.Fatal(\"detect\")\n\t}", ""),
+		}},
+		{name: "testmain_hides_failure", want: Survived, files: map[string]string{
+			"x_test.go": testFile("\tif F(1) {\n\t\tt.Fatal(\"hidden\")\n\t}", "\nfunc TestMain(m *testing.M) {\n\t_ = m.Run()\n\tos.Exit(0)\n}\n"),
+		}},
+		{name: "executable_bit", want: Killed, posix: true, files: map[string]string{
+			"x_test.go":     testFile("\tif F(1) {\n\t\ts, err := os.Stat(\"testdata/tool\")\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif s.Mode().Perm()&0o111 != 0 {\n\t\t\tt.Fatal(\"executable\")\n\t\t}\n\t}", ""),
+			"testdata/tool": "fixture\n",
+		}, setup: func(t *testing.T, dir string) {
+			if err := os.Chmod(filepath.Join(dir, "testdata/tool"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "read_only_source", want: Killed, posix: true, files: map[string]string{
+			"x_test.go": testFile("\tif F(1) {\n\t\ts, err := os.Stat(\"x.go\")\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif s.Mode().Perm()&0o222 == 0 {\n\t\t\tt.Fatal(\"read-only\")\n\t\t}\n\t}", ""),
+		}, setup: func(t *testing.T, dir string) {
+			if err := os.Chmod(filepath.Join(dir, "x.go"), 0o444); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "read_only_directory", want: Killed, posix: true, files: map[string]string{
+			"x_test.go":        testFile("\tif F(1) {\n\t\ts, err := os.Stat(\"testdata/ro\")\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif s.Mode().Perm()&0o222 == 0 {\n\t\t\tt.Fatal(\"read-only\")\n\t\t}\n\t}", ""),
+			"testdata/ro/file": "fixture\n",
+		}, setup: func(t *testing.T, dir string) {
+			ro := filepath.Join(dir, "testdata/ro")
+			if err := os.Chmod(ro, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(ro, 0o755) }) // for t.TempDir's removal
+		}},
+		{name: "link_to_file", want: Killed, posix: true, files: map[string]string{
+			"x_test.go":     testFile("\tif F(1) {\n\t\ts, err := os.Lstat(\"testdata/current\")\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif s.Mode()&os.ModeSymlink != 0 {\n\t\t\tt.Fatal(\"link\")\n\t\t}\n\t}", ""),
+			"testdata/tool": "fixture\n",
+		}, setup: func(t *testing.T, dir string) {
+			if err := os.Symlink("tool", filepath.Join(dir, "testdata/current")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "link_to_directory", want: Killed, posix: true, files: map[string]string{
+			"x_test.go":          testFile("\tif F(1) {\n\t\ts, err := os.Lstat(\"testdata/current\")\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif _, err := os.Stat(\"testdata/current/file\"); err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tif s.Mode()&os.ModeSymlink != 0 {\n\t\t\tt.Fatal(\"link\")\n\t\t}\n\t}", ""),
+			"testdata/real/file": "fixture\n",
+		}, setup: func(t *testing.T, dir string) {
+			if err := os.Symlink("real", filepath.Join(dir, "testdata/current")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "compile_error", want: buildError, to: "unknownFunction()", files: map[string]string{"x_test.go": detect}},
+		{name: "test_fails", want: Killed, files: map[string]string{"x_test.go": detect}},
+		{name: "example", want: Killed, files: map[string]string{
+			"x_test.go": "package p\n\nimport \"fmt\"\n\nfunc ExampleF() {\n\tfmt.Println(F(1))\n\t// Output: false\n}\n",
+		}},
+		{name: "two_packages", want: Killed, files: map[string]string{
+			"x_test.go":         detect,
+			"two/other.go":      "package two\n",
+			"two/other_test.go": "package two\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) {}\n",
+		}},
+		// go test -c refuses two packages whose paths end alike at once
+		// (one test binary name): a compile check that builds the patterns
+		// together would call this a build error.
+		{name: "two_packages_of_one_binary_name", want: Killed, files: map[string]string{
+			"x_test.go":       detect,
+			"one/q/q.go":      "package q\n",
+			"one/q/q_test.go": "package q\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n",
+			"two/q/q.go":      "package q\n",
+			"two/q/q_test.go": "package q\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {}\n",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.posix && runtime.GOOS == "windows" {
+				t.Skip("permission bits and links as on Unix")
+			}
+			t.Setenv("GOWORK", "off")
+			dir := t.TempDir()
+			files := map[string]string{"go.mod": "module example.org/oracle\n\ngo 1.27\n", "x.go": orig}
+			for name, src := range tc.files {
+				files[name] = src
+			}
+			for name, src := range files {
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+			to := tc.to
+			if to == "" {
+				to = "x != 0"
+			}
+			goCmd := func(args ...string) (string, error) {
+				cmd := exec.Command("go", args...)
+				cmd.Dir = dir
+				cmd.Env = withPWD(os.Environ(), dir)
+				b, err := cmd.CombinedOutput()
+				return string(b), err
+			}
+			// write replaces x.go's source and leaves its bits as they are.
+			source := filepath.Join(dir, "x.go")
+			info, err := os.Stat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(src string) {
+				t.Helper()
+				if err := os.Chmod(source, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(source, []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(source, info.Mode().Perm()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := goCmd("test", "-count=1", "./..."); err != nil {
+				t.Fatalf("the fixture does not pass: %v\n%s", err, out)
+			}
+			write(strings.Replace(orig, "x == 0", to, 1))
+			raw := Survived
+			if _, err := goCmd("test", "-count=1", "./..."); err != nil {
+				raw = Killed
+				if _, err := goCmd("vet", "./..."); err != nil {
+					raw = buildError
+				}
+			}
+			write(orig)
+			if raw != tc.want {
+				t.Fatalf("go test on the fixture itself: %s, want %s", raw, tc.want)
+			}
+
+			got, err := evalPlainGoTest(dir, "", "x.go", "x == 0", to, []string{"./..."}, nil)
+			if errors.Is(err, errPlainBuild) {
+				got, err = buildError, nil
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != raw {
+				t.Errorf("evalPlainGoTest: %s, go test on the fixture itself: %s", got, raw)
+			}
+		})
 	}
 }
 
@@ -247,7 +481,7 @@ func runWithSharedCacheDirNoCache(t *testing.T, dir, cacheDir string, cfgFn func
 
 // TestThreeWayEquivalence compares three independent oracles for the known
 // mutant `x == 0 -> x != 0` across edits:
-//   - A: plain `go test -json -count=1` on an independently hand-mutated copy
+//   - A: plain `go test -count=1` on an independently hand-mutated copy (evalPlainGoTest)
 //   - B: gomutator with --no-cache
 //   - C: gomutator reusing a persistent CacheDir across edits
 func TestThreeWayEquivalence(t *testing.T) {
@@ -258,9 +492,10 @@ func TestThreeWayEquivalence(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	if F(1) {
 		t.Fatal("A detects mutant")
 	}
@@ -274,13 +509,14 @@ func TestB(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestB(t *testing.T) {
 	_ = F(0)
 }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	if F(1) {
 		t.Fatal("A detects mutant")
 	}
@@ -293,7 +529,7 @@ func TestA(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestB(t *testing.T) {
 	if !F(0) {
@@ -302,6 +538,7 @@ func TestB(t *testing.T) {
 }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	_ = F(1)
 }
 `
@@ -309,9 +546,10 @@ func TestA(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	_ = F(1)
 }
 
@@ -325,9 +563,10 @@ func TestB(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	_ = F(1)
 }
 
@@ -339,19 +578,52 @@ func TestB(t *testing.T) {
 
 import "testing"
 
-func TestUnrelated(t *testing.T) {}
+func TestUnrelated(t *testing.T) { ran(unrelatedMark) }
 
 func TestB(t *testing.T) {
 	_ = F(0)
 }
 
 func TestA(t *testing.T) {
+	ran(aMark)
 	_ = F(1)
 }
 `
+		// Review 22 #7: that TestUnrelated is not among CoveredBy does not
+		// show that the runs of a mutant left it out (CoveredBy is the dry
+		// run's). The tests mark, in files outside the module, that they
+		// ran with a mutant active: through syscall, which testing's log
+		// of what the tests read does not see.
+		marks := t.TempDir()
+		aMark, unrelatedMark := filepath.Join(marks, "a"), filepath.Join(marks, "unrelated")
 		dir := module(t, map[string]string{
 			"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
 			"p/p_test.go": testABKillA,
+			"p/marks_test.go": fmt.Sprintf(`package p
+
+import "syscall"
+
+const (
+	aMark         = %s
+	unrelatedMark = %s
+)
+
+// ran adds a byte to the file at path in a run the engine makes for a mutant
+// (not its dry run, nor go test).
+func ran(path string) {
+	if v, ok := syscall.Getenv("GOMUTATOR_ACTIVE"); !ok || v == "" {
+		return
+	}
+	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := syscall.Write(fd, []byte("x")); err != nil {
+		panic(err)
+	}
+	_ = syscall.Close(fd)
+}
+`, strconv.Quote(aMark), strconv.Quote(unrelatedMark)),
 		})
 		cacheDir := filepath.Join(t.TempDir(), "cache")
 
@@ -407,6 +679,14 @@ func TestA(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("both_weak_swapped_BA", Survived, "", true, false)
+
+		// TestA, which reaches the mutants, shows that the marks work.
+		if b, err := os.ReadFile(aMark); err != nil || len(b) == 0 {
+			t.Errorf("TestA left no mark in the runs of the mutants (%v): the marks do not show what ran", err)
+		}
+		if b, err := os.ReadFile(unrelatedMark); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("TestUnrelated, which reaches no mutant, ran %d times with one active (%v)", len(b), err)
+		}
 	})
 
 	checkForTestBridge := func(t *testing.T, workDir, modSubDir, bridgeFile string, patterns []string) {
@@ -567,7 +847,11 @@ func TestExternal(t *testing.T) {
 	})
 
 	// Review 21 #1c: go.work sibling module helper linked only as `sib/bridge [mod/p.test]` under `./...`.
+	// Review 22 #6: A's copy and B and C each find the go.work of their own
+	// tree (GOWORK=auto), whatever go test's environment names: off, or
+	// another workspace's file.
 	t.Run("gowork_sibling_for_test_bridge", func(t *testing.T) {
+		t.Setenv("GOWORK", "auto")
 		ws := t.TempDir()
 		writeTree(t, ws, map[string]string{
 			"go.work":    "go 1.27\n\nuse (\n\t./mod\n\t./sib\n)\n",
@@ -605,10 +889,18 @@ func TestExternal(t *testing.T) {
 	// Review 21 #6 & #8: A, B, and C observe byte-for-byte identical GOFLAGS
 	// (same exact overlay path), and the test compares the exact overlay path
 	// even when an ancestor directory is named ".../outer-with-pathA/...".
-	t.Run("explicit_worker_goflags_tmpdir_roundtrip", func(t *testing.T) {
+	//
+	// Review 22 #7: with mutantOnly, the test reads GOFLAGS only once F(1)
+	// holds, which it does under the mutant alone: the dry run reads nothing,
+	// and only what the mutant's own run read (its test log) tells the reuse
+	// that the parent's TMPDIR, and so the overlay's path, changed.
+	goFlagsRoundtrip := func(t *testing.T, mutantOnly bool) {
 		// Deliberately include "pathA" in the ancestor directory name (#8).
 		root := filepath.Join(t.TempDir(), "outer-with-pathA")
 		if runtime.GOOS == "windows" {
+			if mutantOnly {
+				t.Skip("the overlay's path does not follow the parent's temporary directory on Windows")
+			}
 			cacheDir := filepath.Join(root, "cache 'with' spaces")
 			absCache, err := filepath.Abs(cacheDir)
 			if err != nil {
@@ -708,6 +1000,10 @@ func TestGoFlags(t *testing.T) {
 		}
 		overlayName := "gomutator-overlay-" + hashStrings(absCache) + ".json"
 		wantOverlayA := filepath.Clean(filepath.Join(pathA, overlayName))
+		readGoFlags := "ov := parseOverlayFromGoFlags(t, os.Getenv(\"GOFLAGS\"))\n\tif F(1) && ov == wantOverlayA {"
+		if mutantOnly {
+			readGoFlags = "if F(1) && parseOverlayFromGoFlags(t, os.Getenv(\"GOFLAGS\")) == wantOverlayA {"
+		}
 
 		dir := module(t, map[string]string{
 			"p/p.go": "package p\n\nfunc F(x int) bool { return x == 0 }\n",
@@ -743,12 +1039,11 @@ func parseOverlayFromGoFlags(t *testing.T, gf string) string {
 }
 
 func TestGoFlags(t *testing.T) {
-	ov := parseOverlayFromGoFlags(t, os.Getenv("GOFLAGS"))
-	if F(1) && ov == wantOverlayA {
+	%s
 		t.Fatal("observed exact pathA overlay in GOFLAGS")
 	}
 }
-`, strconv.Quote(wantOverlayA)),
+`, strconv.Quote(wantOverlayA), readGoFlags),
 		})
 		workerEnv := []string{"TMPDIR=" + workerTmp, "GOFLAGS=-p=2"}
 
@@ -796,5 +1091,7 @@ func TestGoFlags(t *testing.T) {
 		check("tmpB_switched", pathB, Survived, false, false)
 		check("tmpB_repeat", pathB, Survived, true, true)
 		check("tmpA_roundtrip", pathA, Killed, false, false)
-	})
+	}
+	t.Run("explicit_worker_goflags_tmpdir_roundtrip", func(t *testing.T) { goFlagsRoundtrip(t, false) })
+	t.Run("explicit_worker_goflags_read_by_the_mutant_only", func(t *testing.T) { goFlagsRoundtrip(t, true) })
 }

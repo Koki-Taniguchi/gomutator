@@ -21,6 +21,7 @@ import (
 // package clamp has no test.
 func module(t *testing.T, extra map[string]string) string {
 	t.Helper()
+	t.Setenv("GOWORK", "off") // the module is no workspace, whatever go test's environment names
 	dir := t.TempDir()
 	mod, err := os.ReadFile("../../testdata/shop/go.mod")
 	if err != nil {

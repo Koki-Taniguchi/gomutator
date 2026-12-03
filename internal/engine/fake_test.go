@@ -273,7 +273,9 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 	case "env":
 		env := map[string]string{"GOMOD": filepath.Join(f.root, "go.mod"), "GOVERSION": "go1.27", "GOROOT": "/goroot", "GOMODCACHE": "/modcache"}
 		for _, name := range args[2:] { // the others as the environment has them
-			if _, ok := env[name]; !ok {
+			// But GOWORK: the module's workspace is its own (f.env, or the
+			// go.work found below), whatever go test's environment names.
+			if _, ok := env[name]; !ok && name != "GOWORK" {
 				env[name] = os.Getenv(name)
 			}
 		}
