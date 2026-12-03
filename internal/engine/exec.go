@@ -956,9 +956,12 @@ func (e *engine) observe(pkg string, secs float64, elapsed time.Duration) {
 }
 
 // testFlags adds -test.short for --short and -test.cpu for --test-cpu: the
-// dry run and the mutant runs run the tests alike.
+// dry run and the mutant runs run the tests alike. What GOFLAGS has for the
+// tests (-v, -short, -parallel: goTestFlags) comes first, as go test puts
+// it, so that the flags of the run, and --short, count where they say
+// otherwise (the dry run's -test.parallel=1).
 func (e *engine) testFlags(args []string) []string {
-	args = slices.Clip(args)
+	args = slices.Concat(e.goTestArgs, args)
 	if e.cfg.Short {
 		args = append(args, "-test.short")
 	}

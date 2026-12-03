@@ -339,6 +339,17 @@ what `golang.org/x/tools/go/packages` does internally.
   does a package with a directory named `_gomutatorhost`.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
+- Of the flags of `go test` in `GOFLAGS` (the one the tests have: `go env`'s,
+  or `--worker-env GOFLAGS=...`), `-v`, `-short` and `-parallel` go to every
+  run of the test binaries, as `go test` gives them (the dry run keeps its
+  `-test.parallel=1`), and `-count=1` and `-vet` change nothing. Any other
+  that is set (`-run`, `-skip`, `-count=2`, `-cpu`, `-timeout`, `-failfast`,
+  `-json`, `-shuffle`, ...) stops the run: gomutator starts the test binaries
+  itself, with its own flags, and would not run the tests as `go test` does
+  there. So does a coverage flag (`-cover`, `-covermode`, `-coverpkg`,
+  `-coverprofile`): with coverage the go command builds the packages from
+  the files in their directories, not from the overlay, and no mutant would
+  be in the binaries.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,
   `t.TempDir()`; a relative one under the package's directory) is not
   tracked, nor the values of the variables that pick it (`TMPDIR` but on

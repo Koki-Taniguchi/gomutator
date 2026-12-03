@@ -198,6 +198,7 @@ type engine struct {
 	goVersion      string
 	buildEnv       []string // NAME=value of buildEnv and runtimeEnv, for envHash
 	goFlags        string   // GOFLAGS as go env has it: the environment's, or its configuration file's
+	goTestArgs     []string // what its flags of go test give every run of a test binary (setGoTestArgs)
 	modGo          string
 	env            []string
 	cache          string
@@ -505,6 +506,9 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 	gomod := goEnv["GOMOD"]
 	e.goVersion, e.goroot, e.modCache, e.goFlags = goEnv["GOVERSION"], goEnv["GOROOT"], goEnv["GOMODCACHE"], goEnv["GOFLAGS"]
+	if err := e.setGoTestArgs(); err != nil {
+		return err
+	}
 	e.buildEnv = nil
 	for _, name := range buildEnv {
 		e.buildEnv = append(e.buildEnv, name+"="+goEnv[name])
