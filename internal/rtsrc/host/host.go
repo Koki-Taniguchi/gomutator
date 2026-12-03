@@ -66,6 +66,13 @@ var (
 	// instrumented packages but none that calls the runtime's Sys.
 	kids     = map[string]bool{}
 	kidsSeen usage // what the processes this one started had used when last looked at
+	// clocks times the top-level tests and the first-level subtests that
+	// run: one runs while a test of its tree does, itself or a subtest of
+	// it at any depth (timed). Not while paused in t.Parallel, and not from
+	// the return of a test's function to the end of the subtests it then
+	// waits for (returned): testing runs other tests meanwhile, which have
+	// their own time.
+	clocks = map[string]*clock{}
 
 	watching      sync.Map     // the tests whose failure is noted (watchFailure), until they end
 	watchingCount atomic.Int64 // number of live entries in watching
@@ -188,20 +195,83 @@ func join(elems []string, sep string) string {
 type tstate struct {
 	name   string
 	sub    string // the first-level subtest t belongs to, "" for a top-level test
+	full   string // t's name
 	top    bool
 	first  bool // t is a first-level subtest
 	active bool
+	paused bool // in t.Parallel, until testing resumes it
+	timing bool // t counts in its test's time (timed)
+	ended  bool // its function returned, and it waits for subtests of it (returned)
 	baseG  int
-	since  time.Time // when it became active
 }
 
-// timed adds the time st ran since it became active to its test's, and to
-// its first-level subtest's.
-func (st *tstate) timed() {
-	if d := time.Since(st.since); st.top {
-		durs[st.name] += d
-	} else if st.first {
-		durs[st.sub] += d
+type clock struct {
+	n     int       // tests of the tree that run
+	since time.Time // since when one does
+}
+
+// timed has st count, or count no more, as running in its top-level test's
+// time and in its first-level subtest's. Called with mu held.
+func (st *tstate) timed(on bool) {
+	if st.timing == on {
+		return
+	}
+	st.timing = on
+	for _, name := range [2]string{st.name, st.sub} {
+		if name == "" {
+			continue
+		}
+		c := clocks[name]
+		if c == nil {
+			c = &clock{}
+			clocks[name] = c
+		}
+		if on {
+			if c.n++; c.n == 1 {
+				c.since = time.Now()
+			}
+		} else if c.n--; c.n == 0 {
+			durs[name] += time.Since(c.since)
+			delete(clocks, name)
+		}
+	}
+}
+
+// parent returns the state of the test st's is a subtest of: the one with
+// the longest name that st's goes on from, after a slash. Called with mu
+// held.
+func parent(st *tstate) *tstate {
+	var p *tstate
+	for _, q := range states {
+		if q != st && hasPrefix(st.full, q.full+"/") && (p == nil || len(q.full) > len(p.full)) {
+			p = q
+		}
+	}
+	return p
+}
+
+// waits reports whether subtests of st's test are yet to end. Called with mu
+// held.
+func waits(st *tstate) bool {
+	for _, q := range states {
+		if q != st && hasPrefix(q.full, st.full+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// returned is called as the function of the test t returns to testing's
+// runner (Panicking), in the dry run. With subtests of it yet to end (they
+// called t.Parallel, and testing resumes them after this), t waits for
+// them, and testing can run other tests first: its time stops here, until
+// the last of them ends and its cleanups run (leave).
+func returned(t any) {
+	mu.Lock()
+	defer mu.Unlock()
+	if st := states[t]; st != nil && !st.ended && waits(st) {
+		st.ended = true
+		st.timed(false)
 	}
 }
 
@@ -295,7 +365,7 @@ func Enter(t any) {
 	defer mu.Unlock()
 	st := states[t]
 	if st == nil {
-		st = &tstate{name: topName(full), sub: subName(full), top: indexByte(full, '/') < 0}
+		st = &tstate{name: topName(full), sub: subName(full), full: full, top: indexByte(full, '/') < 0}
 		st.first = st.sub == full
 		states[t] = st
 		if st.first {
@@ -311,10 +381,20 @@ func Enter(t any) {
 	}
 	if !st.active {
 		st.active = true
-		st.since = time.Now()
 		st.run(1)
 		recompute()
 	}
+	if st.paused {
+		// testing resumes it once its parent's function has returned: if
+		// nothing said so (a function that is no test's or t.Run's
+		// literal has no Recover), the parent waits from here at least.
+		st.paused = false
+		if p := parent(st); p != nil && !p.ended {
+			p.ended = true
+			p.timed(false)
+		}
+	}
+	st.timed(true)
 }
 
 // watchFailure has a mutant run note, with FailMark, that test t failed, as
@@ -448,7 +528,8 @@ func Pause(t any) {
 	defer mu.Unlock()
 	if st := states[t]; st != nil && st.active {
 		st.active = false
-		st.timed()
+		st.paused = true
+		st.timed(false)
 		st.run(-1)
 		recompute()
 	}
@@ -463,9 +544,9 @@ func leave(t any) {
 	}
 	if st.active {
 		st.active = false
-		st.timed()
 		st.run(-1)
 	}
+	st.timed(false)
 	if (st.top || st.first) && runtime.NumGoroutine() > st.baseG {
 		if st.top {
 			leakers[st.name] = st.baseG
@@ -474,6 +555,12 @@ func leave(t any) {
 		}
 	}
 	delete(states, t)
+	// The parent that waited for its subtests goes on after the last of
+	// them: its cleanups run, in its time.
+	if p := parent(st); p != nil && p.ended && !waits(p) {
+		p.ended = false
+		p.timed(true)
+	}
 	recompute()
 	flushUnseen := st.top && rt.IsUnseen()
 	mu.Unlock()
@@ -692,10 +779,18 @@ func testName(n interface{ Name() string }) (name string, ok bool) {
 // log out, unless a cleanup of the test skips it (watchFailure notes it,
 // AbortMark), and the cleanup the host registered on the top-level test
 // writes the test log out first (DyingMark). Only for a test whose cleanup
-// watchFailure registered.
+// watchFailure registered. In the dry run, which recovers nothing, it only
+// has the host know that the function ended (returned).
 //
 //go:noinline
 func Panicking(t any) any {
+	if rt.Dry() {
+		// The dry run recovers no panic; the test's function ends here.
+		if !rt.DryChild() {
+			returned(t)
+		}
+		return nil
+	}
 	if !rt.Entered() || rt.IsChild() || !panicking() {
 		return nil
 	}

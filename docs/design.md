@@ -305,8 +305,14 @@ usually one test. It runs without `-test.v`, as the mutant runs and a plain
 `go test` do (`testing.Verbose()` must not hold in the dry run only: a test
 that returns when it does would reach nothing there), so how long each test
 ran, which the timeouts and the order of the tests need, is what the host
-measured between a test's start and its end, without the time it was paused
-(`D` lines of the records), not what `-test.v` prints.
+measured (`D` lines of the records), not what `-test.v` prints: the time
+during which the test or a subtest of it ran, without the time it was paused
+in `t.Parallel`, and without the time it waited, its function returned, for
+subtests that run in parallel after it (testing runs other tests meanwhile).
+The host knows that a function returned from the `Recover` deferred in the
+tests and in the literals given to `t.Run`; a subtest whose function is
+declared elsewhere counts as waiting from the resumption of its first
+subtest.
 
 A mutant in the initializer of a package-level variable is reached once,
 before any test, but a test only observes it by reading the variable. For an

@@ -58,7 +58,7 @@ func forget() {
 	mu.Lock()
 	order, recs = nil, map[string][]entry{}
 	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
-	durs = map[string]time.Duration{}
+	durs, clocks = map[string]time.Duration{}, map[string]*clock{}
 	kids, kidsSeen, fakeUsage = map[string]bool{}, usage{}, usage{}
 	childUsage = func() usage { return fakeUsage }
 	mu.Unlock()
@@ -799,6 +799,58 @@ func TestDurations(t *testing.T) {
 	Enter(par)
 	time.Sleep(step)
 	par.finish()
+	// A test whose subtest runs in parallel waits for it from the return of
+	// its function, and testing runs another test first (-test.parallel=1,
+	// Codex review 23): that one's time is not the parent's, which has its
+	// function's, its subtest's (the deeper one's too) and its cleanups'.
+	parent, other := newT("TestParent"), newT("TestOther")
+	Enter(parent)
+	Pause(parent) // t.Parallel()
+	Enter(other)
+	Pause(other)
+	Enter(parent)
+	time.Sleep(step)
+	q := newT("TestParent/q")
+	Enter(q)
+	Pause(q) // t.Parallel(): until TestParent's function returns
+	time.Sleep(step)
+	Panicking(parent) // its function returns (the deferred Recover)
+	Enter(other)
+	time.Sleep(3 * step)
+	other.finish()
+	Enter(q)
+	time.Sleep(step)
+	below := newT("TestParent/q/deep")
+	Enter(below)
+	time.Sleep(step)
+	below.finish()
+	q.finish()
+	time.Sleep(step) // TestParent's cleanups
+	parent.finish()
+	// A subtest whose function is no literal of t.Run says nothing as it
+	// returns: it waits from the resumption of its first subtest, not while
+	// testing runs another test between two of them.
+	g, named := newT("TestG"), newT("TestG/named")
+	Enter(g)
+	Enter(named)
+	Pause(named)
+	Panicking(g)
+	Enter(named)
+	time.Sleep(step)
+	l1, l2 := newT("TestG/named/l1"), newT("TestG/named/l2")
+	Enter(l1)
+	Pause(l1)
+	Enter(l2)
+	Pause(l2)
+	Enter(l1) // TestG/named's function has returned
+	time.Sleep(step)
+	l1.finish()
+	time.Sleep(3 * step) // another test
+	Enter(l2)
+	time.Sleep(step)
+	l2.finish()
+	named.finish()
+	g.finish()
 	EnterName("ExampleA")
 	time.Sleep(step)
 	EnterName("ExampleB")
@@ -817,12 +869,14 @@ func TestDurations(t *testing.T) {
 	}
 	// At least the time slept; at most that and what a busy machine adds,
 	// which stays under the pause of TestP.
-	for name, want := range map[string]time.Duration{"TestT": 2 * step, "TestT/one": step, "TestP": step, "ExampleA": step} {
+	want := map[string]time.Duration{"TestT": 2 * step, "TestT/one": step, "TestP": step, "ExampleA": step,
+		"TestParent": 5 * step, "TestParent/q": 2 * step, "TestOther": 3 * step, "TestG": 3 * step, "TestG/named": 3 * step}
+	for name, want := range want {
 		if d, ok := got[name]; !ok || d < want || d >= want+3*step {
 			t.Errorf("%s ran %s (recorded %v), want %s or a little more", name, d, ok, want)
 		}
 	}
-	if _, ok := got["TestT/one/deep"]; ok || len(got) != 4 {
+	if _, ok := got["TestT/one/deep"]; ok || len(got) != len(want) {
 		t.Errorf("durations %v, want those of the tests, the first-level subtest and the example that ended", got)
 	}
 }
