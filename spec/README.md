@@ -26,12 +26,16 @@ mise x github:leanprover/lean4@4.36.0 -- lake build # with mise
 | `Verdict` | `runPlan_survived`, `verdict_independent_of_plan`: a mutant survives exactly when all its tests pass, however the runs are split and ordered | `runJob`, `-test.failfast` |
 | `Verdict` | `narrowed_survivor_passed_whole`, `narrowed_detects`: narrowing to subtests never makes a survivor; the other way, a narrowed run's kill is not one of the whole test (a subtest fails alone over what one left out prepares), which the model does not exclude: `runTests` does not narrow | (none: every test runs whole) |
 | `Verdict` | `plan_perm`: the plan runs each covering test exactly once | `plan` |
+| `Selection` | `selection_preserves_verdict`, `optimized_plan_preserves_verdict`: under order independence, infecting-candidate inclusion, and `ProcOk`, an optimized plan survives iff the whole suite survives | `classify`, `execute`, `plan` |
+| `Selection` | `order_dependent_no_procOk`, `order_dependent_split_mismatch`: shared mutable state across test execution order breaks `ProcOk` and causes split runs to disagree with whole-suite execution | `hasPkgVar`, `sharedState` |
 | `Cache` | `reuse_sound`: a reused verdict is the verdict a run would give now, if the hashes are `Adequate` | `reusable` |
 | `Cache` | `step_inconsistent`: `execute` keeps an out-of-scope `NoCoverage` that coverage no longer supports, which the shortcut then reports | `execute`, `cachedVerdicts` |
 | `Cache` | `stepFixed_consistent`: keeping only run verdicts out of scope keeps the snapshot consistent | (fix) |
 | `Entered` | `survivor_reuse_sound`: a survivor reused by any of its covering tests that are left is right, when what its runs entered or read beyond the fingerprints is kept against what every covering test hashes | `beyond`, `reusable` |
 | `Entered` | `union_unsound`: against what any covering test hashes, it is not (a test that hashed it is gone) | (fixed) |
 | `Entered` | `adequate_of_superset`, `survivor_reuse_sound_of_superset`: keeping more than the runs entered or read keeps that so (a job keeps what all its runs entered and read: the run, its confirmation, a retry) | `runMutant` (`j.entered`, `j.reads`) |
+| `CacheInputs` | `modulesKey_perm`, `collector_sound`, `drop_forTest_unsound`, `drop_mainMod_forTest_unsound`: Go's two-table collector (`ownPkgHashes` + `buildModOf` + `modulesKey`) captures every linked mutable dependency across external/vendor, plain own-module, and own-module / `testdata` / `go.work` `ForTest` variants | `readPackages`, `hashLocalDeps`, `modulesHash` |
+| `CacheInputs` | `worker_uniform_of_not_depends`, `goflags_reuse_sound`, `later_fixed_override_reusable`, `jobs1_to_jobs2_unsound_without_target_check`, `skip_worker_goflags_unsound`: effective quoted worker `GOFLAGS` across `Fin jobs` is preserved on reuse, respecting final `--worker-env` overrides and rejecting `-j 1` to `-j 2` `{worker}` reuse | `testLogReads`, `readHash`, `lastWorkerGoFlags`, `effectiveGoFlags` |
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid` | `report.Count` |
 | `Score` | `passes_iff`, `passes_exact`: `--min-score` compares the exact ratio with the decimal written (`64.4` with 161 of 250) | `gate`, `percent` (the decimal as written, a `big.Rat`) |
 | `Diff` | `touches_iff`, `added_line_touches`: a mutant is in scope exactly when one of its lines changed; the hunks have no context (`-U0 --inter-hunk-context=0`) and count the file's own lines (`--no-textconv`, `--text`; a changed file whose clean filter driver is configured, which can change the lines git compares, a renamed or copied one, which can change the build with no hunk, and a link, whose hunk is the name it holds, when it, a link on its way (a directory link too) or the file it ends at, as the system resolves them (a `..` after a link goes up from where it leads), changed or one is not tracked, are changed all over; the names git is asked about are spelled as on disk, which on macOS a link can spell otherwise by case or by how an accented letter is composed); git runs without the variables that change what its pathspecs match or the lines of context (`GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS`, `GIT_DIFF_OPTS`) | `gitdiff.Parse`, `Changes.Touches` |
@@ -100,35 +104,51 @@ The model makes these assumptions explicit. The Go code has to make them true.
   call's reads; such a binary's dry run runs every time, as with `Children`),
   or whose test files may call it where they do not show the call (`Run`
   taken as a value, a `*testing.M` in an interface or a struct, copied, or
-  given to a helper of another file or package: the instrumentation adds a
-  call of `Unseen`, and the record gets a `RanMark` of code -1; the count is
-  the test files', not `testing.M`'s, which a call in another goroutine
-  writes as the binary ends, and which counts one `*testing.M` only),
+  given to a helper of another file or package, or `testing.MainStart`/`Main`
+  in a linked non-test file: the instrumentation adds a call of `Unseen`, and
+  the record gets `UnseenMark` immediately so even a panic path keeps `Blind`;
+  at runtime `noteRoot` also detects any unseen second `runTests`/`runFuzzTests`
+  root),
   and one that left no log to read, or one cut short (`TestMain` removed or
   cut it: the log must start with testing's header and end with a line
   break, and each line be an operation testing writes and a name, as go
   test's own cache takes it; the same for its dry run; a log cut back to
-  whole lines is outside the model). A run that ended at the
-  panic of a test, or of a literal given to `t.Run`, which no cleanup of it
-  skipped (the runtime notes both), is the exception: the runtime writes
-  the test log out as the top-level test's last cleanup runs, the last of
-  the tests' code before go test ends (`DyingMark`), so that the run's own
-  records hold what it read; what the runtime runs after that (the panic's
-  value printed) is outside the model. Which tests and subtests
-  of a mutant's run failed, the runtime notes as each ends (its cleanup,
-  `t.Failed()`), not read from the output: a test, or `TestMain`, can print
-  the results of a test binary it runs; only those noted before `m.Run()`
-  returned, of the tests the run selected (`TestMain`'s code can run tests
-  of its own, `testing.RunTests`). An example's failure no record names
+  whole lines is outside the model). Reads in `TestMain` after `m.Run()`
+  returns are captured into the fixed startup `GOMUTATOR_TESTLOG` path before
+  `os.Exit` (via `StartTestLog`/`StopTestLog` on `m`, never calling
+  `flag.Lookup`); any failure to stop or append marks `NoLogMark` (and `R` in
+  the dry run) so an incomplete earlier prefix is never trusted as whole. A
+  run that ended at the panic of a test, or of a literal given to `t.Run`,
+  which no cleanup of it skipped (the runtime notes both), is the exception:
+  the runtime writes the test log out as the top-level test's last cleanup
+  runs (`DyingMark`), only when `singlePanic()` confirms a single active panic
+  (no panic chain), the panic value has no user-defined `Error`/`String`
+  method, no cleanup panic is in flight (`inCleanupPanic`), no `UnseenMark`
+  was recorded, no other watched test is active, and no background goroutine
+  exists (`mainG == 1` and `runtime.NumGoroutine() <= 2 + depth`). Even with
+  `DyingMark`, because a pending `time.AfterFunc` timer or finalizer/cleanup
+  can still run and read inputs before OS process exit, the engine marks
+  panic-terminated runs `Blind = true` (attributing the current kill accurately
+  without caching it for reuse). Which tests
+  and subtests of a mutant's run failed, the runtime notes as each ends (its
+  cleanup, `t.Failed()`), not read from the output: a test, or `TestMain`, can
+  print the results of a test binary it runs; only those noted before `m.Run()`
+  returned, of the tests the run selected and rooted in `m.Run()` rather than
+  a foreign `testing.RunTests` (`ForeignMark`, distinguished by root
+  `importPath`). An example's failure no record names
   (testing decides it from what the example printed, once it returns):
   where no test failed, an example the output names is the killer only if
-  it fails on its own with the mutant, else the kill is named for no test.
+  it is the unique failing example candidate that fails on its own with the
+  mutant, passes on its own without the mutant, and is confirmed in the group
+  sequence (its predecessors pass with the mutant while predecessors+candidate
+  fail with the mutant), else the kill is named for no test (and all binary
+  tests run if a candidate failed alone without the mutant).
   A run that ended at a test's panic failed that test (`PanicMark`), if it
   is one of the run's (not one a test ran itself with `testing.RunTests`),
   and in records no write left cut short (a line without its line break
-  counts for nothing). Elsewhere, where the record is not whole, the
-  output's failures of the tests the run selected stand in for which test
-  failed, or none (the verdict is not reused anyway). The dry run reads
+  counts for nothing). Elsewhere, where the record is not whole, non-Example
+  stdout names are not adopted (only runtime-recorded failures or verified
+  examples stand in; the verdict is not reused anyway). The dry run reads
   testing's own lines only (the marked ones of `-test.v=test2json`, a mark
   within a line beginning one, as test2json reads them), of the binary's
   tests (a test can pass on the marked lines of a binary it runs). What a worker's tests read under
@@ -143,9 +163,8 @@ The model makes these assumptions explicit. The Go code has to make them true.
   link stats the directories above the module); of a link, what it leads
   to, or why that cannot be looked at (missing, a directory that cannot be
   searched, a loop), as of a path that cannot be. What `TestMain` reads
-  outside `m.Run()` (before it: the log starts in `m.Run()`; after it, where
-  the exit code was left as it was but would change once what it read
-  changes), the times of files and directories, where a link points
+  before `m.Run()` (the log starts in `m.Run()`), the times of files and
+  directories, where a link points
   (`os.Readlink`), what the standard library reads outside the test log
   beyond the key's variables (the time package's zone files, Windows APIs,
   C code), and what a test reads besides (services,
@@ -209,6 +228,35 @@ The model makes these assumptions explicit. The Go code has to make them true.
   directory that cannot be made fails the write into it (`MTE`); a `--shard`
   that `Sscanf` cannot read does not print back the same (`parseArgs`).
 
+## Agreed contract and responsibility boundary
+
+The guarantees in `Selection.lean` (connecting `Weak.lean` and `Verdict.lean`)
+separate three responsibilities explicitly:
+
+1. **User contract (order independence)**: under both the original program and
+   any active mutant, each test's pass/fail outcome does not depend on which
+   other tests ran before it or share its process. When tests share mutable
+   state across execution order, `Selection.order_dependent_no_procOk` and
+   `Selection.order_dependent_split_mismatch` prove that `ProcOk` fails and
+   splitting can disagree with whole-suite execution.
+2. **Engine guarantees (candidate inclusion & cache soundness)**:
+   - Every test that infects the mutant in the dry run is included in the
+     scheduled plan (`Selection.selection_preserves_verdict`,
+     `Selection.optimized_plan_preserves_verdict`), whether narrowed via
+     `Verdict.plan` or conservatively widened to the whole binary.
+   - Cached verdicts are reused only when all tracked inputs (including
+     `ForTest` test-only mutable dependencies and effective worker `GOFLAGS`,
+     proved in `CacheInputs.lean`) still match (`Cache.reuse_sound`,
+     `Entered.survivor_reuse_sound`, `CacheInputs.collector_sound`,
+     `CacheInputs.modulesKey_perm`, `CacheInputs.worker_uniform_of_not_depends`,
+     `CacheInputs.goflags_reuse_sound`).
+3. **Agreed observation & launch-condition equivalence**: the promised
+   agreement is survival vs. detection (`runPlan proc planned = .survived ↔
+   runPlan proc [ts] = .survived`, not killer identity or `Killed` vs.
+   `Timeout`). Launch-condition equivalence (`ProcOk`, i.e., `-test.run`,
+   `-test.failfast`, and `TestMain` do not alter an individual test's pass/fail
+   outcome) is a separate premise from order independence.
+
 ## What is not modeled
 
 - A `TestMain` that exits otherwise than with `m.Run()`'s code, where a
@@ -255,11 +303,12 @@ The model makes these assumptions explicit. The Go code has to make them true.
   a run holds a lock on its cache, and a second run on it (one that a test
   starts on the module itself under a mutant included) stops; elsewhere the
   cache must not be shared.
-- Tests that depend on one another (one prepares what another uses): the
-  model takes each test's outcome on its own. The engine checks that the
-  tests it selected, up to the one that failed, pass without the mutant, and
-  else lets all the binary's tests decide; such a verdict is reused only
-  while they are the same, and no other (`MutantState.Whole`).
+- Tests that depend on one another (one prepares what another uses): outside
+  the order-independence contract (`Selection.order_dependent_no_procOk`). The
+  engine checks that the tests it selected, up to the one that failed, pass
+  without the mutant, and else lets all the binary's tests decide; such a
+  verdict records the whole package in `MutantState.WholePkgs` and is reused
+  only while its tests remain unchanged.
 - Confirming a failure by running again (a flaky test), and the records of
   processes the tests start: both only make the outcomes `fails` and the
   coverage `cov` that the model takes as given closer to the truth.
@@ -269,6 +318,7 @@ The model makes these assumptions explicit. The Go code has to make them true.
   the active mutant: the copy adds a stack frame and has another name, which
   a test can see (`runtime.Caller`, a logger's source position). A function
   has none when a reader of the stack of its package, or a function value
+  (including `range` over a function iterator)
   or interface method it calls (which may hold any reader), sees it, or
   calls one that does (`framesSeen`); only a function of another package
   called by its name can see a copy, and a kill is confirmed by running the

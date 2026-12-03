@@ -80,7 +80,7 @@ func TestReadPackages(t *testing.T) {
 	if g, w := strings.Join(got, "\n"), strings.Join(want, "\n"); g != w {
 		t.Errorf("packages:\n%s\nwant:\n%s", g, w)
 	}
-	if fmt.Sprint(e.modOf) != "map[x.org/y:x.org/y@v1.0.0 x.org/z:x.org/z@v1.0.0=>../z@]" {
+	if fmt.Sprint(e.modOf) != "map[x.org/y:x.org/y@v1.0.0 x.org/z:x.org/z@v1.0.0=>../z@ x.org/z [m/a.test]:x.org/z@v1.0.0=>../z@]" {
 		t.Errorf("modules %v", e.modOf)
 	}
 	if fmt.Sprint(e.testDeps) != "map[m/a:[m/a m/dep [m/a.test] x.org/y] m/cgo:[m/cgo m/dep] m/gen:[m/gen m/b [m/gen.test]] m/probed:[m/probed]]" {
@@ -140,7 +140,7 @@ func TestEnvHash(t *testing.T) {
 	goMod := []byte("module m\n\ngo 1.27\n\nrequire x.org/y v1.0.0\n")
 	base := envHash(fields, false, goMod, nil)
 	// Fixed: a change starts every cache over (bump cacheRev for that).
-	if base != "dea9c7f0e1f87abc" {
+	if base != "055266daf850b9d7" {
 		t.Errorf("hash %s", base)
 	}
 	differ := func(name, h string) {
@@ -211,6 +211,45 @@ func TestUnchanged(t *testing.T) {
 	} {
 		if got := (&engine{cfg: c.cfg, snap: c.snap}).unchanged("in"); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// TestReadPackagesMainModForTest verifies Review 21 #1 and #3:
+//   - a Main/workspace ForTest package whose plain base is absent from e.pkgs
+//     is tracked in modOf, localDeps, and nonStdDeps when linked by a test binary;
+//   - synthetic external `.test` binaries and unlinked external ForTest
+//     packages are excluded from localDeps.
+func TestReadPackagesMainModForTest(t *testing.T) {
+	main := &listModule{Path: "m", Main: true}
+	sib := &listModule{Path: "sib", Main: true}
+	rep := &listModule{Path: "dep.test/lib", Version: "v0.0.0", Replace: &listModule{Path: "../lib"}}
+	list := []*listPkg{
+		{ImportPath: "m/p", Dir: "/m/p", GoFiles: []string{"p.go"}, XTestGoFiles: []string{"ext_test.go"}, Module: main},
+		{ImportPath: "m/p [m/p.test]", Dir: "/m/p", GoFiles: []string{"p.go"}, ForTest: "m/p", Module: main},
+		{ImportPath: "m/p_test [m/p.test]", Dir: "/m/p", XTestGoFiles: []string{"ext_test.go"}, ForTest: "m/p", Module: main},
+		{ImportPath: "m/internal/bridge [m/p.test]", Dir: "/m/internal/bridge", GoFiles: []string{"bridge.go"}, ForTest: "m/p", Module: main},
+		{ImportPath: "sib/bridge [m/p.test]", Dir: "/sib/bridge", GoFiles: []string{"bridge.go"}, ForTest: "m/p", Module: sib},
+		{ImportPath: "dep.test/lib", Dir: "/lib", GoFiles: []string{"lib.go"}, Module: rep},
+		{ImportPath: "dep.test/lib.test", Dir: "/lib", GoFiles: []string{"/gocache/gen_main.go"}, Module: rep},
+		{ImportPath: "dep.test/lib_test [dep.test/lib.test]", Dir: "/lib", XTestGoFiles: []string{"lib_test.go"}, ForTest: "dep.test/lib", Module: rep},
+		{ImportPath: "m/p.test", Deps: []string{"m/p [m/p.test]", "m/internal/bridge [m/p.test]", "sib/bridge [m/p.test]", "dep.test/lib"}, Module: main},
+	}
+	e := &engine{modPath: "m"}
+	if err := e.readPackages(list); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"m/internal/bridge [m/p.test]", "sib/bridge [m/p.test]", "dep.test/lib"} {
+		if e.modOf[want] == "" {
+			t.Errorf("modOf[%q] is empty, want tracked", want)
+		}
+		if !slices.ContainsFunc(e.localDeps, func(p *listPkg) bool { return p.ImportPath == want }) {
+			t.Errorf("localDeps missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"dep.test/lib.test", "dep.test/lib_test [dep.test/lib.test]", "m/p [m/p.test]", "m/p_test [m/p.test]"} {
+		if slices.ContainsFunc(e.localDeps, func(p *listPkg) bool { return p.ImportPath == unwanted }) {
+			t.Errorf("localDeps unexpectedly contains %q", unwanted)
 		}
 	}
 }

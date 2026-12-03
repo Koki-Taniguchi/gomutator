@@ -127,10 +127,12 @@ type MutantState struct {
 	// written as m.Run() returns, without what the processes the tests
 	// start read.
 	Reads map[string]string `json:"reads,omitempty"`
-	// Whole is set when the binary's tests all ran (the tests selected
-	// failed without the mutant): Covering holds them all, and the verdict
-	// holds while they are the same, and no other.
-	Whole bool `json:"whole,omitempty"`
+	// WholePkgs lists the packages whose binaries ran all their tests (opaque
+	// TestMain, inter-test dependency, or ordered Example killer): Covering
+	// holds every test of each listed package, and reuse requires those
+	// packages' test sets and fingerprints to remain unchanged without forcing
+	// other packages in Covering to be treated as whole.
+	WholePkgs []string `json:"wholePkgs,omitempty"`
 }
 
 func newSnapshot() *Snapshot {

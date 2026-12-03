@@ -184,7 +184,7 @@ func Drops(s string, f func() string) (string, string, string) {
 		`Index|strings.Index(s, "")|strings.LastIndex(s, "")|true`,
 		"Drops|strings.TrimSpace(f())|f()|true",
 		"Drops|strings.Trim(s, f())|s|false",
-		"Drops|strings.TrimFunc(s, unicode.IsSpace)|s|false",
+		"Drops|strings.TrimFunc(s, unicode.IsSpace)|func() string { if false { _ = strings.TrimFunc(s, unicode.IsSpace) }; return s }()|false",
 	}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
@@ -1330,7 +1330,7 @@ func Mul(k kind, kind int) bool { return k > 2*k }
 		"Shl|ArithmeticOperator|x + 1<<n|x - 1<<n",
 		"Shr|ArithmeticOperator|x + (1 >> n)|x - (1 >> n)",
 		"Mul|EqualityOperator|k > 2*k|k >= 2*k",
-		"Ret|ErrorReturn|return 1 << n, errors.New(\"x\")|return 1 << n, nil",
+		"Ret|ErrorReturn|return 1 << n, errors.New(\"x\")|if false { _ = errors.New(\"x\") }; return 1 << n, nil",
 	} {
 		if !got[k] {
 			t.Errorf("no %s", k)

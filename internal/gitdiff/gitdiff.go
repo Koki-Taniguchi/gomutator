@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Changes are the changed lines per file, relative to the directory the diff
@@ -385,9 +386,20 @@ func resolve(path string) (visited []string, ok bool) {
 	return visited, true
 }
 
-// disk holds the names of the directories spellings looked in, read once
-// (none for one that could not be read).
-type disk map[string]map[string]bool
+// dirInfo caches the names of a directory read once, case-folded buckets,
+// and lazily-populated os.Lstat results so symlink spelling resolution stays
+// linear in the number of links per directory.
+type dirInfo struct {
+	have   map[string]bool
+	folded map[string][]string
+	infos  map[string]os.FileInfo
+	byID   map[fileKey][]string
+	all    bool
+}
+
+// disk holds the directories spellings looked in, read once (nil entry for
+// one that could not be read).
+type disk map[string]*dirInfo
 
 // spellings spells the absolute path p as its directories hold its names:
 // on a file system that does not tell names apart by case or by how an
@@ -416,28 +428,103 @@ func (d disk) spellings(p string) []string {
 	return paths
 }
 
-// names returns the names in directory dir of the file dir/name (spellings).
-func (d disk) names(dir, name string) []string {
-	have, read := d[dir]
-	if !read {
-		if ents, err := os.ReadDir(dir); err == nil {
-			have = map[string]bool{}
-			for _, e := range ents {
-				have[e.Name()] = true
+// foldKey returns a canonical Unicode case-folding key so strings.EqualFold(a, b)
+// implies foldKey(a) == foldKey(b), enabling O(1) lookup even for runes where
+// strings.ToLower differs from SimpleFold (e.g. 'ſ' vs 's').
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x80 {
+			if 'A' <= r && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			b.WriteByte(byte(r))
+			continue
+		}
+		minR := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minR {
+				minR = f
 			}
 		}
-		d[dir] = have
+		b.WriteRune(minR)
 	}
-	if have == nil || have[name] {
+	return b.String()
+}
+
+// names returns the names in directory dir of the file dir/name (spellings).
+func (d disk) names(dir, name string) []string {
+	info, read := d[dir]
+	if !read {
+		if ents, err := os.ReadDir(dir); err == nil {
+			info = &dirInfo{
+				have:   make(map[string]bool, len(ents)),
+				folded: make(map[string][]string, len(ents)),
+				infos:  map[string]os.FileInfo{},
+			}
+			for _, e := range ents {
+				n := e.Name()
+				info.have[n] = true
+				fk := foldKey(n)
+				info.folded[fk] = append(info.folded[fk], n)
+			}
+		}
+		d[dir] = info
+	}
+	if info == nil || info.have[name] {
 		return []string{name}
 	}
 	want, err := os.Lstat(filepath.Join(dir, name))
 	if err != nil {
 		return []string{name}
 	}
+	lstat := func(n string) (os.FileInfo, bool) {
+		if st, ok := info.infos[n]; ok {
+			return st, st != nil
+		}
+		st, err := os.Lstat(filepath.Join(dir, n))
+		if err != nil {
+			info.infos[n] = nil
+			return nil, false
+		}
+		info.infos[n] = st
+		return st, true
+	}
+	if cands := info.folded[foldKey(name)]; len(cands) > 0 {
+		var folded []string
+		for _, n := range cands {
+			if st, ok := lstat(n); ok && os.SameFile(st, want) && strings.EqualFold(n, name) {
+				folded = append(folded, n)
+			}
+		}
+		if len(folded) == 1 {
+			return folded
+		}
+	}
+	if !info.all {
+		info.byID = map[fileKey][]string{}
+		for n := range info.have {
+			if st, ok := lstat(n); ok {
+				if id, hasID := fileID(st); hasID {
+					info.byID[id] = append(info.byID[id], n)
+				}
+			}
+		}
+		for id := range info.byID {
+			slices.Sort(info.byID[id])
+		}
+		info.all = true
+	}
+	if wantID, hasID := fileID(want); hasID {
+		if same := info.byID[wantID]; len(same) > 0 {
+			return same
+		}
+		return []string{name}
+	}
 	var same, folded []string
-	for n := range have {
-		if st, err := os.Lstat(filepath.Join(dir, n)); err == nil && os.SameFile(st, want) {
+	for n, st := range info.infos {
+		if st != nil && os.SameFile(st, want) {
 			same = append(same, n)
 			if strings.EqualFold(n, name) {
 				folded = append(folded, n)

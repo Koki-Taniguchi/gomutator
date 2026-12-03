@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -350,6 +351,7 @@ const generatedMain = "zz_gomutator_main_test.go"
 // computes the tests' hashes.
 func (e *engine) instrumentTests() error {
 	extFiles := e.externalFiles()
+	pkgLinkname, pkgMainStart, pkgFailfast, pkgRunsInner, pkgSharedState, pkgHasVar := e.scanNonTestFiles()
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.tested() {
@@ -358,6 +360,7 @@ func (e *engine) instrumentTests() error {
 		fset := token.NewFileSet()
 		d.testFiles = nil
 		hasMain := false
+		opaqueMain, hidesRun, checksFailfast, runsInner, hasLink, sharedState, hasPkgVar := false, false, false, false, false, false, false
 		var testNamedMain [2]bool // a declaration named TestMain that is no TestMain(m *testing.M): in the package, in the external one
 		for i, names := range [][]string{d.list.TestGoFiles, d.list.XTestGoFiles} {
 			for _, n := range names {
@@ -373,6 +376,13 @@ func (e *engine) instrumentTests() error {
 				r := instrument.InstrumentTestFile(fset, e.rel(path), src, f, e.rtImport)
 				d.testFiles = append(d.testFiles, r)
 				hasMain = hasMain || r.HasTestMain
+				opaqueMain = opaqueMain || r.OpaqueTestMain
+				hidesRun = hidesRun || r.HidesRun
+				checksFailfast = checksFailfast || r.ChecksFailfast
+				runsInner = runsInner || r.RunsInnerTests
+				hasLink = hasLink || r.Linkname
+				sharedState = sharedState || r.SharedPkgState
+				hasPkgVar = hasPkgVar || r.HasPkgVar
 				testNamedMain[i] = testNamedMain[i] || namesTestMain(f)
 				if r.Out != nil {
 					out := overlayFile(r.Rel)
@@ -383,6 +393,29 @@ func (e *engine) instrumentTests() error {
 				}
 			}
 		}
+		unseenDep := pkgMainStart[ip]
+		depFailfast := pkgFailfast[ip]
+		depRunsInner := pkgRunsInner[ip]
+		depLink := pkgLinkname[ip]
+		for _, dep := range e.testDeps[ip] {
+			baseDep, _, _ := strings.Cut(dep, " ")
+			if pkgMainStart[dep] || pkgMainStart[baseDep] {
+				unseenDep = true
+			}
+			if pkgFailfast[dep] || pkgFailfast[baseDep] {
+				depFailfast = true
+			}
+			if pkgRunsInner[dep] || pkgRunsInner[baseDep] {
+				depRunsInner = true
+			}
+			if pkgLinkname[dep] || pkgLinkname[baseDep] {
+				depLink = true
+			}
+		}
+		d.opaqueMain = opaqueMain || hidesRun || unseenDep || runsInner || depRunsInner || checksFailfast || depFailfast || hasLink || depLink
+		d.noFailfast = d.opaqueMain
+		d.sharedState = sharedState || pkgSharedState[ip]
+		d.hasPkgVar = hasPkgVar || pkgHasVar[ip]
 		if !hasMain {
 			// The package's other files share its package block (and their
 			// imports' names may not be declared there).
@@ -412,9 +445,131 @@ func (e *engine) instrumentTests() error {
 			}
 			e.overlay[path] = filepath.Join(e.cache, out)
 		}
-		d.tests = e.testStates(ip, d, extFiles)
+		if unseenDep && !hidesRun {
+			pkg := d.list.Name
+			if len(d.list.TestGoFiles) == 0 {
+				pkg = d.list.Name + "_test"
+			}
+			path := filepath.Join(d.list.Dir, "zz_gomutator_unseen_test.go")
+			for n := 1; fileExists(path) || e.overlay[path] != ""; n++ {
+				path = filepath.Join(d.list.Dir, "zz_gomutator_unseen"+strconv.Itoa(n)+"_test.go")
+			}
+			out := overlayFile(e.rel(path))
+			src := []byte("package " + pkg + "\n\nimport _gmrt \"" + e.rtImport + "\"\n\nfunc init() { _gmrt.Unseen() }\n")
+			if err := e.writeCache(out, src); err != nil {
+				return err
+			}
+			e.overlay[path] = filepath.Join(e.cache, out)
+		}
+		d.tests = e.testStates(ip, d, extFiles, pkgLinkname)
 	}
 	return nil
+}
+
+// scanNonTestFiles scans normal Go/cgo files of the module's packages and
+// all linked non-standard dependencies (including vendor and module-cache
+// packages) for //go:linkname directives (which can bind to a test or
+// benchmark body without naming it in _test.go), testing.MainStart /
+// testing.Main (regardless of import literal spelling), flag/os.Args
+// inspection, testing.RunTests/RunExamples calls, and package-level shared
+// state.
+func (e *engine) scanNonTestFiles() (linkname, mainStart, failfast, runsInner, sharedState, hasPkgVar map[string]bool) {
+	linkname, mainStart, failfast, runsInner, sharedState, hasPkgVar = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	scan := func(ip, dir string, files []string, checkShared bool) {
+		if dir == "" {
+			linkname[ip] = true
+			return
+		}
+		fset := token.NewFileSet()
+		for _, n := range files {
+			p := filepath.Join(dir, n)
+			src, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			if !failfast[ip] && bytes.Contains(src, []byte("failfast")) {
+				failfast[ip] = true
+			}
+			impFile, err := parser.ParseFile(fset, p, src, parser.ImportsOnly)
+			if err != nil {
+				continue
+			}
+			hasTesting, hasOS := false, false
+			for _, spec := range impFile.Imports {
+				impPath, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					continue
+				}
+				switch impPath {
+				case "flag":
+					failfast[ip] = true
+				case "testing":
+					hasTesting = true
+				case "os":
+					hasOS = true
+					if checkShared {
+						sharedState[ip] = true
+					}
+				case "io/fs", "syscall":
+					if checkShared {
+						sharedState[ip] = true
+					}
+				}
+			}
+			wantLink := !linkname[ip] && (bytes.Contains(src, []byte("//go:linkname ")) || bytes.Contains(src, []byte("//go:linknamestd ")))
+			wantMain := !mainStart[ip] && hasTesting && (bytes.Contains(src, []byte("MainStart")) || bytes.Contains(src, []byte("Main")))
+			wantInner := !runsInner[ip] && hasTesting && (bytes.Contains(src, []byte("RunTests")) || bytes.Contains(src, []byte("RunExamples")))
+			wantArgs := !failfast[ip] && hasOS && bytes.Contains(src, []byte("Args"))
+			wantShared := checkShared && (!sharedState[ip] || !hasPkgVar[ip]) && bytes.Contains(src, []byte("var"))
+			if !wantLink && !wantMain && !wantInner && !wantArgs && !wantShared {
+				continue
+			}
+			mode := parser.SkipObjectResolution
+			if wantLink {
+				mode |= parser.ParseComments
+			}
+			f, err := parser.ParseFile(fset, p, src, mode)
+			if err != nil {
+				continue
+			}
+			if wantLink && instrument.HasLinknameDirective(f, src, fset) {
+				linkname[ip] = true
+			}
+			if wantMain && instrument.HasTestingMainStart(f) {
+				mainStart[ip] = true
+			}
+			if wantInner || wantArgs {
+				rf, ri := instrument.ObservesTestFlags(f)
+				if rf {
+					failfast[ip] = true
+				}
+				if ri {
+					runsInner[ip] = true
+				}
+			}
+			if wantShared {
+				sh, pv := instrument.HasSharedPkgState(f)
+				if sh {
+					sharedState[ip] = true
+				}
+				if pv {
+					hasPkgVar[ip] = true
+				}
+			}
+		}
+	}
+	for ip, d := range e.pkgs {
+		scan(ip, d.list.Dir, slices.Concat(d.list.GoFiles, d.list.CgoFiles), true)
+	}
+	seen := map[string]bool{}
+	for _, p := range slices.Concat(e.localDeps, e.nonStdDeps) {
+		if seen[p.ImportPath] {
+			continue
+		}
+		seen[p.ImportPath] = true
+		scan(p.ImportPath, p.Dir, slices.Concat(p.GoFiles, p.CgoFiles), false)
+	}
+	return linkname, mainStart, failfast, runsInner, sharedState, hasPkgVar
 }
 
 // namesTestMain reports whether file f takes the name TestMain from a
@@ -493,6 +648,8 @@ func (e *engine) externalFiles() map[string][]string {
 		names := d.list.otherFiles()
 		if !d.target {
 			names = slices.Concat(d.list.GoFiles, d.list.CgoFiles, d.list.EmbedFiles, names)
+		} else if d.declHash != "" {
+			ext[ip] = append(ext[ip], "decl:"+ip, d.declHash)
 		}
 		for _, n := range names {
 			r := e.rel(filepath.Join(d.list.Dir, n))
@@ -511,10 +668,17 @@ func (e *engine) externalFiles() map[string][]string {
 // files the tests embed, and the files of the packages not instrumented
 // linked into the binary (extFiles). A test of the package and one of the
 // external package of the same name are one: go test runs both for it.
-func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string) []*TestState {
+func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string, pkgLinkname map[string]bool) []*TestState {
 	var support []string
 	bodies, uses := map[string][]string{}, map[string]bool{}
-	linkname := false
+	linkname := pkgLinkname[ip]
+	for _, dep := range e.testDeps[ip] {
+		baseDep, _, _ := strings.Cut(dep, " ")
+		if pkgLinkname[dep] || pkgLinkname[baseDep] {
+			linkname = true
+			break
+		}
+	}
 	for _, r := range d.testFiles {
 		support = append(support, r.Rel, r.SupportHash)
 		for name, h := range r.Bodies { // a name of the package and of the external one: both
@@ -601,5 +765,19 @@ func (e *engine) writeOverlay() error {
 	if err != nil {
 		return err
 	}
-	return writeIfChanged(filepath.Join(e.cache, "overlay.json"), b)
+	overlayPath := filepath.Join(e.cache, "overlay.json")
+	if err := writeIfChanged(overlayPath, b); err != nil {
+		return err
+	}
+	if _, ok := quoteGoFlag("-overlay=" + overlayPath); !ok {
+		tmp := e.overlayForGoFlags()
+		if _, ok := quoteGoFlag("-overlay=" + tmp); !ok {
+			return fmt.Errorf("overlay path %q cannot be quoted in GOFLAGS (contains whitespace and both single and double quotes)", overlayPath)
+		}
+		if err := writeIfChanged(tmp, b); err != nil {
+			return fmt.Errorf("cache path %q cannot be quoted in GOFLAGS and temp overlay write failed: %w", overlayPath, err)
+		}
+		e.goFlagsOverlay = tmp
+	}
+	return nil
 }

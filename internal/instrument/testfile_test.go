@@ -12,8 +12,10 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
@@ -576,7 +578,7 @@ func TestA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s\n%s", err, out, files["p/p_test.go"])
 	}
-	if !strings.Contains(notes, rtsrc.RanMark+" -1\n"+rtsrc.EndMark+" ") {
+	if !strings.Contains(notes, rtsrc.UnseenMark+"\n") || !strings.Contains(notes, rtsrc.EndMark+" ") {
 		t.Errorf("a hidden call not noted:\n%s", notes)
 	}
 	out, _, records, err := goTest(t, files, true)
@@ -768,8 +770,8 @@ func TestRunUnseen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
-		if n := strings.Count(notes, rtsrc.RanMark+" "); n != 2 || !strings.Contains(notes, rtsrc.RanMark+" -1\n") {
-			t.Errorf("%s: m.Run() noted %d times, want 2, one unseen:\n%s", name, n, notes)
+		if n := strings.Count(notes, rtsrc.RanMark+" "); n != 1 || !strings.Contains(notes, rtsrc.UnseenMark+"\n") {
+			t.Errorf("%s: m.Run() noted %d times (want 1) and unseen mark:\n%s", name, n, notes)
 		}
 		out, _, records, err := goTest(t, files, true)
 		if err != nil || !strings.Contains("\n"+records, "\nR\n") {
@@ -973,5 +975,103 @@ func TestTestFileNotFirst(t *testing.T) {
 	out := string(InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport).Out)
 	if !strings.Contains(out, "_gmrt.Ran(m2.Run())") {
 		t.Errorf("m2.Run() not wrapped:\n%s", out)
+	}
+}
+
+// TestLinknameDirectiveExact: //go:linkname matches on a line with only
+// leading spaces/tabs and followed by an ASCII space (matching Go's compiler),
+// never //go:linknamespace, tab after keyword, after code, or split by CR.
+func TestLinknameDirectiveExact(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"exact", "package p\n//go:linkname f g\nfunc f()\n", true},
+		{"indented spaces", "package p\n  //go:linkname f g\nfunc f()\n", true},
+		{"indented tab", "package p\n\t//go:linkname f g\nfunc f()\n", true},
+		{"leading CR and spaces", "package p\n\r  //go:linkname f g\nfunc f()\n", true},
+		{"leading UTF-8 BOM", "\xef\xbb\xbf//go:linkname f g\npackage p\nfunc f()\n", true},
+		{"tab after keyword", "package p\n//go:linkname\tf g\nfunc f()\n", false},
+		{"linknamespace", "package p\n//go:linknamespace foo\nfunc f()\n", false},
+		{"after code", "package p\nvar x = 1 //go:linkname f g\nfunc f()\n", false},
+		{"interior CR", "package p\n//go:link\rname f g\nfunc f()\n", false},
+	} {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "p/p.go", c.src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := HasLinknameDirective(f, []byte(c.src), fset); got != c.want {
+			t.Errorf("%s: HasLinknameDirective=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestHidesRunEdgeCases: hidesRun catches bodyless functions taking *testing.M,
+// multiple imports of "testing", testing.Main, and non-test files calling
+// testing.MainStart/Main.
+func TestHidesRunEdgeCases(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+	}{
+		{"bodyless func", `package p
+import (
+	"os"
+	"testing"
+)
+func pass(*testing.M) int
+func TestMain(m *testing.M) { os.Exit(pass(m)) }
+`},
+		{"multiple testing imports", `package p
+import (
+	"os"
+	tt "testing"
+	qq "testing"
+)
+var _ = qq.Short
+func TestMain(m *qq.M) {
+	_ = tt.MainStart(nil, nil, nil, nil)
+	os.Exit(m.Run())
+}
+`},
+		{"testing.Main", `package p
+import "testing"
+func helper() { testing.Main(nil, nil, nil, nil) }
+`},
+	} {
+		res := instrumentTest(t, c.src)
+		if !res.HidesRun {
+			t.Errorf("%s: HidesRun=false, want true", c.name)
+		}
+	}
+	nonTest := `package p
+import "testing"
+func Drive() *testing.M { return testing.MainStart(nil, nil, nil, nil) }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p/drive.go", nonTest, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !HasTestingMainStart(f) {
+		t.Error("HasTestingMainStart=false for normal file calling testing.MainStart")
+	}
+}
+
+// TestIsMAliasChainLinear: long alias chains in TestMain stay linear in time.
+func TestIsMAliasChainLinear(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tq0 := 1\n")
+	for i := 1; i <= 2048; i++ {
+		b.WriteString("\tq" + strconv.Itoa(i) + " := q" + strconv.Itoa(i-1) + "\n")
+	}
+	b.WriteString("\t_ = q2048\n\tos.Exit(m.Run())\n}\n")
+	start := time.Now()
+	res := instrumentTest(t, b.String())
+	if dt := time.Since(start); dt > 2*time.Second {
+		t.Errorf("InstrumentTestFile took %v on 2048-step alias chain", dt)
+	}
+	if res.HidesRun {
+		t.Error("HidesRun=true on unrelated integer alias chain")
 	}
 }

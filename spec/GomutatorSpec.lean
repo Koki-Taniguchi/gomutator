@@ -3,8 +3,10 @@ import GomutatorSpec.Switching
 import GomutatorSpec.Weak
 import GomutatorSpec.Panic
 import GomutatorSpec.Verdict
+import GomutatorSpec.Selection
 import GomutatorSpec.Cache
 import GomutatorSpec.Entered
+import GomutatorSpec.CacheInputs
 import GomutatorSpec.Score
 import GomutatorSpec.Diff
 import GomutatorSpec.Equivalent

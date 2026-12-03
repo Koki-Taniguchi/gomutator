@@ -809,7 +809,11 @@ func Inc(n int) int { return n + 1 }
 	weak := map[string]bool{}
 	for _, m := range res.Mutants {
 		if m.Mutator != "FnValue" {
-			weak[m.Func+" "+m.Replacement] = m.Weak
+			disp := m.Display
+			if disp == "" {
+				disp = m.Replacement
+			}
+			weak[m.Func+" "+disp] = m.Weak
 		}
 	}
 	for k, want := range map[string]bool{"Clean b": false, "Neg x": false, "Less x <= y": true, "Inc n - 1": true} {

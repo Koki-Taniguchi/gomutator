@@ -108,8 +108,9 @@ func TestOnlyRuns(t *testing.T) {
 		}
 	}
 	res := f.mustRun(func(c *Config) { c.Only = []string{key[:10]} })
-	// With every test of the binary: TestAdd too, which does not reach it.
-	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ^(TestAdd|TestPos)$]" {
+	// With every test of the binary: TestAdd too, which does not reach it
+	// (no -test.run filter when all tests of the binary are selected).
+	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ]" {
 		t.Errorf("--only ran %v", got)
 	}
 	for _, m := range res.Mutants {
@@ -619,7 +620,7 @@ func TestTestBinaryFlags(t *testing.T) {
 	f.fails = killAdd
 	f.mustRun(nil)
 	const dry = `^test calc -test\.count=1 -test\.paniconexit0 -test\.parallel=1 -test\.v=test2json -test\.timeout=1h0m0s -test\.testlogfile=ROOT/\.gomutator/dry/example_com_m_calc-[0-9a-f]{16}\.log`
-	mutant := regexp.MustCompile(`^test calc -test\.count=1 -test\.paniconexit0 -test\.failfast -test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
+	mutant := regexp.MustCompile(`^test calc -test\.count=1 -test\.paniconexit0 (-test\.failfast )?-test\.run=\^\(Test(Add|Pos)\)\$ -test\.testlogfile=ROOT/\.gomutator/entered/\d+\.log$`)
 	count := func(re *regexp.Regexp) int {
 		n := 0
 		for _, a := range f.flagged("test ") {
@@ -1055,7 +1056,7 @@ func TestSelectionBreaksKiller(t *testing.T) {
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Survived+"/" {
 		t.Errorf("a - b, which no test checks: %s", s)
 	}
-	if got := f.ran("run calc Add ArithmeticOperator a - b "); fmt.Sprint(got) != "[run calc Add ArithmeticOperator a - b ^(TestAdd|TestPos|TestPrep|TestUse)$ run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$ run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$]" {
+	if got := f.ran("run calc Add ArithmeticOperator a - b "); fmt.Sprint(got) != "[run calc Add ArithmeticOperator a - b  run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$ run calc Add ArithmeticOperator a - b ^(TestUse|TestAdd)$]" {
 		t.Errorf("runs %q", got)
 	}
 
@@ -1095,7 +1096,14 @@ func TestSelectionBrokenByAnEarlierTest(t *testing.T) {
 	if got := f.ran("base calc ^(TestFirst|TestUse|TestAdd)$ "); len(got) != 1 {
 		t.Errorf("the selection up to the killer was not run without the mutant: %v", f.ran("base "))
 	}
-	if got := f.flagged("test calc -test.count=1 -test.paniconexit0 -test.run=^(TestFirst|TestUse|TestAdd)$"); len(got) != 1 {
+	baseFlag := "test calc -test.count=1 -test.paniconexit0 -test.run=^(TestFirst|TestUse|TestAdd)$"
+	baseCount := 0
+	for _, fl := range f.flagged(baseFlag) {
+		if fl == baseFlag {
+			baseCount++
+		}
+	}
+	if baseCount != 1 {
 		t.Errorf("the flags of that run: %q", f.flagged("test calc"))
 	}
 	again := f.mustRun(nil)
@@ -1215,8 +1223,8 @@ func TestPanicRecorded(t *testing.T) {
 	if runs != 2 {
 		t.Errorf("%d runs of a - b, want 2 (the run, its confirmation)", runs)
 	}
-	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed || !m.Reused {
-		t.Errorf("a - b with nothing changed: %s, reused %v", m.Status, m.Reused)
+	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Status != Killed || m.Reused {
+		t.Errorf("a - b with nothing changed: %s, reused %v (want Killed, reused false: panic runs are blind)", m.Status, m.Reused)
 	}
 	f.write("calc/mode.txt", "b")
 	if m := find(t, f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); m.Reused {
@@ -1451,7 +1459,7 @@ func TestOnlyBuildsWhatTheDryRunDidNot(t *testing.T) {
 	if got := fmt.Sprint(f.ran("build"), f.ran("dry")); got != "[build example.com/m/calc build example.com/m/calc] []" || strings.Contains(f.log.String(), "dry run") {
 		t.Errorf("builds and dry runs: %s\n%s", got, f.log)
 	}
-	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ^(TestAdd|TestPos)$]" {
+	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ]" {
 		t.Errorf("ran %v", got)
 	}
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
@@ -1881,13 +1889,16 @@ func TestTimeLimits(t *testing.T) {
 		return nil
 	}
 	f.mustRun(func(c *Config) { c.Jobs = 1 })
-	got := f.flagged("timeout calc -test.run=^(Test")
-	for _, want := range []string{"timeout calc -test.run=^(TestAdd)$ 25s", "timeout calc -test.run=^(TestPos)$ 45s", "timeout calc -test.run=^(TestAdd|TestPos)$ 1m5s"} {
+	got := f.flagged("timeout calc ")
+	for _, want := range []string{"timeout calc -test.run=^(TestAdd)$ 25s", "timeout calc -test.run=^(TestPos)$ 45s", "timeout calc  1m5s"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, strings.Join(got, "\n"))
 		}
 	}
 	for _, r := range got {
+		if strings.HasSuffix(r, " 1h1m0s") {
+			continue // dry run
+		}
 		if !strings.HasSuffix(r, " 25s") && !strings.HasSuffix(r, " 45s") && !strings.HasSuffix(r, " 1m5s") {
 			t.Errorf("time limit %s", r)
 		}

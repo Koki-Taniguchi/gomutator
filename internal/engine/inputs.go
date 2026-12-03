@@ -36,14 +36,18 @@ func moduleOf(p *listPkg) string {
 	return s
 }
 
-// modulesHash hashes the modules of the packages deps.
+// modulesHash hashes the modules (with their package/build-variant identifiers)
+// of the packages deps, including test-only variants like `bridge [p.test]`.
 func (e *engine) modulesHash(deps []string) string {
 	seen := map[string]bool{}
 	var mods []string
 	for _, d := range deps {
-		if m := e.modOf[d]; m != "" && !seen[m] {
-			seen[m] = true
-			mods = append(mods, m)
+		if m := e.modOf[d]; m != "" {
+			entry := d + " " + m
+			if !seen[entry] {
+				seen[entry] = true
+				mods = append(mods, entry)
+			}
 		}
 	}
 	sort.Strings(mods)
@@ -119,14 +123,23 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 	// os.TempDir reads TMPDIR on Unix (Windows asks the system: TMP and
 	// TEMP are read by no one but a test), and t.TempDir GOTMPDIR, for a
 	// test that only makes a temporary file; the worker's own variables
-	// have values readHash cannot see.
-	skipEnv := map[string]bool{"GOTMPDIR": true, "TMPDIR": runtime.GOOS != "windows"}
+	// have values readHash cannot see — except GOFLAGS, which the engine
+	// always rewrites with -overlay=<path> and hashes via effectiveGoFlags.
+	ci := runtime.GOOS == "windows"
+	skipEnv := map[string]bool{"GOTMPDIR": true, "TMPDIR": !ci}
 	for _, kv := range e.cfg.WorkerEnv {
 		name, _, _ := strings.Cut(kv, "=")
+		if envNameEqual(name, "GOFLAGS", ci) {
+			continue
+		}
+		if ci {
+			name = strings.ToUpper(name)
+		}
 		skipEnv[name] = true
 	}
 	reads = map[string]bool{}
 	cwd := dir
+	workerDepGoFlags := e.goFlagsDependsOnWorker()
 	for l := range bytes.Lines(b) { // a line of any length
 		line := strings.TrimSuffix(string(l), "\n")
 		if line == "" {
@@ -140,7 +153,17 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 		default:
 			return nil, false
 		case "getenv":
-			if !skipEnv[arg] && !strings.HasPrefix(arg, "GOMUTATOR_") {
+			key := arg
+			if ci {
+				key = strings.ToUpper(arg)
+			}
+			if !skipEnv[key] && !isReservedWorkerEnv(arg, ci) {
+				if workerDepGoFlags && envNameEqual(arg, "GOFLAGS", ci) {
+					// Different workers observe different GOFLAGS ({worker}
+					// placeholder with Jobs > 1): treat as unlogged (Blind)
+					// rather than comparing against a single worker's value.
+					return nil, false
+				}
 				reads["env:"+arg] = true
 			}
 		case "open", "stat", "chdir":
@@ -263,13 +286,20 @@ func (e *engine) resolvedDirs(dirs []string) (all, inner []string) {
 // value counts (--worker-env after the engine's): one it replaced is no
 // temporary directory, and what the tests read there counts.
 func workerTemp(env []string) []string {
+	return workerTempFor(env, runtime.GOOS == "windows")
+}
+
+func workerTempFor(env []string, windows bool) []string {
 	last := map[string]string{}
 	for _, kv := range env {
 		name, v, _ := strings.Cut(kv, "=")
+		if windows {
+			name = strings.ToUpper(name)
+		}
 		last[name] = v
 	}
 	var temp string
-	if runtime.GOOS == "windows" {
+	if windows {
 		temp = cmp.Or(last["TMP"], last["TEMP"], last["USERPROFILE"], os.TempDir())
 	} else {
 		temp = cmp.Or(last["TMPDIR"], "/tmp")
@@ -312,15 +342,28 @@ func under(p string, dirs []string) bool {
 // directories above the module, which resolving a link stats, with every
 // temporary file. A special file (a FIFO, a device) is never opened:
 // reading it can block.
+func readHashEnv(env []string, name string, caseInsensitive bool) string {
+	for _, kv := range slices.Backward(env) {
+		if k, v, ok := strings.Cut(kv, "="); ok && envNameEqual(k, name, caseInsensitive) {
+			return hashStrings(v)
+		}
+	}
+	return "unset"
+}
+
 func (e *engine) readHash(key string) string {
 	kind, name, _ := strings.Cut(key, ":")
 	if kind == "env" {
-		for _, v := range slices.Backward(e.env) {
-			if v, ok := strings.CutPrefix(v, name+"="); ok {
-				return hashStrings(v)
+		ci := runtime.GOOS == "windows"
+		if e.cache != "" && envNameEqual(name, "GOFLAGS", ci) {
+			if e.goFlagsDependsOnWorker() {
+				// Current configuration exposes distinct GOFLAGS per worker:
+				// never match a hash recorded under -j 1.
+				return "worker-dependent"
 			}
+			return hashStrings(effectiveGoFlags(e.goFlags, e.cfg.WorkerEnv, e.overlayForGoFlags(), 0, ci))
 		}
-		return "unset"
+		return readHashEnv(e.env, name, ci)
 	}
 	p := filepath.FromSlash(name)
 	if !filepath.IsAbs(p) {

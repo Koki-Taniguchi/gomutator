@@ -47,6 +47,24 @@ type TestFileResult struct {
 	// name to any of the package's functions without naming it in code
 	// (Uses cannot see it): the engine takes all the bodies as used.
 	Linkname bool
+	// HidesRun: the file may call m.Run() where Ran does not see it (Unseen).
+	HidesRun bool
+	// OpaqueTestMain: the file defines a TestMain(m *testing.M) that does not
+	// simply end with os.Exit(m.Run()), so it may hide failures or depend on
+	// tests running without -test.failfast.
+	OpaqueTestMain bool
+	// ChecksFailfast: the file may observe test flags such as -test.failfast
+	// or -test.run (imports "flag", references os.Args, or mentions "failfast").
+	ChecksFailfast bool
+	// RunsInnerTests: the file calls testing.RunTests or testing.RunExamples,
+	// whose inner tests are filtered by -test.run.
+	RunsInnerTests bool
+	// SharedPkgState: the file declares a package-level var or imports os,
+	// io/fs, or syscall, so subset dry runs may miss state set by earlier tests.
+	SharedPkgState bool
+	// HasPkgVar: the file declares a non-blank package-level var, indicating
+	// tests in the package can share mutable in-process state across order.
+	HasPkgVar bool
 }
 
 // insertion replaces src[at:end] (nothing when end is at) with text.
@@ -71,8 +89,8 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
 	res := &TestFileResult{Rel: rel}
-	testing := ""
-	osNames := map[string]bool{} // os can be imported twice: by a name, with a dot
+	testingNames := map[string]bool{} // testing can be imported twice: under two names, or with a dot
+	osNames := map[string]bool{}      // os can be imported twice: by a name, with a dot
 	for _, spec := range f.Imports {
 		p, _ := strconv.Unquote(spec.Path.Value)
 		name := path.Base(p)
@@ -81,13 +99,13 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		switch p {
 		case "testing":
-			testing = name
+			testingNames[name] = true
 		case "os":
 			osNames[name] = true
 		}
 	}
 	decls := declsOf(f, src, off)
-	tt := testingTypesOf(f, testing, decls, off)
+	tt := testingTypesOf(f, testingNames, decls, off)
 	pfx := generatedPrefix(f, nil) // once: it walks the whole file
 	rt := pfx + "rt"
 	var ins []insertion
@@ -130,6 +148,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	support.Write([]byte(directivesHash(f, src)))
 	res.Bodies = map[string]string{}
 	declared := map[*ast.Ident]bool{}
+	var testMainDecl *ast.FuncDecl
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok {
@@ -162,6 +181,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		}
 		if fd.Recv == nil && fd.Name.Name == "TestMain" && kind != "test" { // TestMain(t *testing.T) is a test
 			res.HasTestMain = true
+			testMainDecl = fd
 			// Only as the binary's main returns from it: the tests' code can
 			// call TestMain as a function (TestMain(nil)).
 			text := "defer " + rt + ".Flush(" + rt + ".Driver()); "
@@ -272,8 +292,14 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		return true
 	})
 	if hidesRun(f, tt) {
+		res.HidesRun = true
 		add(len(src), "\n\nfunc init() { "+rt+".Unseen() }\n")
 	}
+	if testMainDecl != nil && !simpleTestMain(testMainDecl, osExit, dotExit, tt) {
+		res.OpaqueTestMain = true
+	}
+	res.ChecksFailfast, res.RunsInnerTests = ObservesTestFlags(f)
+	res.SharedPkgState, res.HasPkgVar = HasSharedPkgState(f)
 	res.SupportHash = hex.EncodeToString(support.Sum(nil)[:8])
 	// The names of tests, benchmarks, fuzz targets and examples the file
 	// uses (of this file or another): not where they are declared, nor a
@@ -307,15 +333,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 		return true
 	})
 	res.Uses = slices.Sorted(maps.Keys(uses))
-	for _, g := range f.Comments {
-		for _, cm := range g.List {
-			// Indented too, which is no directive: where it starts is not
-			// looked at (directive).
-			if strings.HasPrefix(cm.Text, "//go:linkname") {
-				res.Linkname = true
-			}
-		}
-	}
+	res.Linkname = HasLinknameDirective(f, src, fset)
 	if len(ins) == 0 {
 		return res
 	}
@@ -388,6 +406,226 @@ func declsOf(f *ast.File, src []byte, off func(token.Pos) int) map[int]any {
 // otherDecl is a declaration declsOf does not show.
 type otherDecl struct{}
 
+// HasLinknameDirective reports whether file f has a //go:linkname compiler
+// directive (at column 1 in the raw source, followed by space or tab, so
+// //go:linknamespace and CR-split comments do not match).
+func HasLinknameDirective(f *ast.File, src []byte, fset *token.FileSet) bool {
+	tf := fset.File(f.Pos())
+	for _, g := range f.Comments {
+		for _, cm := range g.List {
+			if IsLinknameDirective(src, tf.Offset(cm.Pos()), tf.Offset(cm.End())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsLinknameDirective reports whether src[off:end] is a //go:linkname (or
+// //go:linknamestd) compiler directive as Go's compiler parses it
+// (cmd/compile/internal/noder/noder.go): preceded only by spaces or tabs on
+// its line, followed by an ASCII space.
+func IsLinknameDirective(src []byte, off, end int) bool {
+	if off < 0 || end > len(src) || end <= off {
+		return false
+	}
+	// Match Go's cmd/compile/internal/syntax/scanner.go: leading spaces, tabs,
+	// and carriage returns (plus a UTF-8 BOM at offset 0) may precede // on
+	// the directive's line, and the keyword must be followed by an ASCII space.
+	start := 0
+	if len(src) >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
+		start = 3
+	}
+	for i := off - 1; i >= start && src[i] != '\n'; i-- {
+		if src[i] != ' ' && src[i] != '\t' && src[i] != '\r' {
+			return false
+		}
+	}
+	raw := string(src[off:end])
+	return strings.HasPrefix(raw, "//go:linkname ") || strings.HasPrefix(raw, "//go:linknamestd ")
+}
+
+// HasTestingMainStart reports whether file f imports "testing" and references
+// MainStart or Main (e.g. a helper in a normal .go file returning *testing.M).
+func HasTestingMainStart(f *ast.File) bool {
+	names := map[string]bool{}
+	for _, spec := range f.Imports {
+		p, _ := strconv.Unquote(spec.Path.Value)
+		if p != "testing" {
+			continue
+		}
+		name := "testing"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = true
+	}
+	if len(names) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if id, ok := n.X.(*ast.Ident); ok && names[id.Name] && (n.Sel.Name == "MainStart" || n.Sel.Name == "Main") {
+				found = true
+			}
+		case *ast.Ident:
+			if names["."] && (n.Name == "MainStart" || n.Name == "Main") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// ObservesTestFlags reports whether file f may observe -test.failfast /
+// -test.run flags (imports "flag", references os.Args, or contains "failfast"
+// in a string literal) and whether f calls testing.RunTests / testing.RunExamples
+// (whose inner tests are affected by -test.run).
+func ObservesTestFlags(f *ast.File) (readsFlags, runsInner bool) {
+	osNames := map[string]bool{}
+	testNames := map[string]bool{}
+	for _, spec := range f.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := p
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch p {
+		case "flag":
+			readsFlags = true
+		case "os":
+			osNames[name] = true
+		case "testing":
+			testNames[name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if readsFlags && runsInner {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			if !readsFlags && n.Kind == token.STRING {
+				if s, err := strconv.Unquote(n.Value); err == nil && strings.Contains(s, "failfast") {
+					readsFlags = true
+				}
+			}
+		case *ast.SelectorExpr:
+			id, ok := n.X.(*ast.Ident)
+			if !ok {
+				break
+			}
+			if !readsFlags && osNames[id.Name] && n.Sel.Name == "Args" {
+				readsFlags = true
+			}
+			if !runsInner && testNames[id.Name] && (n.Sel.Name == "RunTests" || n.Sel.Name == "RunExamples") {
+				runsInner = true
+			}
+		case *ast.Ident:
+			if !readsFlags && osNames["."] && n.Name == "Args" {
+				readsFlags = true
+			}
+			if !runsInner && testNames["."] && (n.Name == "RunTests" || n.Name == "RunExamples") {
+				runsInner = true
+			}
+		}
+		return !readsFlags || !runsInner
+	})
+	return readsFlags, runsInner
+}
+
+// HasSharedPkgState reports whether file f may share state across tests
+// (declares a non-blank package-level var or imports os/io/fs/syscall) and
+// specifically whether it declares a non-blank package-level var.
+func HasSharedPkgState(f *ast.File) (shared, pkgVar bool) {
+	for _, spec := range f.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		if p == "os" || p == "io/fs" || p == "syscall" {
+			shared = true
+		}
+	}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, id := range vs.Names {
+				if id.Name != "_" {
+					return true, true
+				}
+			}
+		}
+	}
+	return shared, false
+}
+
+// simpleTestMain reports whether TestMain(m *testing.M) has a body whose only
+// reference to m (or any *testing.M) is a final direct os.Exit(m.Run()) call:
+// nothing runs after m.Run() returns, and the process exit code is always
+// m.Run()'s return code.
+func simpleTestMain(fd *ast.FuncDecl, osExit func(*ast.SelectorExpr) bool, dotExit func(*ast.Ident) bool, tt testingTypes) bool {
+	if fd.Body == nil || len(fd.Body.List) == 0 {
+		return false
+	}
+	last, ok := fd.Body.List[len(fd.Body.List)-1].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	exitCall, ok := last.X.(*ast.CallExpr)
+	if !ok || len(exitCall.Args) != 1 {
+		return false
+	}
+	isExit := false
+	switch fun := ast.Unparen(exitCall.Fun).(type) {
+	case *ast.Ident:
+		isExit = dotExit(fun)
+	case *ast.SelectorExpr:
+		isExit = osExit(fun)
+	}
+	if !isExit {
+		return false
+	}
+	runCall, ok := ast.Unparen(exitCall.Args[0]).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	runSel, ok := ast.Unparen(runCall.Fun).(*ast.SelectorExpr)
+	if !ok || mRun(runSel, tt) == "" {
+		return false
+	}
+	// Earlier statements must not touch any *testing.M (e.g. a second m.Run()).
+	touched := false
+	for _, stmt := range fd.Body.List[:len(fd.Body.List)-1] {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if touched {
+				return false
+			}
+			if id, ok := n.(*ast.Ident); ok && isM(id, tt) {
+				touched = true
+			}
+			return !touched
+		})
+	}
+	return !touched
+}
+
 // mRun returns what sel is if it is the Run method of a *testing.M: "value"
 // for x.Run with x a *testing.M (isM), "method" for (*testing.M).Run, which
 // takes one; "" for anything else, and for what the file does not show to
@@ -399,7 +637,7 @@ func mRun(sel *ast.SelectorExpr, tt testingTypes) string {
 	if p, ok := sel.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "M" {
 		return "method"
 	}
-	if isM(sel.X, tt, map[*ast.Ident]bool{}) {
+	if isM(sel.X, tt) {
 		return "value"
 	}
 	return ""
@@ -407,12 +645,12 @@ func mRun(sel *ast.SelectorExpr, tt testingTypes) string {
 
 // isM reports whether the file shows x to be a *testing.M, without type
 // information: a parameter of that type, a variable declared with it or
-// with such a value (m2 := m, var m3 = m2), in parentheses. seen holds the
-// names looked at, against a cycle in a file that does not compile.
-func isM(x ast.Expr, tt testingTypes, seen map[*ast.Ident]bool) bool {
+// with such a value (m2 := m, var m3 = m2), in parentheses. Results are
+// memoized in tt.mMemo so long alias chains walk each declaration once.
+func isM(x ast.Expr, tt testingTypes) bool {
 	switch x := x.(type) {
 	case *ast.ParenExpr:
-		return isM(x.X, tt, seen)
+		return isM(x.X, tt)
 	case *ast.Ident:
 		var names, values []ast.Expr
 		switch d := tt.decls[tt.off(x.Pos())].(type) {
@@ -433,9 +671,23 @@ func isM(x ast.Expr, tt testingTypes, seen map[*ast.Ident]bool) bool {
 			return false
 		}
 		for i, n := range names {
-			if n, ok := n.(*ast.Ident); ok && n.Name == x.Name && !seen[n] {
-				seen[n] = true
-				return isM(values[i], tt, seen)
+			if id, ok := n.(*ast.Ident); ok && id.Name == x.Name {
+				switch tt.mMemo[id] {
+				case 1:
+					return false // cycle
+				case 2:
+					return false
+				case 3:
+					return true
+				}
+				tt.mMemo[id] = 1
+				res := isM(values[i], tt)
+				if res {
+					tt.mMemo[id] = 3
+				} else {
+					tt.mMemo[id] = 2
+				}
+				return res
 			}
 		}
 	}
@@ -522,7 +774,7 @@ func hidesRun(f *ast.File, tt testingTypes) bool {
 				params = fun.Type.Params
 			case *ast.Ident:
 				fd, ok := tt.decls[tt.off(fun.Pos())].(*ast.FuncDecl)
-				if !ok || fd.Recv != nil {
+				if !ok || fd.Recv != nil || fd.Body == nil {
 					return false
 				}
 				params = fd.Type.Params
@@ -549,17 +801,17 @@ func hidesRun(f *ast.File, tt testingTypes) bool {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
 			x, ok := n.X.(*ast.Ident)
-			if ok && n.Sel.Name == "MainStart" && x.Name == tt.pkg && tt.decls[tt.off(x.Pos())] == nil {
+			if ok && (n.Sel.Name == "MainStart" || n.Sel.Name == "Main") && tt.pkgs[x.Name] && tt.decls[tt.off(x.Pos())] == nil {
 				hidden = true
 			}
 			if mRun(n, tt) == "method" && !calledAt(len(stack)-1) {
 				hidden = true
 			}
 		case *ast.Ident:
-			if tt.pkg == "." && n.Name == "MainStart" && tt.decls[tt.off(n.Pos())] == nil {
+			if tt.pkgs["."] && (n.Name == "MainStart" || n.Name == "Main") && tt.decls[tt.off(n.Pos())] == nil {
 				hidden = true
 			}
-			if isM(n, tt, map[*ast.Ident]bool{}) && !seen() {
+			if isM(n, tt) && !seen() {
 				hidden = true
 			}
 		}
@@ -576,15 +828,16 @@ func hidesRun(f *ast.File, tt testingTypes) bool {
 // declares. A name declared in a function (type T = Other) hides them, as the
 // parser's resolution shows (decls).
 type testingTypes struct {
-	pkg       string                   // the testing import's name: "." for a dot import, "" for none
+	pkgs      map[string]bool          // the testing imports' names: "." for a dot import
 	top       map[*ast.TypeSpec]string // the file's aliases -> T, F, M or B
 	elsewhere map[string]string        // M or x.M of TestMain, declared in another file -> M
 	decls     map[int]any              // declsOf
 	off       func(token.Pos) int      // the offsets of f's positions
+	mMemo     map[*ast.Ident]int8      // memoized isM results: 1 visiting, 2 false, 3 true
 }
 
-func testingTypesOf(f *ast.File, pkg string, decls map[int]any, off func(token.Pos) int) testingTypes {
-	tt := testingTypes{pkg: pkg, top: map[*ast.TypeSpec]string{}, elsewhere: map[string]string{}, decls: decls, off: off}
+func testingTypesOf(f *ast.File, pkgs map[string]bool, decls map[int]any, off func(token.Pos) int) testingTypes {
+	tt := testingTypes{pkgs: pkgs, top: map[*ast.TypeSpec]string{}, elsewhere: map[string]string{}, decls: decls, off: off, mMemo: map[*ast.Ident]int8{}}
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)
 		if !ok || gd.Tok != token.TYPE {
@@ -614,7 +867,7 @@ func testingTypesOf(f *ast.File, pkg string, decls map[int]any, off func(token.P
 				tt.top[d] = "M"
 			}
 		case *ast.SelectorExpr:
-			if id, ok := x.X.(*ast.Ident); ok && id.Name != pkg {
+			if id, ok := x.X.(*ast.Ident); ok && !pkgs[id.Name] {
 				tt.elsewhere[id.Name+"."+x.Sel.Name] = "M"
 			}
 		}
@@ -628,7 +881,7 @@ func (tt testingTypes) name(t ast.Expr) string {
 	switch x := t.(type) {
 	case *ast.SelectorExpr:
 		if id, ok := x.X.(*ast.Ident); ok {
-			if id.Name == tt.pkg {
+			if tt.pkgs[id.Name] {
 				k = x.Sel.Name
 			} else {
 				k = tt.elsewhere[id.Name+"."+x.Sel.Name]
@@ -637,7 +890,7 @@ func (tt testingTypes) name(t ast.Expr) string {
 	case *ast.Ident:
 		switch d := tt.decls[tt.off(x.Pos())].(type) {
 		case nil: // of another file, or of the dot import
-			if k = tt.elsewhere[x.Name]; k == "" && tt.pkg == "." {
+			if k = tt.elsewhere[x.Name]; k == "" && tt.pkgs["."] {
 				k = x.Name
 			}
 		case *ast.TypeSpec:

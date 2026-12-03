@@ -159,7 +159,10 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 	var wg sync.WaitGroup
 	for _, ip := range pkgs {
 		names := byPkg[ip]
-		if len(names) == len(e.pkgs[ip].tests) {
+		d := e.pkgs[ip]
+		oldBin := e.snap.Binaries[ip]
+		hasBinState := oldBin != nil && (len(oldBin.Reads) > 0 || oldBin.Partial || oldBin.Children)
+		if d.opaqueMain || d.sharedState || hasBinState || len(names) == len(d.tests) {
 			names = nil // all of them: no filter to match
 		}
 		wg.Add(1)
@@ -168,6 +171,18 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 			defer wg.Done()
 			defer func() { workers <- worker }()
 			dr, err := e.runDry(ctx, ip, bins[ip], names, worker)
+			if err != nil && names != nil && errors.Is(err, ErrBaseline) {
+				// Subset dry run can fail when an affected test relies on an
+				// earlier unaffected test's setup: retry the whole binary.
+				names = nil
+				dr, err = e.runDry(ctx, ip, bins[ip], nil, worker)
+			} else if err == nil && names != nil && e.subsetDroppedCoverage(ip, names, dr) {
+				// Subset dry run lost previously recorded coverage (e.g. a test
+				// short-circuited without an earlier test's state): re-measure
+				// the whole binary in full-suite order.
+				names = nil
+				dr, err = e.runDry(ctx, ip, bins[ip], nil, worker)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -176,12 +191,71 @@ func (e *engine) dryRun(ctx context.Context, affected map[string]bool) error {
 				}
 				return
 			}
-			e.mergeDry(ip, byPkg[ip], dr)
+			mergeNames := byPkg[ip]
+			if names == nil {
+				mergeNames = make([]string, 0, len(e.pkgs[ip].tests))
+				for _, t := range e.pkgs[ip].tests {
+					mergeNames = append(mergeNames, t.Name)
+				}
+			}
+			e.mergeDry(ip, mergeNames, dr)
 		}(ip, names)
 	}
 	wg.Wait()
 	e.result.Timing.DryRun = time.Since(dryStart)
 	return firstErr
+}
+
+// subsetDroppedCoverage reports whether a subset dry run for names in ip lost
+// any still-existing reached/infected mutant or scope entry that those tests
+// previously covered, which can happen when an affected test depends on state
+// prepared by an earlier unaffected test.
+func (e *engine) subsetDroppedCoverage(ip string, names []string, dr *dryResult) bool {
+	curMutants := map[string]bool{}
+	for _, m := range e.allMutants() {
+		curMutants[m.Key] = true
+	}
+	for _, n := range names {
+		old := e.snap.Tests[testID(ip, n)]
+		if old == nil {
+			continue
+		}
+		dt := dr.tests[n]
+		for _, k := range old.Reached {
+			if !curMutants[k] {
+				continue
+			}
+			if dt == nil {
+				return true
+			}
+			if _, ok := dt.reached[k]; !ok {
+				return true
+			}
+		}
+		for _, k := range old.Infected {
+			if !curMutants[k] {
+				continue
+			}
+			if dt == nil {
+				return true
+			}
+			if _, ok := dt.infected[k]; !ok {
+				return true
+			}
+		}
+		for _, s := range old.Scopes {
+			if e.scopeHash[s] == "" {
+				continue
+			}
+			if dt == nil {
+				return true
+			}
+			if _, ok := dt.scopes[s]; !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // affectedByPkg returns the names of the affected tests by package, in the
@@ -257,7 +331,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
-	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out)
+	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, "GOMUTATOR_TESTLOG="+testLog)
 	start := time.Now()
 	e.processes.Add(1)
 	r := e.runBin(ctx, bin, e.testFlags(args), d.list.Dir, env, dryTimeout+time.Minute)

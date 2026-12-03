@@ -62,7 +62,8 @@ return func() int { k := f.V(12, 1); if rt.Dry { var o int = (a) + (b); if ((a) 
   `recover ()`), and a call that reads the stack (`runtime.Caller`, `Callers`,
   `Stack`, `debug.Stack`, `PrintStack`: the copy has another name and adds a
   frame), directly or through calls within the package, or a call of a
-  function value (a variable, a field, a parameter, a call's result), an
+  function value (a variable, a field, a parameter, a call's result, or a
+  `range` over a function iterator), an
   interface method or reflect's `Call`: what it calls may read the stack,
   whatever the package's files show it holding (a function of another
   package that a test puts there sees the caller's name). So do the
@@ -273,9 +274,9 @@ always run.
   the external package run as one), plus the package's test support code
   (helpers, `TestMain`, the tests and benchmarks a test file uses by name,
   as a helper or given to `t.Run`, each with its file: all of them if a test
-  file has a `//go:linkname`, which can bind a name to one without naming it
-  in code; a name a function declares, which hides the package's, is no
-  use), `testdata`, embedded test files, and the whole file if it has a
+  file has a `//go:linkname`, or any linked package in the module has one in
+  its normal files, which can bind a name to one without naming it in code;
+  a name a function declares, which hides the package's, is no use), `testdata`, embedded test files, and the whole file if it has a
   compiler directive that binds to code or moves positions, else its
   `//go:build` lines).
 - Test fingerprint: the test hash plus the hashes of every function the test
@@ -321,8 +322,8 @@ variables of `--worker-env` (left out of what the tests read, since their
 values differ by worker; a temporary directory one sets is left out like the
 others), `--test-cpu`, `--short`, and the
 `module`/`go`/`toolchain`/`godebug` lines
-of go.mod, and the go.work go uses (`go env GOWORK`: one above the module
-too, none with `GOWORK=off`). The packages given and the instrumentation options
+of go.mod, and the go.work go uses (`go env GOWORK` path and content: one above
+the module too, none with `GOWORK=off`). The packages given and the instrumentation options
 (`--exclude-mutator`, `--arid-callee`, `--mutate-noise`, `--serial-on`) change which mutants there
 are, and key the instrumentation of each package. What
 the snapshot knows of packages a run was not given is kept for a run on them.
@@ -447,10 +448,18 @@ tests start read outside it (an instrumented one writes a mark into
 where a test can print `PASS`: `Ran`, which wraps it (the generated
 `TestMain`'s too), writes its code into `GOMUTATOR_ENTERED`. A run that
 exits with another code was decided by `TestMain`'s code after `m.Run()` (a
-leak check, a file it reads), whose reads the closed log misses: `Blind`
-too. Such a verdict is decided again at every run. Code after `m.Run()`
-that left the exit code alone this time, but would change it once what it
-reads changes, is not seen: its verdict is reused.
+leak check, a file it reads): `Blind` too. Such a verdict is decided again at
+every run. Reads after `m.Run()` are also logged before `os.Exit` (via
+`StartTestLog`/`StopTestLog` on `m`, appended to the startup `GOMUTATOR_TESTLOG`
+path without calling `flag.Lookup`); if stopping or appending fails (e.g. a
+read-only or removed testlog), the runtime records `NoLogMark` (and `R` in the
+dry run) so the earlier prefix is never trusted as whole. A `TestMain` whose
+body is not simply setup followed by `os.Exit(m.Run())` runs the whole binary
+once per mutant (without `-test.run` or `-test.failfast`, and whole in
+incremental dry runs), unconditionally marking `Whole` so every test in the
+binary is in the cache key. For non-opaque packages, kill confirmation runs
+without `-test.failfast` so tests that fail only when `-test.failfast` is set
+are detected dynamically and re-decided without it.
 
 A panic in a test, or in a function literal given to `t.Run`, that nothing
 in the test recovered ends go test, and the mutant is decided by those
@@ -461,16 +470,28 @@ test binary the tests start exits with code 2. Nothing recovers it, and no
 other run is made for it. A deferred `Recover` (only where testing's
 runner called the function: a helper's caller can recover its panic) tells
 the runtime that a panic left the function, as the runtime calls it
-(`PanicMark`; `AbortMark` when a cleanup then skipped the test). Such a run
+(`PanicMark`; `AbortMark` when a cleanup then skipped the test; `ForeignMark`
+when the panicking test belongs to a foreign `testing.RunTests` rather than
+`m.Run()`, so it is never attributed to an outer selected test of the same
+name; incomplete/blind runs also never adopt stdout test names for non-Example
+failures). Such a run
 would have no test log, which testing writes out as `m.Run()` returns: the
 cleanup the runtime registered first on the top-level test, the last of
 the tests' code go test runs before it ends at the panic (the cleanups of
 the test that panicked, then its parents', run first), writes it out
 (testing's own `StopTestLog`, through the `*testing.M` `TestMain` gets,
-`Main`), and lets it go on, appended to its file (`DyingMark`). The run's
-records then hold what it read up to there, cleanups too, and its verdict
-can be reused. What runs after (the panic's value printed, which calls its
-`Error` or `String`; another goroutine) is not in them. A panic outside
+`Main`), and lets it go on, appended to its file (`DyingMark`). `DyingMark`
+is written only when `singlePanic()` confirms a single active panic (not a
+panic chain), the panic value has no user-defined `Error` or `String` method,
+no cleanup panic is in flight (`inCleanupPanic`), no unseen `m.Run()` occurred
+(`UnseenMark`), no other watched test is active (`watchingCount == 0`), and
+no background goroutine exists anywhere in the process (`mainG == 1` and
+`runtime.NumGoroutine() <= 2 + depth`). Even then, because Go cannot prove
+that no pending `time.AfterFunc` timer, finalizer/cleanup, or other callback
+will execute and read files between `DyingMark` and OS process termination,
+the engine marks panic-terminated runs `Blind = true` (reporting the current
+run's `Killed` verdict and `KilledBy` accurately without reusing it across
+runs). A panic outside
 these functions (a goroutine's, a helper's that nothing recovered, a
 cleanup's), one a parent's cleanup ends otherwise (it skips, it exits),
 and one in a binary whose `TestMain` the runtime cannot take the test log

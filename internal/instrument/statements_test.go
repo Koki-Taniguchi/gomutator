@@ -134,10 +134,14 @@ func TestIsM(t *testing.T) {
 			t.Fatal(err)
 		}
 		off := func(p token.Pos) int { return fset.Position(p).Offset }
-		tt := testingTypesOf(f, c.testing, declsOf(f, []byte(src), off), off)
+		pkgs := map[string]bool{}
+		if c.testing != "" {
+			pkgs[c.testing] = true
+		}
+		tt := testingTypesOf(f, pkgs, declsOf(f, []byte(src), off), off)
 		var got []string
 		ast.Inspect(f.Decls[1], func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && tt.decls[off(id.Pos())] != nil && !slices.Contains(got, id.Name) && isM(id, tt, map[*ast.Ident]bool{}) {
+			if id, ok := n.(*ast.Ident); ok && tt.decls[off(id.Pos())] != nil && !slices.Contains(got, id.Name) && isM(id, tt) {
 				got = append(got, id.Name)
 			}
 			return true

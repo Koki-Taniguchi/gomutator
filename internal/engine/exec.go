@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -192,19 +193,28 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 			return false
 		}
 	}
-	if old.Whole {
-		// All the binary's tests decided it: they are the same, and no
-		// other.
-		pkgs := map[string]bool{}
+	wholePkgs := map[string]bool{}
+	if len(old.WholePkgs) > 0 {
+		// All the listed binaries' tests decided it: those packages' test
+		// sets and fingerprints must stay unchanged, without forcing other
+		// packages in Covering to be treated as whole.
+		for _, pkg := range old.WholePkgs {
+			wholePkgs[pkg] = true
+		}
 		for id, h := range old.Covering {
 			t := e.next.Tests[id]
-			if t == nil || t.Fingerprint != h {
+			if t == nil {
+				if pkg, _, ok := strings.Cut(id, "#"); ok && wholePkgs[pkg] {
+					return false
+				}
+				continue
+			}
+			if wholePkgs[t.Pkg] && t.Fingerprint != h {
 				return false
 			}
-			pkgs[t.Pkg] = true
 		}
 		for id, t := range e.next.Tests {
-			if _, ok := old.Covering[id]; pkgs[t.Pkg] && !ok {
+			if _, ok := old.Covering[id]; wholePkgs[t.Pkg] && !ok {
 				return false
 			}
 		}
@@ -227,9 +237,22 @@ func (e *engine) reusable(old *MutantState, scopeHash string, cands []string) bo
 	case old.Status == Killed, old.Status == Survived, old.Status == Timeout:
 		// A survivor holds while its tests are among the unchanged tests it
 		// survived: fewer tests kill no more. A kill without a failing test
-		// (a crash outside any test) and a timeout need the same tests.
-		if old.Reason == ReasonNotInfected || old.Status != Survived && len(cands) != len(old.Covering) {
+		// (a crash outside any test) and a timeout need the same tests (plus
+		// any WholePkgs already verified above).
+		if old.Reason == ReasonNotInfected {
 			return false
+		}
+		if old.Status != Survived {
+			candSet := map[string]bool{}
+			for _, id := range cands {
+				candSet[id] = true
+			}
+			for id := range old.Covering {
+				pkg, _, _ := strings.Cut(id, "#")
+				if !wholePkgs[pkg] && !candSet[id] {
+					return false
+				}
+			}
 		}
 		for _, id := range cands {
 			h, ok := old.Covering[id]
@@ -509,19 +532,106 @@ func (e *engine) runJobs(ctx context.Context, jobs []*job) error {
 // configured --worker-env variables with {worker} replaced, GOMUTATOR_WORKER,
 // and the overlay in GOFLAGS, so that a command the tests build with go build
 // or go run contains the mutants too. GOFLAGS keeps what go env has (the
-// environment's, or go's configuration file's, which the variable hides).
+// environment's, or go's configuration file's, which the variable hides), or
+// any GOFLAGS override in --worker-env, with the quoted -overlay appended last.
 func (e *engine) workerEnv(w int) []string {
-	env := append([]string(nil), e.env...)
-	flags := "-overlay=" + filepath.Join(e.cache, "overlay.json")
-	if e.goFlags != "" {
-		flags = e.goFlags + " " + flags
+	return mergeWorkerEnv(e.env, e.goFlags, e.cfg.WorkerEnv, e.overlayForGoFlags(), w, runtime.GOOS == "windows")
+}
+
+func (e *engine) overlayForGoFlags() string {
+	if e.goFlagsOverlay != "" {
+		return e.goFlagsOverlay
 	}
-	env = append(env, "GOFLAGS="+flags)
+	p := filepath.Join(e.cache, "overlay.json")
+	if _, ok := quoteGoFlag("-overlay=" + p); ok {
+		return p
+	}
+	// Deterministic path inside os.TempDir() keyed by cache dir so repeated
+	// runs with the same TMPDIR keep the same GOFLAGS (cache hit), while
+	// changing TMPDIR changes effective GOFLAGS and readHash("env:GOFLAGS").
+	return filepath.Join(os.TempDir(), "gomutator-overlay-"+hashStrings(e.cache)+".json")
+}
+
+// lastWorkerGoFlags returns the final GOFLAGS=... value in workerEnv (since
+// later entries override earlier ones), before {worker} expansion.
+func lastWorkerGoFlags(workerEnv []string, caseInsensitive bool) (string, bool) {
+	var last string
+	found := false
+	for _, kv := range workerEnv {
+		if name, val, ok := strings.Cut(kv, "="); ok && envNameEqual(name, "GOFLAGS", caseInsensitive) {
+			last, found = val, true
+		}
+	}
+	return last, found
+}
+
+func (e *engine) goFlagsDependsOnWorker() bool {
+	if e.cfg.Jobs <= 1 {
+		return false
+	}
+	val, ok := lastWorkerGoFlags(e.cfg.WorkerEnv, runtime.GOOS == "windows")
+	return ok && strings.Contains(val, "{worker}")
+}
+
+func effectiveGoFlags(defaultGoFlags string, workerEnv []string, overlayPath string, w int, caseInsensitive bool) string {
+	goFlags := defaultGoFlags
+	if val, ok := lastWorkerGoFlags(workerEnv, caseInsensitive); ok {
+		goFlags = strings.ReplaceAll(val, "{worker}", strconv.Itoa(w))
+	}
+	flags, _ := quoteGoFlag("-overlay=" + overlayPath)
+	if goFlags != "" {
+		flags = goFlags + " " + flags
+	}
+	return flags
+}
+
+func mergeWorkerEnv(base []string, defaultGoFlags string, workerEnv []string, overlayPath string, w int, caseInsensitive bool) []string {
+	env := make([]string, 0, len(base)+len(workerEnv)+2)
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		if !envNameEqual(name, "GOFLAGS", caseInsensitive) {
+			env = append(env, kv)
+		}
+	}
 	n := strconv.Itoa(w)
-	for _, kv := range e.cfg.WorkerEnv {
-		env = append(env, strings.ReplaceAll(kv, "{worker}", n))
+	for _, kv := range workerEnv {
+		kv = strings.ReplaceAll(kv, "{worker}", n)
+		if name, _, ok := strings.Cut(kv, "="); ok && envNameEqual(name, "GOFLAGS", caseInsensitive) {
+			continue
+		}
+		env = append(env, kv)
 	}
-	return append(env, "GOMUTATOR_WORKER="+n)
+	flags := effectiveGoFlags(defaultGoFlags, workerEnv, overlayPath, w, caseInsensitive)
+	return append(env, "GOFLAGS="+flags, "GOMUTATOR_WORKER="+n)
+}
+
+// quoteGoFlag quotes arg according to Go's cmd/internal/quoted.Join rules
+// (used by GOFLAGS): unquoted when it contains no ASCII whitespace or quotes,
+// single-quoted if it has no single quote, double-quoted if it has no double
+// quote, and ok=false when it contains whitespace along with both quote kinds
+// (which Go's GOFLAGS grammar cannot represent).
+func quoteGoFlag(arg string) (string, bool) {
+	var sawSpace, sawSingle, sawDouble bool
+	for i := range len(arg) {
+		switch arg[i] {
+		case ' ', '\t', '\n', '\r':
+			sawSpace = true
+		case '\'':
+			sawSingle = true
+		case '"':
+			sawDouble = true
+		}
+	}
+	switch {
+	case !sawSpace && (len(arg) == 0 || (arg[0] != '\'' && arg[0] != '"')):
+		return arg, true
+	case !sawSingle:
+		return "'" + arg + "'", true
+	case !sawDouble:
+		return `"` + arg + `"`, true
+	default:
+		return arg, false
+	}
 }
 
 // matchPkg matches an import path against "all", "./rel/...", "path/...", or a glob.
@@ -669,9 +779,11 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 	j.entered, j.reads, j.whole = map[string]bool{}, map[string]bool{}, map[string]struct{}{}
 	defer func() {
 		st.Duration = time.Since(start).Seconds()
+		if len(j.whole) > 0 {
+			st.WholePkgs = slices.Sorted(maps.Keys(j.whole))
+		}
 		for pkg := range j.whole {
-			// The verdict holds while all the binary's tests are the same.
-			st.Whole = true
+			// The verdict holds while all of pkg's tests are the same.
 			for _, t := range e.next.Tests {
 				if t.Pkg == pkg {
 					st.Covering[testID(pkg, t.Name)] = t.Fingerprint
@@ -682,8 +794,15 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		st.Blind = j.blind
 		st.Reads = e.beyond(j.reads, st, e.readsOf, e.readHash)
 	}()
+	ranWhole := map[string]bool{}
 	for _, r := range e.plan(j) {
+		if ranWhole[r.pkg] {
+			continue
+		}
 		status, killer := e.runTests(ctx, j, r, worker, serial[r.pkg])
+		if _, ok := j.whole[r.pkg]; ok {
+			ranWhole[r.pkg] = true
+		}
 		switch status {
 		case Pending:
 			return nil // interrupted: no verdict
@@ -878,55 +997,102 @@ func (e *engine) runOn(ctx context.Context, w int, pkg string, args, env []strin
 // active; names are the top-level tests among them and secs their dry-run
 // time.
 func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []string, filter string, secs float64, worker int, lock *sync.Mutex) (status, killer string) {
+	d := e.pkgs[pkg]
+	if d != nil && (d.opaqueMain || d.hasPkgVar) {
+		j.whole[pkg] = struct{}{}
+		if all, allSecs := e.binaryTests(pkg); len(all) > 0 {
+			names, filter, secs = all, "", allSecs
+		}
+	} else if d != nil && len(d.tests) > 0 && len(names) == len(d.tests) {
+		filter = ""
+	}
 	timeout := e.timeout(pkg, secs)
 	limit := max(e.hits[j.m.Key]*100, 1_000_000)
-	args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + filter}
 	entered := filepath.Join(e.cache, "entered", strconv.Itoa(worker))
 	testLog := entered + ".log"
 	active := append(e.workerEnv(worker),
 		"GOMUTATOR_ACTIVE="+j.m.File+"#"+strconv.Itoa(j.m.Local),
 		"GOMUTATOR_HITLIMIT="+strconv.FormatInt(limit, 10))
-	env := append(slices.Clip(active), "GOMUTATOR_ENTERED="+entered)
+	env := append(slices.Clip(active), "GOMUTATOR_ENTERED="+entered, "GOMUTATOR_TESTLOG="+testLog)
 	held := lock != nil && e.needsLock(pkg, names)
 	if held {
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	e.mu.Lock()
+	twinsOff := e.noTwin[pkg] // so are the runs that follow
+	pkgNoFF := e.noFailfast[pkg]
+	e.mu.Unlock()
 	// The runs stop at the first failure (-test.failfast), which go test
-	// does not: where TestMain exits 0 though m.Run() failed, or where it
-	// is not known that m.Run() returned 0 once (Unseen), a test after a
-	// failure can still end the binary (a panic, an exit), and the runs from
-	// then on go through all the tests.
-	failfast := true
+	// does not: where TestMain is not simply os.Exit(m.Run()), or tests
+	// inspect failfast (statically or detected dynamically), runs go without
+	// -test.failfast from the first run. When filter == "" (whole binary),
+	// -test.run is omitted completely so TestMain's dynamic tests and checks
+	// on -test.run see the same invocation as go test.
+	failfast := (d == nil || !d.noFailfast) && !pkgNoFF
+	runArgsFor := func(ff bool) []string {
+		args := []string{"-test.count=1", "-test.paniconexit0"}
+		if ff {
+			args = append(args, "-test.failfast")
+		}
+		if filter != "" {
+			args = append(args, "-test.run="+filter)
+		}
+		return args
+	}
+	runArgs := func() []string { return runArgsFor(failfast) }
 	// mutantRun runs the tests with the mutant active, adds what the run
 	// entered and read to the job's, and returns it with its records;
 	// cleared reports that it found no file of an earlier run, logged that
 	// its test log is whole.
-	mutantRun := func(timeout time.Duration) (r *procResult, rec record, cleared, logged bool) {
-		runArgs := slices.Clip(args)
-		if !failfast {
-			runArgs = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-test.failfast" })
-		}
+	mutantRun := func(ff bool, timeout time.Duration) (r *procResult, rec record, cleared, logged bool) {
 		// The runtime creates the one as it starts, testing the other as
 		// m.Run() does: what is there from an earlier run, or process, must
 		// not pass for this one's.
-		r = e.runOn(ctx, worker, pkg, append(runArgs, "-test.testlogfile="+testLog), env, timeout, func() {
+		r = e.runOn(ctx, worker, pkg, append(runArgsFor(ff), "-test.testlogfile="+testLog), env, timeout, func() {
 			cleared = removeStale(entered) && removeStale(testLog)
 		})
 		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
 		maps.Copy(j.reads, reads)
 		return r, e.readEntered(entered, j.entered), cleared, logged
 	}
+	firstFailedWithFF := false
+	failfastCaused := false
 	run := func(mutant bool, timeout time.Duration) *procResult {
 		if !mutant {
-			r := e.runOn(ctx, worker, pkg, args, e.workerEnv(worker), timeout, nil)
+			r := e.runOn(ctx, worker, pkg, runArgs(), e.workerEnv(worker), timeout, nil)
 			r.selectedOnly(names)
 			return r
 		}
-		r, rec, cleared, logged := mutantRun(timeout)
-		if failfast && !r.timedOut && r.exit == 0 && (rec.returns != 1 || rec.ran != 0) {
+		ff := failfast
+		confirmNoFF := false
+		if firstFailedWithFF {
+			// Confirm the kill without -test.failfast so tests that fail only
+			// when -test.failfast is set (even via string concat or non-test
+			// helpers) are detected with zero extra processes on normal kills.
+			ff = false
+			confirmNoFF = true
+			firstFailedWithFF = false
+		}
+		r, rec, cleared, logged := mutantRun(ff, timeout)
+		if ff && !r.timedOut && r.exit == 0 && (!cleared || !logged || !rec.complete() || rec.ran != 0) {
 			failfast = false // TestMain may have hidden a failure
-			r, rec, cleared, logged = mutantRun(timeout)
+			ff = false
+			r, rec, cleared, logged = mutantRun(false, timeout)
+		}
+		if ff && r.err == nil && !r.timedOut && r.exit != 0 && r.exit != rtsrc.HitLimitExit {
+			firstFailedWithFF = true
+		}
+		if confirmNoFF && r.err == nil && !r.timedOut && r.exit == 0 {
+			// Failed with -test.failfast and passed without it: probe once
+			// with -test.failfast to distinguish failfast-sensitivity from
+			// flakiness.
+			if probe, _, _, _ := mutantRun(true, timeout); probe.err == nil && !probe.timedOut && probe.exit != 0 {
+				failfastCaused = true
+				e.mu.Lock()
+				e.noFailfast[pkg] = true
+				e.mu.Unlock()
+			}
 		}
 		// The testing package writes the test log out as m.Run() returns: a
 		// run that ended before (killed, a panic or an exit in a test) may
@@ -937,34 +1103,64 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		switch {
 		case cleared && logged && rec.complete() && r.exit == rec.ran:
 			r.fromRecords(rec.fails)
-		case cleared && logged && rec.dying && slices.Contains(names, top) && !r.timedOut && r.exit != 0:
+		case cleared && logged && rec.dying && !rec.unseen && !rec.nolog && slices.Contains(names, top) && !r.timedOut && r.exit != 0:
 			// go test ended at the panic of p, of a test of the run (not
 			// one TestMain's or a test's code ran itself with
 			// testing.RunTests, which leaves the run's own unknown): that
-			// test failed; the runtime wrote the test log out just before
-			// (DyingMark).
+			// test failed. Mark blind because Go cannot guarantee that no
+			// pending timer (time.AfterFunc), finalizer/cleanup, or other
+			// callback executes and reads inputs between DyingMark and OS
+			// process termination.
+			j.blind = true
 			r.fromRecords(append(rec.fails, top))
 		default:
-			// The output stands in for which test failed: the verdict is
-			// not reused, nor is the killer (a kill named for no test, where
-			// the output names none of the run's).
+			// Records are incomplete (blind): never trust spoofed stdout
+			// test names; keep only runtime-recorded failures (or output
+			// Example names verified by exampleKiller).
 			j.blind = true
+			if rec.foreign || !cleared || rec.cut {
+				r.failed = nil
+			} else if p != "" && slices.Contains(names, top) && !r.timedOut && r.exit != 0 {
+				r.fromRecords(append(rec.fails, top))
+			} else {
+				r.fromRecords(rec.fails)
+			}
 		}
 		// Of the selected tests only: the records can name a test TestMain
 		// ran itself (testing.RunTests), the output another binary's.
 		r.selectedOnly(names)
 		return r
 	}
-	e.mu.Lock()
-	twinsOff := e.noTwin[pkg] // so are the runs that follow
-	e.mu.Unlock()
 	v := decideRuns(run, timeout, func() bool { return ctx.Err() != nil }, e.bins[pkg], pkg)
+	if failfastCaused {
+		if held {
+			lock = nil
+		}
+		return e.runMutant(ctx, j, pkg, names, filter, secs, worker, lock)
+	}
 	j.reason = v.reason
 	if v.status == Killed && strings.HasPrefix(v.killer, "Example") {
-		v.killer = e.exampleKiller(ctx, pkg, v.failed, active, worker, v.timeout)
+		var depFailed, hadPredecessors bool
+		v.killer, depFailed, hadPredecessors = e.exampleKiller(ctx, pkg, names, v.failed, active, worker, v.timeout, twinsOff)
+		if depFailed {
+			j.whole[pkg] = struct{}{}
+			if filter != "" {
+				if all, allSecs := e.binaryTests(pkg); len(all) > 0 {
+					if held {
+						lock = nil
+					}
+					return e.runMutant(ctx, j, pkg, all, "", allSecs, worker, lock)
+				}
+			}
+		}
+		if v.killer != "" && hadPredecessors {
+			// Predecessor tests/examples ran before this Example in the binary
+			// and can affect its outcome; retain the whole package in Covering.
+			j.whole[pkg] = struct{}{}
+		}
 	}
 	switch {
-	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, args, worker, v.timeout):
+	case v.stop != nil && errors.Is(v.stop, ErrBaseline) && !twinsOff && e.twinsFailBinary(ctx, pkg, runArgs(), worker, v.timeout):
 		// The copies failed the binary outside any test (its TestMain sees
 		// their names), not the environment: decide again without them
 		// (the lock, if any, is held).
@@ -1005,16 +1201,17 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		if !alone {
 			break
 		}
-		if all, allSecs := e.binaryTests(pkg); filter != runFilter(all) {
-			// The test fails on its own without the mutant: leaving out the
-			// tests that do not reach the mutant broke it (one prepares
-			// what it uses). All the binary's tests, which passed the dry
-			// run, decide; the lock is taken for them unless it is held.
-			if held {
-				lock = nil
+		// The test fails on its own (or with its predecessors) without the
+		// mutant: it depends on other tests in the binary, so the verdict
+		// holds only while all the binary's tests are unchanged.
+		j.whole[pkg] = struct{}{}
+		if filter != "" {
+			if all, allSecs := e.binaryTests(pkg); len(all) > 0 {
+				if held {
+					lock = nil
+				}
+				return e.runMutant(ctx, j, pkg, all, "", allSecs, worker, lock)
 			}
-			j.whole[pkg] = struct{}{}
-			return e.runMutant(ctx, j, pkg, all, runFilter(all), allSecs, worker, lock)
 		}
 	}
 	return v.status, v.killer
@@ -1022,25 +1219,60 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 
 // exampleKiller returns the example among failed, what a failing run's
 // output named (no test of it failed, or its records are not whole), that
-// fails on its own with the mutant active (env), the last named tried first;
-// or "", a kill no test is named for. testing decides an example from what it
-// printed, once it returns, which the runtime does not see, and the output
-// can name an example that passed: a test, or TestMain, can print another
-// binary's results, and a failing example's own output follows its
-// "--- FAIL" line.
-func (e *engine) exampleKiller(ctx context.Context, pkg string, failed, env []string, worker int, timeout time.Duration) string {
+// uniquely fails on its own with the mutant active (env), passes on its own
+// without the mutant, and is confirmed to be the actual failure in the group
+// sequence (its predecessors in names pass with the mutant while
+// predecessors+candidate fail with the mutant); or "", a kill no test is
+// named for (keeping all covering tests in Covering). depFailed reports that
+// a candidate failed on its own without the mutant.
+func (e *engine) exampleKiller(ctx context.Context, pkg string, names, failed, env []string, worker int, timeout time.Duration, twinsOff bool) (killer string, depFailed bool, hadPredecessors bool) {
 	tried := map[string]bool{}
-	for _, name := range slices.Backward(failed) {
+	all, _ := e.binaryTests(pkg)
+	if len(all) == 0 {
+		all = names
+	}
+	var valid []string
+	validPre := map[string]bool{}
+	for _, name := range failed {
 		if tried[name] || !strings.HasPrefix(name, "Example") {
 			continue
 		}
 		tried[name] = true
-		args := []string{"-test.count=1", "-test.paniconexit0", "-test.failfast", "-test.run=" + runFilter([]string{name})}
-		if r := e.runOn(ctx, worker, pkg, args, env, timeout, nil); r.err == nil && !r.timedOut && r.exit != 0 {
-			return name
+		args := []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + runFilter([]string{name})}
+		if r := e.runOn(ctx, worker, pkg, args, env, timeout, nil); r.err != nil || r.timedOut || r.exit == 0 {
+			continue
 		}
+		_, alone := e.twinCaused(ctx, pkg, name, worker, timeout, twinsOff)
+		if alone {
+			depFailed = true
+			continue
+		}
+		upTo, _ := e.testsUpTo(pkg, all, name)
+		var before []string
+		for _, n := range upTo {
+			if n != name {
+				before = append(before, n)
+			}
+		}
+		if len(before) > 0 {
+			beforeArgs := []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + runFilter(before)}
+			if r := e.runOn(ctx, worker, pkg, beforeArgs, env, timeout, nil); r.err != nil || r.timedOut || r.exit != 0 {
+				continue // an earlier test/example already failed
+			}
+			withCand := append(slices.Clip(before), name)
+			withArgs := []string{"-test.count=1", "-test.paniconexit0", "-test.run=" + runFilter(withCand)}
+			if r := e.runOn(ctx, worker, pkg, withArgs, env, timeout, nil); r.err != nil || r.timedOut || r.exit == 0 {
+				depFailed = true // passes after its predecessors (failed alone only due to missing setup)
+				continue
+			}
+			validPre[name] = true
+		}
+		valid = append(valid, name)
 	}
-	return ""
+	if len(valid) == 1 {
+		return valid[0], depFailed, validPre[valid[0]]
+	}
+	return "", depFailed, false
 }
 
 // testsUpTo returns, with their dry-run seconds, the tests among names that
@@ -1083,6 +1315,9 @@ type record struct {
 	ran     int      // the code m.Run() returned, the last RanMark
 	returns int      // how many times m.Run() returned
 	child   bool     // a process the tests started wrote there (ChildMark)
+	unseen  bool     // m.Run() may be called unseen (UnseenMark)
+	foreign bool     // a test not launched by m.Run() panicked (ForeignMark)
+	nolog   bool     // flushing post-m.Run() test log failed (NoLogMark)
 	whole   bool     // EndMark is the last line, ending with its line break, and counts the lines before it
 	cut     bool     // the last line has no line break: a write cut short, which counts for nothing
 	fails   []string // the tests that failed (FailMark) before m.Run() returned
@@ -1093,16 +1328,19 @@ type record struct {
 
 // complete reports whether what the run read is all in its test log: m.Run()
 // returned once (not a panic, a kill, an os.Exit in a test; nor a second
-// call, whose reads the log holds with the first's), no process the tests
-// started wrote there, and the records are whole (a write that failed, or
-// was cut short, leaves them not).
-func (r record) complete() bool { return r.returns == 1 && !r.child && r.whole }
+// call, whose reads the log holds with the first's), no unseen m.Run(), no
+// post-m.Run() log flush failure, no process the tests started wrote there,
+// and the records are whole (a write that failed, or was cut short, leaves
+// them not).
+func (r record) complete() bool {
+	return r.returns == 1 && !r.child && !r.unseen && !r.nolog && r.whole
+}
 
 // diedAt returns the test whose panic ended the run (go test ends at it,
 // before m.Run() returns): one panic left a test, no cleanup skipped it, and
 // m.Run() did not return, in records no write left cut short; or "".
 func (r record) diedAt() string {
-	if len(r.panics) != 1 || len(r.aborts) != 0 || r.returns != 0 || r.child || r.cut {
+	if len(r.panics) != 1 || len(r.aborts) != 0 || r.returns != 0 || r.child || r.unseen || r.cut {
 		return ""
 	}
 	return r.panics[0]
@@ -1148,6 +1386,12 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 		switch mark {
 		case rtsrc.ChildMark:
 			rec.child = true
+		case rtsrc.UnseenMark:
+			rec.unseen = true
+		case rtsrc.ForeignMark:
+			rec.foreign = true
+		case rtsrc.NoLogMark:
+			rec.nolog = true
 		case rtsrc.FailMark:
 			// Not after m.Run() returned: TestMain's code then can run
 			// tests of its own (testing.RunTests), which are not the run's.

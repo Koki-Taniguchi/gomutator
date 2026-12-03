@@ -139,3 +139,34 @@ func (L) Where() string { return "x" }
 		}
 	}
 }
+
+// TestFramesRangeOverFunc: ranging over a function iterator calls a function
+// value (which may read runtime.Caller): both the caller and its callers get
+// no uninstrumented twin copy.
+func TestFramesRangeOverFunc(t *testing.T) {
+	src := `package p
+
+func Iter(it func(func(int) bool)) int {
+	sum := 0
+	for v := range it {
+		sum += v
+	}
+	return sum
+}
+
+func Outer(it func(func(int) bool)) int {
+	return Iter(it) + 1
+}
+
+func Slice(xs []int) int {
+	sum := 0
+	for _, v := range xs {
+		sum += v
+	}
+	return sum
+}
+`
+	if got := fmt.Sprint(framed(t, src)); got != "[Iter Outer]" {
+		t.Errorf("framed %s, want [Iter Outer]", got)
+	}
+}

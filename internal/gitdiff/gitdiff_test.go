@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
+	"time"
 )
 
 func TestParse(t *testing.T) {
@@ -607,5 +608,92 @@ func (r linkRead) mustSee(t *testing.T, c *Changes) {
 	now, err := os.ReadFile(filepath.Join(r.dir, r.name))
 	if (err != nil || !bytes.Equal(now, r.was)) && !c.Whole[r.name] {
 		t.Errorf("%s reads %q now (was %q), not counted as changed: whole %v", r.name, now, r.was, c.Whole)
+	}
+}
+
+// TestCaseInsensitiveSymlinkLinear: resolving many case-mismatched symlinks
+// in one directory caches directory entries and Lstat results instead of
+// doing O(N^2) os.Lstat calls.
+func TestCaseInsensitiveSymlinkLinear(t *testing.T) {
+	dir, git, write := newRepo(t)
+	const n = 250
+	for i := range n {
+		target := fmt.Sprintf("T%03d.inc", i)
+		write(target, "package p\n")
+		symlink(t, dir, fmt.Sprintf("f%03d.go", i), fmt.Sprintf("t%03d.inc", i))
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	start := time.Now()
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dt := time.Since(start); dt > 5*time.Second {
+		t.Errorf("Diff took %v for %d case-mismatched symlinks", dt, n)
+	}
+	if len(c.Whole) != 0 {
+		t.Errorf("unexpected whole changes: %v", c.Whole)
+	}
+}
+
+// TestNFDNormalizationSymlinkLinear: resolving many NFD/NFC-mismatched
+// symlinks in one directory uses the per-directory file ID index (O(1) per
+// lookup) instead of O(N^2) os.SameFile comparisons.
+func TestNFDNormalizationSymlinkLinear(t *testing.T) {
+	dir, git, write := newRepo(t)
+	const n = 96
+	for i := range n {
+		nfc := fmt.Sprintf("caf\u00e9%03d.inc", i)
+		nfd := fmt.Sprintf("cafe\u0301%03d.inc", i)
+		write(nfc, "package p\n")
+		symlink(t, dir, fmt.Sprintf("l%03d.go", i), nfd)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	start := time.Now()
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dt := time.Since(start); dt > 5*time.Second {
+		t.Errorf("Diff took %v for %d NFD/NFC symlinks", dt, n)
+	}
+	if len(c.Whole) != 0 {
+		t.Errorf("unexpected whole changes: %v", c.Whole)
+	}
+}
+
+// TestSameInodeHardlinkNFDLinear checks that many hardlinks sharing the same
+// inode with NFC names referenced via NFD symlinks resolve in O(1) per lookup
+// instead of rescanning and re-sorting the inode bucket quadratically.
+func TestSameInodeHardlinkNFDLinear(t *testing.T) {
+	dir, git, write := newRepo(t)
+	write("base.txt", "shared\n")
+	base := filepath.Join(dir, "base.txt")
+	const n = 96
+	for i := range n {
+		nfc := filepath.Join(dir, fmt.Sprintf("caf\u00e9_%02d.txt", i))
+		if err := os.Link(base, nfc); err != nil {
+			t.Skipf("hardlinks unavailable: %v", err)
+		}
+		nfdTarget := fmt.Sprintf("cafe\u0301_%02d.txt", i)
+		if _, err := os.Lstat(filepath.Join(dir, nfdTarget)); err != nil {
+			t.Skip("filesystem does not normalize NFC/NFD")
+		}
+		symlink(t, dir, fmt.Sprintf("hlink_%02d.go", i), nfdTarget)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "hardlinks")
+	start := time.Now()
+	c, err := Diff(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dt := time.Since(start); dt > 5*time.Second {
+		t.Errorf("Diff took %v for %d same-inode NFD hardlinks", dt, n)
+	}
+	if len(c.Whole) != 0 {
+		t.Errorf("unexpected whole changes: %v", c.Whole)
 	}
 }

@@ -95,6 +95,12 @@ func TestLineCommentNotADirective(t *testing.T) {
 		{"indented", "return v[0] ||\n\t//line virtual.go:80\n\t\tv[i]", 3},
 		{"without a line", "return v[0] ||\n//line of reasoning\n\t\tv[i]", 3},
 		{"at column 1", "return v[0] ||\n//line virtual.go:80\n\t\tv[i]", 0},
+		{"at column 1 CRLF", "return v[0] ||\n//line virtual.go:80\r\n\t\tv[i]", 0},
+		{"block comment with CR in filename", "return v[0] || /*line vir\rtual.go:80*/ v[i]", 0},
+		{"line comment with CR in filename", "return v[0] ||\n//line vir\rtual.go:80\n\t\tv[i]", 0},
+		{"block comment with LF in filename", "return v[0] || /*line vir\ntual.go:80*/ v[i]", 0},
+		{"block comment with interior CR", "return v[0] || /*li\rne virtual.go:80*/ v[i]", 3},
+		{"line comment with interior CR", "return v[0] ||\n//li\rne virtual.go:80\n\t\tv[i]", 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			src := strings.Replace(lineDirectiveSrc, "return v[0] || /*line virtual.go:80:1*/ v[i]", c.site, 1)
@@ -110,7 +116,7 @@ func TestLineCommentNotADirective(t *testing.T) {
 			}
 			main := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/p\"\n)\n\nfunc main() {\n\tfmt.Println(p.Where(func() { p.F([]bool{false}, 1) }), p.Where(func() { p.G(nil, 0) }))\n}\n"
 			want, err := buildProgram(t, map[string]string{"p/p.go": src, "main.go": main})()
-			if err != nil || strings.Contains(want, "virtual.go") != (c.mutants == 0) {
+			if err != nil || strings.Contains(want, "tual.go") != (c.mutants == 0) {
 				t.Fatalf("the source: %q, %v", want, err) // the compiler's rule
 			}
 			run := buildProgram(t, map[string]string{"p/p.go": string(res.Out), "main.go": main})

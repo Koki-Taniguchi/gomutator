@@ -106,7 +106,7 @@ func TestTestStates(t *testing.T) {
 				{Rel: "p/a_test.go", SupportHash: w.support, Tests: []instrument.TestFunc{{Name: "TestA", File: "p/a_test.go", Line: 3, Hash: w.testHash}}},
 				{Rel: "p/b_test.go", SupportHash: "s2", Tests: []instrument.TestFunc{{Name: "TestB", File: "p/b_test.go", Line: 5, Hash: "t2"}, {Name: "TestC", File: "p/b_test.go", Line: 9, Hash: "t3"}}},
 			}}
-		return e.testStates("m/p", d, e.externalFiles())
+		return e.testStates("m/p", d, e.externalFiles(), nil)
 	}
 	before := states(base)
 	var names []string

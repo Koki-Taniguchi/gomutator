@@ -75,10 +75,12 @@ func confirmKill(run runs, r *procResult, timeout time.Duration, canceled func()
 		return runVerdict{status: Pending, stop: fmt.Errorf("running %s: %w", bin, again.err)}
 	case !again.timedOut && again.exit == 0:
 		return runVerdict{status: Survived, unconfirmed: true, flaky: r.failed}
+	case again.exit == rtsrc.HitLimitExit:
+		return runVerdict{status: Timeout, reason: ReasonHitLimit}
 	}
-	failed := r
+	failed := again
 	if len(failed.failed) == 0 {
-		failed = again
+		failed = r
 	}
 	if len(failed.failed) == 0 {
 		base := run(false, timeout)

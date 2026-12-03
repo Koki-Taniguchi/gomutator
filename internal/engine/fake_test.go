@@ -596,6 +596,10 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			first := !slices.Contains(f.runs[:len(f.runs)-1], f.runs[len(f.runs)-1])
 			f.mu.Unlock()
 			if first {
+				if entered := getenv("GOMUTATOR_ENTERED"); entered != "" && !f.noRuntime {
+					f.writeEntered(e, rel, m, run, entered)
+					f.note(entered, rtsrc.FailMark+" "+run[0])
+				}
 				_, _ = fmt.Fprintf(w, "--- FAIL: %s (0.00s)\nFAIL\n", run[0])
 				res.exit = 1
 				return res

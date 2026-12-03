@@ -163,6 +163,7 @@ func TestParseArgsErrors(t *testing.T) {
 		{[]string{"-nope"}, exitError, "flag provided but not defined: -nope\nusage: gomutator"},
 		{[]string{"-exclude-mutator", "Nope"}, exitError, `gomutator: -exclude-mutator "Nope": no such mutator (ArithmeticOperator, `},
 		{[]string{"-worker-env", "DB"}, exitError, `gomutator: -worker-env "DB": want NAME=VALUE` + "\n"},
+		{[]string{"-worker-env", "GOMUTATOR_ACTIVE=foo"}, exitError, `gomutator: -worker-env "GOMUTATOR_ACTIVE=foo": GOMUTATOR_* variables are reserved for gomutator` + "\n"},
 		{[]string{"-reporter", "html"}, exitError, `gomutator: unknown reporter "html"` + "\n"},
 	} {
 		var stderr strings.Builder

@@ -186,10 +186,10 @@ func TestShop(t *testing.T) {
 		t.Errorf("sizes covered by %q", got)
 	}
 
-	// The runs that hit a fatal error end before m.Run() writes the test log
-	// out: what they read is not known, and those mutants run again; the
-	// other verdicts are reused, those of runs where a test panicked too
-	// (the test fails, the run goes on).
+	// Runs that hit a fatal error or end at an unrecovered panic stop before
+	// m.Run() writes the test log out (timers/finalizers/callbacks can still
+	// run after DyingMark): they are marked blind and run again; all normal
+	// verdicts are reused.
 	again := run(t, dir, nil)
 	var ran []string
 	for _, m := range again.Mutants {
@@ -198,7 +198,7 @@ func TestShop(t *testing.T) {
 		}
 	}
 	sort.Strings(ran)
-	if want := "(*Counter).N (removed);(*Counter).Next (removed)"; strings.Join(ran, ";") != want {
+	if want := "(*Counter).N (removed);(*Counter).Next (removed);Largest 0;Largest len(sizes)+1;Total sum/Discount(qty);var:sizes []string{}"; strings.Join(ran, ";") != want {
 		t.Errorf("unchanged rerun ran %q", ran)
 	}
 	sameVerdicts(t, again, cold)
@@ -306,14 +306,43 @@ func TestWorkerEnv(t *testing.T) {
 	e := &engine{env: []string{"A=1", "GOFLAGS=-mod=mod"}, goFlags: "-mod=mod", cache: "/c", cfg: Config{WorkerEnv: []string{"TEST_DB_SUFFIX=_w{worker}", "PLAIN=x"}}}
 	got := strings.Join(e.workerEnv(3), " ")
 	// The overlay is added to GOFLAGS, after what the user set.
-	if got != "A=1 GOFLAGS=-mod=mod GOFLAGS=-mod=mod -overlay=/c/overlay.json TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
+	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -overlay=/c/overlay.json GOMUTATOR_WORKER=3" {
 		t.Errorf("env = %s", got)
 	}
 	// GOFLAGS as go env has it, from the configuration file (GOENV) too:
 	// the variable set for the overlay hides the file's.
 	e.env, e.goFlags = []string{"A=1"}, "-tags=blue"
-	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 GOFLAGS=-tags=blue -overlay=/c/overlay.json TEST_DB_SUFFIX=_w3 PLAIN=x GOMUTATOR_WORKER=3" {
+	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -overlay=/c/overlay.json GOMUTATOR_WORKER=3" {
 		t.Errorf("GOFLAGS of the configuration file: env = %s", got)
+	}
+	// GOFLAGS overridden via --worker-env still keeps -overlay appended last,
+	// and a cache directory with spaces is quoted as Go's GOFLAGS parser expects.
+	e.cache = "/tmp/my cache"
+	e.cfg.WorkerEnv = []string{"GOFLAGS=-p=1", "PLAIN=x"}
+	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2" {
+		t.Errorf("worker GOFLAGS with spaces: env = %s", got)
+	}
+	// Case-insensitive Windows env matching: reserved GOMUTATOR_* rejected and
+	// lowercase goflags merged rather than duplicated.
+	if !isReservedWorkerEnv("gomutator_child", true) || isReservedWorkerEnv("gomutator_child", false) {
+		t.Error("isReservedWorkerEnv case sensitivity mismatch")
+	}
+	winEnv := mergeWorkerEnv([]string{"A=1", "goflags=-mod=readonly"}, "-mod=readonly", []string{"GoFlags=-p=1", "X=2"}, "/c/overlay.json", 1, true)
+	if got := strings.Join(winEnv, " "); got != "A=1 X=2 GOFLAGS=-p=1 -overlay=/c/overlay.json GOMUTATOR_WORKER=1" {
+		t.Errorf("Windows case-insensitive GOFLAGS merge: env = %s", got)
+	}
+	if _, ok := quoteGoFlag(`-overlay=/tmp/cache 'with' "all"/overlay.json`); ok {
+		t.Error("quoteGoFlag should report ok=false when path has whitespace and both quote kinds")
+	}
+	// Windows case-insensitive readHashEnv and workerTempFor.
+	if readHashEnv([]string{"ReviewMode=a"}, "REVIEWMODE", true) == readHashEnv([]string{"ReviewMode=b"}, "REVIEWMODE", true) {
+		t.Error("Windows readHashEnv failed to match case-insensitively")
+	}
+	if readHashEnv([]string{"ReviewMode=a"}, "REVIEWMODE", false) != "unset" {
+		t.Error("Unix readHashEnv should stay case-sensitive")
+	}
+	if dirs := workerTempFor([]string{"TMP=/old", "tmp=/new", "gotmpdir=/go"}, true); len(dirs) != 2 || dirs[0] != "/new" || dirs[1] != "/go" {
+		t.Errorf("Windows workerTempFor = %v, want [/new /go]", dirs)
 	}
 }
 
@@ -650,26 +679,26 @@ func TestFloatSitesRun(t *testing.T) {
 }
 
 // TestCompileErrorLeftOut: a site that does not compile is left out and the
-// run goes on. A local variable named true hides the constant a variant is
-// written with. Once the package changes, the site is tried again.
+// run goes on. A local variable named nil hides the predeclared nil that
+// ErrorReturn writes. Once the package changes, the site is tried again.
 func TestCompileErrorLeftOut(t *testing.T) {
 	endToEnd(t)
-	// A local true: the condition set to false compiles, to true it
-	// returns the int (the site's other variants go with it).
+	// A local nil: return err -> return nil fails to compile (int is not
+	// error), while other sites in the function compile and run.
 	dir := module(t, map[string]string{
-		"calc/calc.go":      "package calc\n\nfunc Max(a, b int) int {\n\ttrue := 0\n\t_ = true\n\tif a > b {\n\t\treturn a\n\t}\n\treturn b\n}\n",
-		"calc/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestMax(t *testing.T) {\n\tif Max(3, 2) != 3 || Max(2, 3) != 3 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"calc/calc.go":      "package calc\n\nfunc Check(a, b int, err error) (int, error) {\n\tnil := 0\n\t_ = nil\n\tif a > b {\n\t\treturn a, err\n\t}\n\treturn b, err\n}\n",
+		"calc/calc_test.go": "package calc\n\nimport (\n\t\"errors\"\n\t\"testing\"\n)\n\nfunc TestCheck(t *testing.T) {\n\te := errors.New(\"bad\")\n\tif n, err := Check(3, 2, e); n != 3 || err != e {\n\t\tt.Fatal(n, err)\n\t}\n\tif n, err := Check(2, 3, e); n != 3 || err != e {\n\t\tt.Fatal(n, err)\n\t}\n}\n",
 	})
 	res := run(t, dir, nil)
-	if m := find(t, res, "Max", "ConditionalExpression", "false"); m.Status != CompileError {
-		t.Errorf("a > b -> false: %s, want CompileError", m.Status)
+	if m := find(t, res, "Check", "ErrorReturn", "return a, nil"); m.Status != CompileError {
+		t.Errorf("return a, nil: %s, want CompileError", m.Status)
 	}
-	if m := find(t, res, "Max", "FnValue", "return 0"); m.Status != Killed {
-		t.Errorf("return 0: %s, want Killed", m.Status)
+	if m := find(t, res, "Check", "EqualityOperator", "a <= b"); m.Status != Killed {
+		t.Errorf("a <= b: %s, want Killed", m.Status)
 	}
-	edit(t, filepath.Join(dir, "calc", "calc.go"), "true := 0\n\t_ = true", "n := 0\n\t_ = n")
-	if m := find(t, run(t, dir, nil), "Max", "ConditionalExpression", "false"); m.Status != Killed {
-		t.Errorf("a > b -> false once it compiles: %s, want Killed", m.Status)
+	edit(t, filepath.Join(dir, "calc", "calc.go"), "nil := 0\n\t_ = nil", "n := 0\n\t_ = n")
+	if m := find(t, run(t, dir, nil), "Check", "ErrorReturn", "return a, nil"); m.Status != Killed {
+		t.Errorf("return a, nil once it compiles: %s, want Killed", m.Status)
 	}
 }
 
@@ -1019,7 +1048,9 @@ func TestNamedConstantOfAnotherPackage(t *testing.T) {
 	})
 	res := run(t, dir, nil)
 	for _, repl := range []string{"2", "4"} {
-		if m := find(t, res, "Full", "NamedConstant", repl); m.Status != Killed {
+		// limit is used only in limit.Max, so the hand-applicable replacement
+		// keeps the import referenced.
+		if m := find(t, res, "Full", "NamedConstant", "func() int { if false { _ = limit.Max }; return "+repl+" }()"); m.Status != Killed {
 			t.Errorf("limit.Max -> %s: %s/%s, want Killed", repl, m.Status, m.Reason)
 		}
 	}
@@ -1476,8 +1507,8 @@ func TestPanicInATestReused(t *testing.T) {
 	if m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/calc#TestDiv" {
 		t.Errorf("b != 0: %s, killed by %v", m.Status, m.KilledBy)
 	}
-	if m := find(t, run(t, dir, nil), "Div", "EqualityOperator", "b != 0"); m.Status != Killed || !m.Reused {
-		t.Errorf("b != 0 with nothing changed: %s, reused %v", m.Status, m.Reused)
+	if m := find(t, run(t, dir, nil), "Div", "EqualityOperator", "b != 0"); m.Status != Killed || m.Reused {
+		t.Errorf("b != 0 with nothing changed: %s, reused %v (want Killed, reused false: panic runs are blind)", m.Status, m.Reused)
 	}
 }
 
@@ -1661,11 +1692,12 @@ func TestF(t *testing.T) {
 	panic("same location")
 }
 `})
-		if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
+		serial := func(c *Config) { c.Jobs = 1 }
+		if s := find(t, run(t, dir, serial), "F", "EqualityOperator", "x != 0").Status; s != Killed {
 			t.Fatalf("x != 0: %s, want Killed", s)
 		}
 		edit(t, filepath.Join(dir, "calc", "mode"), "a", "b")
-		if m := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0"); m.Reused {
+		if m := find(t, run(t, dir, serial), "F", "EqualityOperator", "x != 0"); m.Reused {
 			t.Error("x != 0 reused once the mode its runs read changed")
 		}
 	})

@@ -183,6 +183,15 @@ func reset(t *testing.T) {
 	t.Cleanup(func() {
 		Dry, activeFile, activeLocal, hitLimit, noTwin, child, exit, runs = dryWas, activeFileWas, activeLocalWas, hitLimitWas, noTwinWas, childWas, exitWas, runsWas
 		actHits.Store(0)
+		unseen.Store(false)
+		unseenNoted.Store(false)
+		seenTestRoot.Store(0)
+		seenFuzzRoot.Store(0)
+		watchingCount.Store(0)
+		postLogFailed.Store(false)
+		testImportPath = ""
+		testLogPath = ""
+		mainG = 0
 	})
 }
 
@@ -848,8 +857,23 @@ func TestUnseen(t *testing.T) {
 	Ran(0)
 	flushed, flushErr = false, nil
 	Exiting(0)
-	if b, _ := os.ReadFile(path); string(b) != "ran 0\nran -1\nend 2\n" {
+	if b, _ := os.ReadFile(path); string(b) != "ran 0\nunseen\nend 2\n" {
 		t.Errorf("mutant run: %q", b)
+	}
+	// When enteredOut is already open, Unseen writes immediately (before any panic).
+	unseen.Store(false)
+	unseenNoted.Store(false)
+	notes.Store(0)
+	path2 := filepath.Join(t.TempDir(), "entered2")
+	f2, err := os.Create(path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enteredOut = f2
+	t.Cleanup(func() { _ = f2.Close() })
+	Unseen()
+	if b, _ := os.ReadFile(path2); string(b) != UnseenMark+"\n" {
+		t.Errorf("immediate unseen: %q", b)
 	}
 }
 

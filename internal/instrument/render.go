@@ -138,9 +138,9 @@ func (r *renderer) earlyProbes(s *site) {
 			continue
 		}
 		switch v.early {
-		case "true":
+		case "true", "(0 == 0)":
 			r.w("if !"+r.p+"o { %s.I(%d) }; ", r.file, s.first+j)
-		case "false":
+		case "false", "(0 != 0)":
 			r.w("if "+r.p+"o { %s.I(%d) }; ", r.file, s.first+j)
 		}
 	}

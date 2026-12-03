@@ -159,8 +159,13 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 		}
 	}
 	for _, kv := range workerEnv {
-		if !strings.Contains(kv, "=") {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
 			_, _ = fmt.Fprintf(stderr, "gomutator: -worker-env %q: want NAME=VALUE\n", kv)
+			return cfg, opts, exitError, false
+		}
+		if engine.IsReservedWorkerEnv(name) {
+			_, _ = fmt.Fprintf(stderr, "gomutator: -worker-env %q: GOMUTATOR_* variables are reserved for gomutator\n", kv)
 			return cfg, opts, exitError, false
 		}
 	}

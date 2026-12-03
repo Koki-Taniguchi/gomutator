@@ -31,8 +31,8 @@ package rtsrc
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
-	"flag"
 	"io"
 	"os"
 	"reflect"
@@ -87,6 +87,21 @@ const DyingMark = "dying"
 // binary's results). Not in a process the tests started.
 const FailMark = "fail"
 
+// UnseenMark is the line a process writes to GOMUTATOR_ENTERED as soon as it
+// knows m.Run() may be called where Ran does not see it (Unseen, or a second
+// test runner root): written up front so a panic path does not lose it.
+const UnseenMark = "unseen"
+
+// ForeignMark is the line a process writes to GOMUTATOR_ENTERED when a panic
+// leaves a test not launched by m.Run() (e.g. testing.RunTests): its output
+// can name a selected test that actually passed.
+const ForeignMark = "foreign"
+
+// NoLogMark is the line a process writes to GOMUTATOR_ENTERED when flushing
+// post-m.Run() test log reads fails (e.g. read-only or removed testlog file),
+// so the engine never trusts an incomplete earlier prefix of the test log.
+const NoLogMark = "nolog"
+
 var (
 	// Dry is true in the dry run (coverage collection).
 	Dry bool
@@ -129,16 +144,26 @@ var (
 
 	child *os.File // a process the tests started: where its records go
 
-	isChild  bool     // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
-	watching sync.Map // the tests whose failure is noted (watchFailure), until they end
-	panicked sync.Map // the tests a panic left (Recover), until they end
-	dying    sync.Map // the top-level tests a panic in which no cleanup skipped (Recover)
-	// testLog is testing's test log (its deps: Main), which writeTestLog
-	// writes out.
+	isChild       bool         // outside the dry run, a process the tests started (GOMUTATOR_CHILD)
+	watching      sync.Map     // the tests whose failure is noted (watchFailure), until they end
+	watchingCount atomic.Int64 // number of live entries in watching
+	panicked      sync.Map     // the tests a panic left (Recover), until they end
+	dying         sync.Map     // top-level test name -> slash depth of a safe panic (Recover)
+	// testLog is testing's test log (its deps: Main), which writeTestLog and
+	// post-m.Run() logging use.
 	testLog interface {
 		StartTestLog(io.Writer)
 		StopTestLog() error
 	}
+	testImportPath string         // m.deps.ImportPath() from Main, to tell m.Run()'s tests from testing.RunTests
+	testLogPath    string         // fixed at configure() from GOMUTATOR_TESTLOG or os.Args, never via flag.Lookup
+	mainG          int            // goroutine count at Main (before m.Run())
+	seenTestRoot   atomic.Uintptr // root *testing.common of m.Run()'s runTests
+	seenFuzzRoot   atomic.Uintptr // root *testing.common of m.Run()'s runFuzzTests
+	postMu         sync.Mutex
+	postBuf        bytes.Buffer
+	postActive     bool
+	postLogFailed  atomic.Bool
 
 	exit = os.Exit // a variable for the tests
 )
@@ -180,6 +205,12 @@ type entry struct {
 // configure sets the runtime up from the environment (see the package
 // documentation).
 func configure() {
+	if p := os.Getenv("GOMUTATOR_TESTLOG"); p != "" {
+		testLogPath = p
+		_ = os.Unsetenv("GOMUTATOR_TESTLOG")
+	} else {
+		testLogPath = testLogFromArgs(os.Args[1:])
+	}
 	if os.Getenv("GOMUTATOR_MODE") == "dry" {
 		Dry = true
 		epoch.Store(1)
@@ -212,8 +243,13 @@ func configure() {
 		if enteredOut, err = os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
 			enteredOut = nil
 			_ = os.Remove(p) // made by the process that started this one
-		} else if isChild {
-			noteEntered(ChildMark + "\n")
+		} else {
+			if isChild {
+				noteEntered(ChildMark + "\n")
+			}
+			if unseen.Load() && unseenNoted.CompareAndSwap(false, true) {
+				noteEntered(UnseenMark + "\n")
+			}
 		}
 	}
 }
@@ -227,22 +263,51 @@ func noteEntered(s string) {
 	}
 }
 
-// noteEnd writes EndMark as the process ends, after a RanMark with code -1
-// if the test files may call m.Run() where Ran does not see it (Unseen):
-// what such a call read is not known to be in the test log, and the records
-// do not pass for whole.
+// testLogFromArgs parses -test.testlogfile from raw argv without invoking
+// flag.Lookup (which could call a user-wrapped flag.Value.String()).
+func testLogFromArgs(args []string) string {
+	var path string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		a = strings.TrimPrefix(a, "--")
+		a = strings.TrimPrefix(a, "-")
+		if a == "test.testlogfile" && i+1 < len(args) {
+			path = args[i+1]
+			i++
+		} else if v, ok := strings.CutPrefix(a, "test.testlogfile="); ok {
+			path = v
+		}
+	}
+	return path
+}
+
+// noteEnd flushes any post-m.Run() test log reads and writes EndMark as the
+// process ends.
 func noteEnd() {
+	ok := flushPostLog()
+	if !ok {
+		postLogFailed.Store(true)
+	}
 	if enteredOut != nil {
-		if unseen.Load() {
-			noteEntered(RanMark + " -1\n")
+		if !ok {
+			noteEntered(NoLogMark + "\n")
+		}
+		if unseen.Load() && unseenNoted.CompareAndSwap(false, true) {
+			noteEntered(UnseenMark + "\n")
 		}
 		noteEntered(EndMark + " " + strconv.FormatInt(notes.Load(), 10) + "\n")
 	}
 }
 
 // unseen is set when the test files may call m.Run() where Ran does not see
-// it (Unseen).
-var unseen atomic.Bool
+// it (Unseen), or when a second test runner root is seen at runtime.
+var (
+	unseen      atomic.Bool
+	unseenNoted atomic.Bool
+)
 
 // Unseen is called as the binary starts (an init the instrumentation adds
 // to a test file) when its test files may call m.Run() where Ran does not
@@ -251,9 +316,14 @@ var unseen atomic.Bool
 // such a call may be missing from the test log (another *testing.M starts it
 // anew, and testing writes its header once), and testing's own count of the
 // calls cannot be read while one may run: the records never pass for whole,
-// the dry run's say m.Run() ran again (R), a mutant run's have a RanMark of
-// code -1 (noteEnd).
-func Unseen() { unseen.Store(true) }
+// the dry run's say m.Run() ran again (R), and a mutant run notes UnseenMark
+// immediately so even a panic path records it.
+func Unseen() {
+	unseen.Store(true)
+	if enteredOut != nil && unseenNoted.CompareAndSwap(false, true) {
+		noteEntered(UnseenMark + "\n")
+	}
+}
 
 // startChild opens the records file of a process the tests started. If it
 // cannot, or a write to it fails, the records are lost: what only the process
@@ -411,6 +481,9 @@ func Enter(t any) {
 	if !ok {
 		return
 	}
+	if own, root, isFuzz, _ := fromMainRun(t); own {
+		noteRoot(root, isFuzz)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	st := states[t]
@@ -461,24 +534,100 @@ func watchFailure(t any) {
 	if !ok {
 		return
 	}
+	own, root, isFuzz, _ := fromMainRun(t)
+	if !own {
+		return
+	}
+	noteRoot(root, isFuzz)
 	if _, seen := watching.LoadOrStore(t, true); seen {
 		return
 	}
+	watchingCount.Add(1)
 	ft.Cleanup(func() {
 		// The test ends: kept no longer, it goes as without gomutator.
-		defer watching.Delete(t)
-		defer panicked.Delete(t)
-		if _, ok := panicked.Load(t); ok && ft.Skipped() {
+		if _, loaded := watching.LoadAndDelete(t); loaded {
+			watchingCount.Add(-1)
+		}
+		_, wasPanicked := panicked.LoadAndDelete(t)
+		if wasPanicked && ft.Skipped() {
 			noteEntered(AbortMark + " " + name + "\n")
+			dying.Delete(topName(name))
+		} else if ft.Skipped() {
 			dying.Delete(topName(name))
 		}
 		if ft.Failed() {
 			noteEntered(FailMark + " " + name + "\n")
 		}
-		if _, ok := dying.Load(name); ok && writeTestLog() { // name is a top-level test's
+		if depth, ok := dying.Load(name); ok && !ft.Skipped() && !inCleanupPanic() && !unseen.Load() && watchingCount.Load() == 0 && mainG == 1 && runtime.NumGoroutine() <= 2+depth.(int) && writeTestLog() { // name is a top-level test's
 			noteEntered(DyingMark + "\n")
 		}
 	})
+}
+
+// fromMainRun reports whether t is a test or fuzz target launched by m.Run()
+// (rather than by user code calling testing.RunTests or testing.Main), along
+// with the address of its runTests/runFuzzTests root common struct, whether
+// it belongs to a fuzz target, and its exact subtest nesting depth (counting
+// common.parent hops rather than '/' in Name(), since t.Run("a/b", ...) has
+// a slash in a single subtest level).
+func fromMainRun(t any) (own bool, root uintptr, isFuzz bool, depth int) {
+	v := reflect.ValueOf(t)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
+		return true, 0, false, 0
+	}
+	s := v.Elem()
+	if s.FieldByName("fstate").IsValid() { // *testing.F
+		isFuzz = true
+	}
+	c := s.FieldByName("common")
+	if !c.IsValid() || c.Kind() != reflect.Struct {
+		return true, 0, false, 0 // a test fake
+	}
+	hops := 0
+	for {
+		if f := c.FieldByName("inFuzzFn"); f.IsValid() && f.Kind() == reflect.Bool && f.Bool() {
+			isFuzz = true
+		}
+		p := c.FieldByName("parent")
+		if !p.IsValid() || p.Kind() != reflect.Pointer || p.IsNil() {
+			break
+		}
+		hops++
+		c = p.Elem()
+	}
+	if hops > 1 {
+		depth = hops - 1
+	}
+	if c.CanAddr() {
+		root = c.Addr().Pointer()
+	}
+	if isFuzz || testImportPath == "" {
+		return true, root, isFuzz, depth
+	}
+	ip := c.FieldByName("importPath")
+	if !ip.IsValid() || ip.Kind() != reflect.String {
+		return true, root, false, depth
+	}
+	return ip.String() == testImportPath, root, false, depth
+}
+
+// noteRoot records the root common struct of a test run; seeing a second
+// distinct root means runTests (or runFuzzTests) ran more than once (an
+// unseen second m.Run() or testing.MainStart().Run()).
+func noteRoot(root uintptr, isFuzz bool) {
+	if root == 0 {
+		return
+	}
+	slot := &seenTestRoot
+	if isFuzz {
+		slot = &seenFuzzRoot
+	}
+	if slot.Load() == 0 {
+		slot.CompareAndSwap(0, root)
+	}
+	if slot.Load() != root {
+		Unseen()
+	}
 }
 
 // Pause is called right before t.Parallel(): the test stops running until
@@ -498,9 +647,9 @@ func Pause(t any) {
 
 func leave(t any) {
 	mu.Lock()
-	defer mu.Unlock()
 	st := states[t]
 	if st == nil {
+		mu.Unlock()
 		return
 	}
 	if st.active {
@@ -516,6 +665,11 @@ func leave(t any) {
 	}
 	delete(states, t)
 	recompute()
+	flushUnseen := st.top && unseen.Load()
+	mu.Unlock()
+	if flushUnseen && os.Getenv("GOMUTATOR_OUT") != "" {
+		_ = records(false)
+	}
 }
 
 // pruneLeakers forgets tests whose goroutines are gone, judged by the count.
@@ -620,14 +774,16 @@ func Flush(fromDriver bool) {
 }
 
 // Main is called at the start of TestMain (the package's, or the one
-// gomutator adds) with its *testing.M and Driver's report, in a mutant's
-// run: it keeps testing's test log (the M's deps, testdeps.TestDeps, whose
-// methods act on the package's log) for writeTestLog. Not for TestMain
-// called by the tests' code.
+// gomutator adds) with its *testing.M and Driver's report: it keeps testing's
+// test log (the M's deps, testdeps.TestDeps, whose methods act on the
+// package's log) for writeTestLog and post-m.Run() logging, and its import
+// path to tell m.Run()'s tests from testing.RunTests. Not for TestMain called
+// by the tests' code.
 func Main(m any, fromDriver bool) {
-	if !fromDriver || enteredOut == nil || isChild {
+	if !fromDriver || (!Dry && enteredOut == nil) || isChild {
 		return
 	}
+	mainG = runtime.NumGoroutine()
 	v := reflect.ValueOf(m)
 	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
 		return
@@ -638,11 +794,17 @@ func Main(m any, fromDriver bool) {
 	}
 	// A value of its type: one read from an unexported field cannot be
 	// called, and the type's methods use no field of it.
-	if d, ok := reflect.Zero(deps.Elem().Type()).Interface().(interface {
+	z := reflect.Zero(deps.Elem().Type()).Interface()
+	if d, ok := z.(interface {
 		StartTestLog(io.Writer)
 		StopTestLog() error
 	}); ok {
 		testLog = d
+	}
+	if d, ok := z.(interface{ ImportPath() string }); ok {
+		if ip := d.ImportPath(); ip != "" {
+			testImportPath = ip
+		}
 	}
 }
 
@@ -704,6 +866,11 @@ func Recover(t any, fromRunner bool) {
 	if !fromRunner || enteredOut == nil || isChild || !panicking() {
 		return
 	}
+	own, _, _, depth := fromMainRun(t)
+	if !own {
+		noteEntered(ForeignMark + "\n")
+		return
+	}
 	n, ok := t.(interface{ Name() string })
 	if !ok {
 		return
@@ -712,9 +879,87 @@ func Recover(t any, fromRunner bool) {
 	if _, watched := watching.Load(t); !ok || !watched {
 		return
 	}
+	single := singlePanic()
+	v := recover()
+	defer panic(v)
 	panicked.Store(t, struct{}{})
-	dying.Store(topName(name), struct{}{})
+	if single && safePanicValue(v) {
+		dying.Store(topName(name), depth)
+	}
 	noteEntered(PanicMark + " " + name + "\n")
+}
+
+// allCallers returns all program counters on the current goroutine's stack
+// starting skip frames above allCallers, without truncating at a fixed depth.
+func allCallers(skip int) []uintptr {
+	n := 64
+	for {
+		pcs := make([]uintptr, n)
+		got := runtime.Callers(skip+1, pcs)
+		if got < n {
+			return pcs[:got]
+		}
+		n *= 2
+	}
+}
+
+// singlePanic reports whether only one runtime.gopanic frame is active on the
+// current goroutine's stack (ruling out chained panics where an earlier panic
+// value's Error()/String() would still run after DyingMark).
+//
+//go:noinline
+func singlePanic() bool {
+	frames := runtime.CallersFrames(allCallers(2))
+	count := 0
+	for {
+		f, more := frames.Next()
+		if f.Function == "runtime.gopanic" {
+			count++
+			if count > 1 {
+				return false
+			}
+		}
+		if !more {
+			return count == 1
+		}
+	}
+}
+
+// safePanicValue reports whether Go's runtime printing v after DyingMark
+// cannot invoke user code (Error or String methods outside package runtime).
+func safePanicValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	_, isErr := v.(error)
+	_, isStr := v.(interface{ String() string })
+	if !isErr && !isStr {
+		return true
+	}
+	rt := reflect.TypeOf(v)
+	return rt.PkgPath() == "runtime" || rt.Kind() == reflect.Pointer && rt.Elem().PkgPath() == "runtime"
+}
+
+// inCleanupPanic reports whether a cleanup function itself panicked on the way
+// to watchFailure (i.e. runtime.gopanic appears on the stack above
+// testing.tRunner), so testing will format the cleanup panic value after
+// watchFailure returns.
+//
+//go:noinline
+func inCleanupPanic() bool {
+	frames := runtime.CallersFrames(allCallers(2))
+	for {
+		f, more := frames.Next()
+		if f.Function == "runtime.gopanic" {
+			return true
+		}
+		if strings.HasPrefix(f.Function, "testing.tRunner") {
+			return false
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // writeTestLog writes testing's test log out as the binary is about to end
@@ -723,8 +968,7 @@ func Recover(t any, fromRunner bool) {
 // what it reads next is there too, and testing stops it again. It reports
 // whether the file holds what the run read so far.
 func writeTestLog() bool {
-	f := flag.Lookup("test.testlogfile")
-	if testLog == nil || f == nil || f.Value.String() == "" {
+	if testLog == nil || testLogPath == "" {
 		return false
 	}
 	stopped := func() (err error) {
@@ -739,7 +983,7 @@ func writeTestLog() bool {
 		testLog.StartTestLog(io.Discard)
 		return false
 	}
-	out, err := os.OpenFile(f.Value.String(), os.O_WRONLY|os.O_APPEND, 0)
+	out, err := os.OpenFile(testLogPath, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		testLog.StartTestLog(io.Discard)
 		return false
@@ -784,12 +1028,73 @@ func Ran(code int) int {
 	mu.Lock()
 	endExample()
 	runs++
+	first := runs == 1
 	mu.Unlock()
 	_ = records(false) // the process ends as it would; missing records tell
 	if enteredOut != nil {
 		noteEntered(RanMark + " " + strconv.Itoa(code) + "\n")
 	}
+	if first && !isChild && testLog != nil && testLogPath != "" {
+		postMu.Lock()
+		postBuf.Reset()
+		testLog.StartTestLog(&postBuf)
+		postActive = true
+		postMu.Unlock()
+	}
 	return code
+}
+
+// flushPostLog stops post-m.Run() test logging and appends its lines to the
+// startup testLogPath, only if the log file still exists and ends with a
+// newline. Returns false if stopping or appending failed so the caller marks
+// the run's test log incomplete (NoLogMark / R).
+func flushPostLog() bool {
+	postMu.Lock()
+	if !postActive {
+		postMu.Unlock()
+		return true
+	}
+	postActive = false
+	stopOK := true
+	func() {
+		defer func() {
+			if recover() != nil {
+				stopOK = false
+			}
+		}()
+		if err := testLog.StopTestLog(); err != nil {
+			stopOK = false
+		}
+	}()
+	data := append([]byte(nil), postBuf.Bytes()...)
+	postBuf.Reset()
+	postMu.Unlock()
+	if !stopOK {
+		return false
+	}
+	if len(data) == 0 {
+		return true
+	}
+	if testLogPath == "" {
+		return false
+	}
+	out, err := os.OpenFile(testLogPath, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	sz, err := out.Seek(0, io.SeekEnd)
+	if err != nil || sz == 0 {
+		_ = out.Close()
+		return false
+	}
+	var last [1]byte
+	if _, err := out.ReadAt(last[:], sz-1); err != nil || last[0] != '\n' {
+		_ = out.Close()
+		return false
+	}
+	_, werr := out.Write(data)
+	cerr := out.Close()
+	return werr == nil && cerr == nil
 }
 
 // The call of a defer or go statement in the test files takes os.Exit and
@@ -862,8 +1167,9 @@ func flush(path string, provisional bool) error {
 	for i, k := range keys {
 		_, _ = w.WriteString("F " + strconv.Itoa(i) + " " + k + "\n")
 	}
-	if runs > 1 || unseen.Load() {
-		// m.Run() again, or maybe unseen: the test log may miss a call's reads.
+	if runs > 1 || unseen.Load() || postLogFailed.Load() {
+		// m.Run() again, unseen, or post-m.Run() test log append failed: the
+		// test log may miss reads.
 		_, _ = w.WriteString("R\n")
 	}
 	for _, name := range order {

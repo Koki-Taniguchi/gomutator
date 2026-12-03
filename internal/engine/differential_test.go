@@ -177,6 +177,68 @@ func TestOnly(t *testing.T) {
 	}
 }
 `,
+		// TestMain reads post.txt AFTER m.Run() returns while leaving the
+		// exit code unchanged when post.txt is "ok"; editing post.txt to
+		// "strict" turns Post(1)'s x != 0 from Survived to Killed.
+		"post/post.go":  "package post\n\nfunc Post(x int) bool { return x == 0 }\n",
+		"post/post.txt": "ok",
+		"post/post_test.go": `package post
+
+import (
+	"os"
+	"testing"
+)
+
+var sawPost bool
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sawPost {
+		if b, _ := os.ReadFile("post.txt"); string(b) == "strict" {
+			os.Exit(1)
+		}
+	}
+	os.Exit(code)
+}
+
+func TestPost(t *testing.T) {
+	if Post(1) {
+		sawPost = true
+	}
+}
+`,
+		// Normal .go file uses //go:linkname to invoke BenchmarkLink in
+		// link_test.go; editing the benchmark body turns Link(1) from Killed
+		// to Survived.
+		"link/link.go": `package link
+
+import (
+	"testing"
+	_ "unsafe"
+)
+
+//go:linkname callBench example.com/m/link.BenchmarkLink
+func callBench(*testing.B)
+
+func Link(x int) bool { return x == 0 }
+
+func RunBench() { callBench(nil) }
+`,
+		"link/link_test.go": `package link
+
+import "testing"
+
+var linkMode = 1
+
+func BenchmarkLink(b *testing.B) { linkMode = 1 }
+
+func TestLink(t *testing.T) {
+	RunBench()
+	if Link(1) && linkMode == 1 {
+		t.Fatal("linkMode 1")
+	}
+}
+`,
 		"calc/calc.go": `package calc
 
 import (
@@ -380,6 +442,8 @@ func ExampleLines() {
 		{file: "inputs/gate", present: "dir", fn: "C", want: [2]string{Survived, Killed}},
 		{env: "TEMP", a: "a", b: "b", fn: "E", want: [2]string{Killed, Survived}},
 		{file: "garble/g.txt", a: "a", b: "b", fn: "Q", want: [2]string{Killed, Survived}},
+		{file: "post/post.txt", a: "ok", b: "strict", fn: "Post", want: [2]string{Survived, Killed}},
+		{file: "link/link_test.go", a: "{ linkMode = 1 }", b: "{ linkMode = 2 }", fn: "Link", want: [2]string{Killed, Survived}},
 		{file: "calc/perm.txt", modes: [2]os.FileMode{0o644, 0o444}},
 		{file: "calc/d/item", kind: true},
 		{file: "twice/only.txt", a: "a", b: "b"},
@@ -418,11 +482,11 @@ func ExampleLines() {
 			t.Fatal(err)
 		}
 	}
-	// Nothing changed: nothing runs again but twice's mutants (Blind: m.Run()
-	// twice). P's, whose run panics in a test, are whole: the test fails,
-	// and the binary goes on to write its test log.
+	// Nothing changed: nothing runs again except twice's mutants (Blind:
+	// m.Run() twice), garble's (corrupted testlog), and panic's (Blind:
+	// panic-terminated runs cannot rule out timers/finalizers after DyingMark).
 	for _, m := range run(t, dir, nil).Mutants {
-		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && !strings.HasPrefix(m.File, "twice/") && !strings.HasPrefix(m.File, "garble/") {
+		if ran := m.Status == Killed || m.Status == Survived && m.Reason == ""; ran && !m.Reused && !strings.HasPrefix(m.File, "twice/") && !strings.HasPrefix(m.File, "garble/") && m.Func != "P" {
 			t.Errorf("a run with nothing changed ran %s %s %q again", m.Func, m.Mutator, m.Replacement)
 		}
 	}

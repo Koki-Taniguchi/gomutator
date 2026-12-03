@@ -195,8 +195,11 @@ func (c *collector) errorReturn(s *ast.ReturnStmt) {
 		st.ops = append(st.ops, c.operand(r))
 		parts = append(parts, c.text(r))
 	}
-	c.addVariants(st, s, nil, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", "),
-		repl: c.srcOf(s.Pos(), last.Pos()) + "nil" + c.srcOf(last.End(), s.End())})
+	repl := c.srcOf(s.Pos(), last.Pos()) + "nil" + c.srcOf(last.End(), s.End())
+	if c.dropsOnlyUse(last, nil) {
+		repl = "if " + c.boolLit(s.Pos(), false) + " { _ = " + code(c.src(last)) + " }; " + repl
+	}
+	c.addVariants(st, s, nil, variant{mutator: "ErrorReturn", display: "return " + strings.Join(append(parts, "nil"), ", "), repl: repl})
 }
 
 // numberVariants moves an integer literal by one, within its type, except
@@ -258,8 +261,8 @@ func (c *collector) namedConstant(e ast.Expr, obj *types.Const, tv types.TypeAnd
 		}
 		vs = []variant{{display: to, text: to}}
 	case constant.Bool:
-		to := strconv.FormatBool(!constant.BoolVal(tv.Value))
-		vs = []variant{{display: to, text: to}}
+		val := !constant.BoolVal(tv.Value)
+		vs = []variant{{display: strconv.FormatBool(val), text: c.boolLit(e.Pos(), val)}}
 	}
 	for i := range vs {
 		vs[i].mutator = "NamedConstant"

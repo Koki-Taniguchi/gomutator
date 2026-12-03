@@ -116,11 +116,11 @@
 116 75:37-75:38 Kinds NumberLiteral "1" -> "0"
 115 75:37-75:38 Kinds NumberLiteral "1" -> "2"
 117 76:16-76:19 Kinds StringLiteral "\"k\"" -> "\"\""
-121 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "true" weak
+121 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "func() bool { if false { _ = !ok&&u>>2!=0 }; return true }()" weak
 123 76:22-76:25 Kinds BooleanLiteral "!ok" -> "ok" weak
 119 76:22-76:38 Kinds LogicalOperator "!ok && u>>2 != 0" -> "!ok" weak
-122 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "false" weak
-120 76:22-76:38 Kinds LogicalOperator "!ok && u>>2 != 0" -> "u>>2 != 0" weak
+122 76:22-76:38 Kinds ConditionalExpression "!ok && u>>2 != 0" -> "func() bool { if false { _ = !ok&&u>>2!=0 }; return false }()" weak
+120 76:22-76:38 Kinds LogicalOperator "!ok && u>>2 != 0" -> "func() bool { if false { _ = !ok&&u>>2!=0 }; return u>>2 != 0 }()" weak
 118 76:22-76:38 Kinds LogicalOperator "!ok && u>>2 != 0" -> "!ok || u>>2 != 0" weak
 124 76:29-76:38 Kinds EqualityOperator "u>>2 != 0" -> "u>>2 == 0" weak
 125 76:29-76:33 Kinds BitwiseOperator "u>>2" -> "u<<2" weak

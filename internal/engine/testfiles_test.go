@@ -20,7 +20,7 @@ func TestTestStatesUses(t *testing.T) {
 				Bodies: map[string]string{"TestF": "t"}, Uses: []string{"BenchmarkHelper"}},
 			{Rel: "p/b_test.go", SupportHash: "s", Bodies: map[string]string{"BenchmarkHelper": used, "BenchmarkUnused": unused}},
 		}}
-		return e.testStates("m/p", d, nil)[0].Hash
+		return e.testStates("m/p", d, nil, nil)[0].Hash
 	}
 	base := hash("h1", "u1")
 	if hash("h2", "u1") == base || hash("h1", "u2") != base {
@@ -58,7 +58,7 @@ func TestTestStatesFiles(t *testing.T) {
 			files[1] = mergeResults(files[1], moved)
 		}
 		d := &pkgData{list: &listPkg{Dir: "/m/p"}, testFiles: files}
-		return e.testStates("m/p", d, nil)
+		return e.testStates("m/p", d, nil, nil)
 	}
 	base := world{"p/a_test.go", "h1", "h2", "i1", "x1", false}
 	before := states(base)

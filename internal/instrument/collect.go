@@ -126,11 +126,14 @@ type collector struct {
 	parents   []ast.Node
 	names     map[string]int
 
-	feedsLog map[ast.Stmt]bool   // statements of the current function that only feed logging
-	skip     map[ast.Node]bool   // expressions not to mutate
-	terminal map[ast.Stmt]bool   // statements that must stay terminating (terminalStmts)
-	fnSig    *types.Signature    // the function being walked, nil in a variable's initializer
-	valued   map[*types.Var]bool // the package's variables declared with a value (packageVar)
+	feedsLog   map[ast.Stmt]bool   // statements of the current function that only feed logging
+	skip       map[ast.Node]bool   // expressions not to mutate
+	terminal   map[ast.Stmt]bool   // statements that must stay terminating (terminalStmts)
+	fnSig      *types.Signature    // the function being walked, nil in a variable's initializer
+	valued     map[*types.Var]bool // the package's variables declared with a value (packageVar)
+	usesReady  bool
+	singleUses []int
+	multiUses  []multiUseObj
 }
 
 func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
@@ -663,7 +666,7 @@ func (c *collector) holdsLineDirective(start, end int) bool {
 		c.lineDirs = []int{} // none: looked for
 		for _, g := range c.file.AST.Comments {
 			for _, cm := range g.List {
-				if off := c.fileOff(cm.Pos()); lineDirective(c.file.Src, off, cm.Text) {
+				if off := c.fileOff(cm.Pos()); lineDirective(c.file.Src, off) {
 					c.lineDirs = append(c.lineDirs, off)
 				}
 			}
@@ -673,25 +676,50 @@ func (c *collector) holdsLineDirective(start, end int) bool {
 	return i < len(c.lineDirs) && c.lineDirs[i] < end
 }
 
-// lineDirective reports whether comment text, at offset off of src, is a
-// line directive as the compiler reads one (cmd/compile/internal/syntax's
-// parser, go/scanner): a //line one where its line starts (column 1), a
-// /*line*/ one anywhere, ending in :line or :line:col. Another is a comment
-// that moves nothing: //line written after code, or indented.
-func lineDirective(src []byte, off int, text string) bool {
-	var rest string
+// lineDirective reports whether the raw comment starting at src[off:] is a
+// line directive as Go's compiler reads it (cmd/compile/internal/syntax's
+// scanner.go and parser.go updateBase): raw bytes must begin with "//line "
+// at column 1 or "/*line " anywhere (never "/*li\rne ...*/"), scanning raw
+// src rather than ast.Comment.End() (which drops CRs), and allowing CR/LF
+// inside the filename before the final :line or :line:col.
+func lineDirective(src []byte, off int) bool {
+	if off < 0 || off >= len(src) {
+		return false
+	}
+	s := src[off:]
+	var rest []byte
 	switch {
-	case strings.HasPrefix(text, "//line "):
+	case bytes.HasPrefix(s, []byte("//line ")):
 		if off > 0 && src[off-1] != '\n' {
 			return false
 		}
-		rest = text[len("//line "):]
-	case strings.HasPrefix(text, "/*line "):
-		rest = strings.TrimSuffix(text[len("/*line "):], "*/")
+		if nl := bytes.IndexByte(s, '\n'); nl >= 0 {
+			s = s[:nl]
+		}
+		rest = bytes.TrimSuffix(s[len("//line "):], []byte("\r"))
+	case bytes.HasPrefix(s, []byte("/*line ")):
+		idx := bytes.Index(s[2:], []byte("*/"))
+		if idx < 0 {
+			return false
+		}
+		rest = s[len("/*line ") : 2+idx]
 	default:
 		return false
 	}
-	return strings.Contains(rest, ":")
+	colon := bytes.LastIndexByte(rest, ':')
+	if colon < 0 {
+		return false
+	}
+	digits := rest[colon+1:]
+	if len(digits) == 0 {
+		return false
+	}
+	for _, b := range digits {
+		if b < '0' || b > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // text returns n's source with runs of white space collapsed.
@@ -1085,9 +1113,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 			s.mayPanic = !c.panicFree(x.Y) || !c.panicFree(x.X)
 			vs = append(vs,
 				variant{mutator: "LogicalOperator", display: c.text(x.X) + " " + to.String() + " " + c.text(x.Y), repl: c.swapRepl(x, to), op: to, weak: weak},
-				variant{mutator: "LogicalOperator", display: c.text(x.X), repl: c.aloneRepl(x, false), drop: true, weak: weak})
+				variant{mutator: "LogicalOperator", display: c.text(x.X), drop: true, weak: weak})
 			if !same || !c.panicFree(x.X) && c.multiline(x) { // a && a: the same program
-				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), repl: c.aloneRepl(x, true), right: true, weak: weak && c.sideEffectFree(x.X)})
+				vs = append(vs, variant{mutator: "LogicalOperator", display: c.text(x.Y), right: true, weak: weak && c.sideEffectFree(x.X)})
 			}
 			break
 		}
@@ -1136,7 +1164,7 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		if x.Op == token.NOT {
 			mut = "BooleanLiteral"
 		}
-		vs = append(vs, variant{mutator: mut, display: c.text(x.X), repl: c.keptRepl(x, x.X), drop: true, weak: true})
+		vs = append(vs, variant{mutator: mut, display: c.text(x.X), drop: true, weak: true})
 	case *ast.CallExpr:
 		s, vs = c.callSite(x)
 	case *ast.CompositeLit:
@@ -1154,9 +1182,9 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		// decide nothing if it has side effects.
 		weak := c.sideEffectFree(e)
 		if cond == condIf {
-			vs = append(vs, variant{mutator: "ConditionalExpression", display: "true", repl: c.valueRepl(e, "true"), early: "true", weak: weak})
+			vs = append(vs, variant{mutator: "ConditionalExpression", display: "true", early: c.boolLit(e.Pos(), true), weak: weak})
 		}
-		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", repl: c.valueRepl(e, "false"), early: "false", weak: weak})
+		vs = append(vs, variant{mutator: "ConditionalExpression", display: "false", early: c.boolLit(e.Pos(), false), weak: weak})
 	}
 	if len(vs) == 0 { // or s is nil
 		return
@@ -1171,6 +1199,24 @@ func (c *collector) expr(e ast.Expr, tv types.TypeAndValue) {
 		return
 	}
 	s.typ = typ
+	canName := len(needs) == 0
+	for i := range vs {
+		if vs[i].repl != "" {
+			continue
+		}
+		switch {
+		case vs[i].early != "":
+			vs[i].repl = c.valueRepl(e, vs[i].early, tv.Type, typ, canName)
+		case s.kind == skLogical && vs[i].drop:
+			vs[i].repl = c.aloneRepl(e.(*ast.BinaryExpr), false, tv, typ, canName)
+		case s.kind == skLogical && vs[i].right:
+			vs[i].repl = c.aloneRepl(e.(*ast.BinaryExpr), true, tv, typ, canName)
+		case s.kind == skUnary && vs[i].drop:
+			vs[i].repl = c.keptRepl(e, e.(*ast.UnaryExpr).X, typ, canName)
+		case s.kind == skCall && vs[i].drop:
+			vs[i].repl = c.keptRepl(e, e.(*ast.CallExpr).Args[0], typ, canName)
+		}
+	}
 	c.addVariants(s, e, needs, vs...)
 }
 
@@ -1199,7 +1245,7 @@ func (c *collector) compositeLit(x *ast.CompositeLit, tv types.TypeAndValue) {
 	s := c.newSite(skLiteral, x)
 	s.typ = typ
 	// The type as typeExpr writes it: [...]T{a, b} is a [2]T.
-	c.addVariants(s, x, needs, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}", repl: c.emptyRepl(x, tv.Type)})
+	c.addVariants(s, x, needs, variant{mutator: "CompositeLiteral", display: typ + "{}", text: typ + "{}", repl: c.emptyRepl(x, tv.Type, typ, len(needs) == 0)})
 }
 
 // zeroElements reports whether x, of a struct or an array type t, gives its
@@ -1443,7 +1489,7 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 				weak = weak && c.sideEffectFree(x.Args[1])
 				mayPanic = !c.panicFree(x.Args[1])
 			}
-			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), repl: c.keptRepl(x, x.Args[0]), drop: true, weak: weak})
+			vs = append(vs, variant{mutator: "MethodExpression", display: c.text(x.Args[0]), drop: true, weak: weak})
 		}
 	}
 	if len(vs) == 0 {
@@ -1486,8 +1532,9 @@ func (c *collector) literal(e ast.Expr, tv types.TypeAndValue) {
 	}
 	s := c.newSite(skLiteral, e)
 	s.typ = typ
+	canName := len(needs) == 0
 	for i := range vs {
-		vs[i].repl = c.valueRepl(e, vs[i].text)
+		vs[i].repl = c.valueRepl(e, vs[i].text, tv.Type, typ, canName)
 	}
 	c.addVariants(s, e, needs, vs...)
 }
@@ -1522,11 +1569,9 @@ func (c *collector) literalVariants(e ast.Expr, tv types.TypeAndValue) []variant
 		if !ok || (x.Name != "true" && x.Name != "false") {
 			return nil
 		}
-		to := "true"
-		if x.Name == "true" {
-			to = "false"
-		}
-		return []variant{{mutator: "BooleanLiteral", display: to, text: to}}
+		val := x.Name != "true"
+		disp := strconv.FormatBool(val)
+		return []variant{{mutator: "BooleanLiteral", display: disp, text: c.boolLit(e.Pos(), val)}}
 	case *ast.SelectorExpr:
 		if obj, ok := c.info.Uses[x.Sel].(*types.Const); ok {
 			return c.namedConstant(e, obj, tv)

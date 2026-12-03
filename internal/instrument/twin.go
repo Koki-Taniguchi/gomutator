@@ -18,7 +18,7 @@ func (c *collector) fastPaths(live []*site) string {
 	// before it: in a file with line directives, not the original's.
 	for _, g := range c.file.AST.Comments {
 		for _, cm := range g.List {
-			if lineDirective(c.file.Src, c.fileOff(cm.Pos()), cm.Text) {
+			if lineDirective(c.file.Src, c.fileOff(cm.Pos())) {
 				return ""
 			}
 		}
@@ -167,6 +167,9 @@ func framesSeen(pkg *Package) map[types.Object]bool {
 				if call, ok := n.(*ast.CallExpr); ok && callsValue(pkg.Info, call) {
 					mark(fn)
 				}
+				if rs, ok := n.(*ast.RangeStmt); ok && rangesFunc(pkg.Info, rs.X) && callsValueExpr(pkg.Info, rs.X) {
+					mark(fn)
+				}
 				id, _ := n.(*ast.Ident)
 				g, ok := pkg.Info.Uses[id].(*types.Func)
 				switch {
@@ -211,7 +214,11 @@ func callee(fun ast.Expr) *ast.Ident {
 // interface's method, or what reflect's Call calls. Not a function or a
 // concrete method by name, a function literal, a conversion or a builtin.
 func callsValue(info *types.Info, call *ast.CallExpr) bool {
-	fun := ast.Unparen(call.Fun)
+	return callsValueExpr(info, call.Fun)
+}
+
+func callsValueExpr(info *types.Info, fun ast.Expr) bool {
+	fun = ast.Unparen(fun)
 	if tv := info.Types[fun]; tv.IsType() || tv.IsBuiltin() {
 		return false
 	}
@@ -227,6 +234,29 @@ func callsValue(info *types.Info, call *ast.CallExpr) bool {
 	}
 	if f.Pkg() != nil && f.Pkg().Path() == "reflect" && (f.Name() == "Call" || f.Name() == "CallSlice") {
 		return true
+	}
+	return false
+}
+
+// rangesFunc reports whether x in a range statement has a function type (or a
+// type parameter whose type set includes one), so ranging over it invokes x.
+func rangesFunc(info *types.Info, x ast.Expr) bool {
+	t := info.TypeOf(x)
+	if t == nil {
+		return false
+	}
+	if _, ok := t.Underlying().(*types.Signature); ok {
+		return true
+	}
+	if tp, ok := types.Unalias(t).(*types.TypeParam); ok {
+		if iface, ok := tp.Constraint().Underlying().(*types.Interface); ok {
+			s := typeSetOf(iface, typeSets{})
+			for _, tm := range s.terms {
+				if _, ok := tm.typ.Underlying().(*types.Signature); ok {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }

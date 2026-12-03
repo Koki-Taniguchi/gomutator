@@ -10,9 +10,12 @@ branches no test can reach. Each one is justified here.
   it: `window_take` shows it is the same queue.
 * `InstrumentTestFile` writes its insertions in order without skipping one
   that falls inside a replaced range: there is none (`apply_no_overlap`).
-  The only replacement is the `os.Exit(` of a deferred `os.Exit(...)`, and
-  insertions go at function bodies, around `t.Parallel()`, and around the
-  argument of `os.Exit` and the call `m.Run()`: none inside that text.
+  The only non-empty replacements rename a blank `_` parameter (on a test,
+  fuzz target, or `TestMain`), while naming a parameterless `*testing.T` /
+  `*testing.M` and adding hooks at function bodies, around `t.Parallel()`,
+  around the callee of deferred/`go` `os.Exit` and `m.Run`, and around the
+  argument of `os.Exit` and the call `m.Run()` are zero-width insertions:
+  none falls inside a replaced `_` range.
 * `nameable` in `typename.go` walks a type without a set of the types seen:
   a type refers to itself only through a name, where the walk ends, so the
   walk is over a tree; a set of the types seen would change nothing

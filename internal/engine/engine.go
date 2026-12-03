@@ -42,7 +42,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "23" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered; 13: failures to read by their kind (errno), cgo's and the runtime's settings in the key; 14: recover by its type, strict comparability as go/types, no sites around line directives, operand roles apart from replacements; 15: //go:build lines hashed, wrappers in the runtime, m.Run counted by testing.M, tests used as helpers in the support hash; 16: failures from the runtime's records, test logs checked whole, temporary directories by worker, reads through a link and .. as named; 17: panics in tests as go test has them, recovered in a run for the records only, marks apart from file keys; 18: GOFLAGS, go.work, GOROOT and the zone as go and the tests have them, a link's stat error, tests by their declarations' files, one for a name, //go:linkname, bodies hidden by locals, Recover in parenthesized literals; 19: m.Run() unseen decided from the test files (Unseen), not testing.M's count, os.Exit and m.Run values as they are, records final only as main.main gets TestMain's return; 20: runs without -test.failfast once TestMain may have hidden a failure, tests forgotten as they end; 21: no copies of functions that call function values or methods through interfaces, nor of their callers; line directives as the compiler has them; replacements that apply; 22: no run for the records of a panic, the test log written out as go test is about to end at it (DyingMark); 23: reads of .. paths as named, chdir as stat, TMP and TEMP kept, logs go test's cache rejects not whole; killers of the selected tests from the records before m.Run() returned, examples run alone, tests run whole
+const cacheRev = "27" // 1 ("0.1.0"): the version in the cache key until 0.1.0; 2: verdicts hold the functions their runs entered; 3: as they are entered, and what the runs read; 4: mutants that shared a key, function hashes with semicolons; 5: complete runs known from m.Run()'s code, not from PASS/FAIL; 6: one revision for all (the instrumentation's went from 2 to 26); 7: directories read by their entries' kinds and whether they can be read, special files in testdata by their kind; 8: the files besides Go of every package, cgo files of the uninstrumented ones; 9: files with directives by their bytes, alike keys with roles, m.Run and os.Exit wrapped however called, operands on their lines, TestMain(*testing.T) a test, names by their scope, Flush provisional in a test; 10: comparable in type sets, readers named in tests, function copies in scope hashes; 11: the end mark's line break, runs with no test log blind, the killer among the selected tests, the last; 12: panics in tests recovered; 13: failures to read by their kind (errno), cgo's and the runtime's settings in the key; 14: recover by its type, strict comparability as go/types, no sites around line directives, operand roles apart from replacements; 15: //go:build lines hashed, wrappers in the runtime, m.Run counted by testing.M, tests used as helpers in the support hash; 16: failures from the runtime's records, test logs checked whole, temporary directories by worker, reads through a link and .. as named; 17: panics in tests as go test has them, recovered in a run for the records only, marks apart from file keys; 18: GOFLAGS, go.work, GOROOT and the zone as go and the tests have them, a link's stat error, tests by their declarations' files, one for a name, //go:linkname, bodies hidden by locals, Recover in parenthesized literals; 19: m.Run() unseen decided from the test files (Unseen), not testing.M's count, os.Exit and m.Run values as they are, records final only as main.main gets TestMain's return; 20: runs without -test.failfast once TestMain may have hidden a failure, tests forgotten as they end; 21: no copies of functions that call function values or methods through interfaces, nor of their callers; line directives as the compiler has them; replacements that apply; 22: no run for the records of a panic, the test log written out as go test is about to end at it (DyingMark); 23: reads of .. paths as named, chdir as stat, TMP and TEMP kept, logs go test's cache rejects not whole; killers of the selected tests from the records before m.Run() returned, examples run alone, tests run whole; 24: UnseenMark/ForeignMark/fromMainRun, post-m.Run() testlog, opaque TestMain whole without failfast, range-over-func twins, non-test //go:linkname, GOWORK path & quoted GOFLAGS, raw lineDirective, replacement typing/precedence/uses; 25: panic runs blind, omit -test.run when all tests selected, flag/os.Args/RunTests opaque, vendor content hash, shared-state & coverage-drop whole dry run, Example predecessor WholePkgs, CR/BOM linkname, deterministic temp overlay env:GOFLAGS, Windows env readHash/workerTemp; 26: ForTest test-only mutable dep hashing & scanning, explicit --worker-env=GOFLAGS read tracking & worker-dependent GOFLAGS Blind, no-space quoted GOFLAGS; 27: Main/workspace ForTest mutable dep tracking, -j 1 to -j 2 worker GOFLAGS target check, lastWorkerGoFlags override, absolute build-cache path in hashLocalDeps
 
 // Config is the configuration of a run.
 type Config struct {
@@ -164,43 +164,60 @@ type pkgData struct {
 	// which the runtime's records, lines naming files, cannot hold: the
 	// package is left as it is.
 	lineBreak bool
+	// opaqueMain: TestMain is not simply os.Exit(m.Run()), m.Run() may be
+	// called unseen, or the package may observe -test.run / -test.failfast or
+	// run inner tests via testing.RunTests, so runs go without -test.failfast
+	// and without -test.run (all tests).
+	opaqueMain bool
+	// noFailfast: tests or TestMain may inspect failfast, or opaqueMain is set.
+	noFailfast bool
+	// sharedState: package or test files declare a package-level var or import
+	// os/io/fs/syscall, so incremental dry runs run the whole binary to avoid
+	// missing state set by earlier tests.
+	sharedState bool
+	// hasPkgVar: package or test files declare a non-blank package-level var,
+	// so tests in the binary may depend on earlier tests' in-process state and
+	// mutant runs execute the package's tests together in source order.
+	hasPkgVar bool
 }
 
 type engine struct {
-	cfg       Config
-	root      string
-	modPath   string
-	goVersion string
-	buildEnv  []string // NAME=value of buildEnv and runtimeEnv, for envHash
-	goFlags   string   // GOFLAGS as go env has it: the environment's, or its configuration file's
-	modGo     string
-	env       []string
-	cache     string
-	cacheLock *os.File // held while the run uses cache (lockFile)
-	envHash   string
-	rtImport  string
-	snap      *Snapshot
-	next      *Snapshot
-	pkgs      map[string]*pkgData // main-module packages by import path
-	order     []string            // sorted import paths of pkgs
-	disabled  map[string]bool     // mutant keys that failed to compile
-	accepted  map[string]string   // mutant key -> why it is accepted as equivalent
-	overlay   map[string]string
-	result    *Result
-	log       io.Writer
-	scopeHash map[string]string // scope key -> hash
-	scopes    map[string]instrument.Scope
-	testWords map[string]map[string]bool // import path -> identifiers in its test files
-	modOf     map[string]string          // import path of a non-main package -> its module (moduleOf)
-	localDeps []*listPkg                 // packages of modules replaced by a directory
-	testDeps  map[string][]string        // import path -> the packages linked into its test binary
-	goroot    string
-	modCache  string
-	fileByRel map[string]*FileState
-	affected  map[string]bool   // test ids whose coverage was re-collected
-	bins      map[string]string // import path -> test binary
-	hits      map[string]int64  // mutant key -> dry run evaluations
-	processes atomic.Int64      // test binaries started
+	cfg            Config
+	root           string
+	modPath        string
+	goVersion      string
+	buildEnv       []string // NAME=value of buildEnv and runtimeEnv, for envHash
+	goFlags        string   // GOFLAGS as go env has it: the environment's, or its configuration file's
+	modGo          string
+	env            []string
+	cache          string
+	cacheLock      *os.File // held while the run uses cache (lockFile)
+	envHash        string
+	rtImport       string
+	snap           *Snapshot
+	next           *Snapshot
+	pkgs           map[string]*pkgData // main-module packages by import path
+	order          []string            // sorted import paths of pkgs
+	disabled       map[string]bool     // mutant keys that failed to compile
+	accepted       map[string]string   // mutant key -> why it is accepted as equivalent
+	overlay        map[string]string
+	result         *Result
+	log            io.Writer
+	scopeHash      map[string]string // scope key -> hash
+	scopes         map[string]instrument.Scope
+	testWords      map[string]map[string]bool // import path -> identifiers in its test files
+	modOf          map[string]string          // import path of a non-main package -> its module (moduleOf)
+	localDeps      []*listPkg                 // packages of modules replaced by a directory
+	nonStdDeps     []*listPkg                 // all linked non-standard non-main packages (including vendor & module cache)
+	goFlagsOverlay string                     // temp quoteable overlay path for GOFLAGS when cache path cannot be quoted
+	testDeps       map[string][]string        // import path -> the packages linked into its test binary
+	goroot         string
+	modCache       string
+	fileByRel      map[string]*FileState
+	affected       map[string]bool   // test ids whose coverage was re-collected
+	bins           map[string]string // import path -> test binary
+	hits           map[string]int64  // mutant key -> dry run evaluations
+	processes      atomic.Int64      // test binaries started
 
 	reusedSet, ranSet, decidedSet  map[string]bool
 	serialAll                      map[string]bool // binaries whose mutants never overlap
@@ -215,6 +232,7 @@ type engine struct {
 	baselines                      map[string]*baselineRun // package and filter -> run without a mutant
 	twinChecks                     map[string]*twinCheck   // package and test -> did the copies fail it
 	noTwin                         map[string]bool         // binaries that run without the copies
+	noFailfast                     map[string]bool         // binaries whose tests observe -test.failfast
 	unconfirmed                    atomic.Int64            // failing runs that passed when run again
 	flaky                          map[string]bool         // the tests that failed in them (under mu)
 	slowdowns                      []float64               // sorted slowdowns of passing runs against the dry run
@@ -251,10 +269,14 @@ func newEngine(cfg Config) *engine {
 	}
 	// The runtime's variables are set for each run; inherited ones (gomutator
 	// run by a test under gomutator) would reach every test binary.
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GOMUTATOR_") })
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return IsReservedWorkerEnv(name)
+	})
 	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
 		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{},
-		runBin: runProcess, diff: gitdiff.Diff, importer: gcImporter}
+		noFailfast: map[string]bool{},
+		runBin:     runProcess, diff: gitdiff.Diff, importer: gcImporter}
 	e.goRun = e.execGo
 	return e
 }
@@ -267,7 +289,12 @@ func (e *engine) logf(format string, args ...any) {
 // holds the cache.
 func (e *engine) run(ctx context.Context) (*Result, error) {
 	start := time.Now()
-	defer func() { _ = e.cacheLock.Close() }() // lets go of the lock (nil: none taken)
+	defer func() {
+		if e.goFlagsOverlay != "" {
+			_ = os.Remove(e.goFlagsOverlay)
+		}
+		_ = e.cacheLock.Close() // lets go of the lock (nil: none taken)
+	}()
 	res, err := e.decide(ctx)
 	if err != nil {
 		return nil, err
@@ -417,8 +444,37 @@ func (e *engine) saveSnapshot() {
 	}
 }
 
+// IsReservedWorkerEnv reports whether name is a reserved GOMUTATOR_* variable
+// (matched case-insensitively on Windows, where environment lookup folds case).
+func IsReservedWorkerEnv(name string) bool {
+	return isReservedWorkerEnv(name, runtime.GOOS == "windows")
+}
+
+func isReservedWorkerEnv(name string, caseInsensitive bool) bool {
+	if caseInsensitive {
+		return len(name) >= len("GOMUTATOR_") && strings.EqualFold(name[:len("GOMUTATOR_")], "GOMUTATOR_")
+	}
+	return strings.HasPrefix(name, "GOMUTATOR_")
+}
+
+func envNameEqual(a, b string, caseInsensitive bool) bool {
+	if caseInsensitive {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // discover finds the module and the packages to mutate and test.
 func (e *engine) discover(ctx context.Context) error {
+	for _, kv := range e.cfg.WorkerEnv {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return fmt.Errorf("worker-env %q: want NAME=VALUE", kv)
+		}
+		if IsReservedWorkerEnv(name) {
+			return fmt.Errorf("worker-env %q: GOMUTATOR_* variables are reserved for gomutator", kv)
+		}
+	}
 	abs, err := filepath.Abs(e.cfg.Dir) // "": the working directory
 	if err != nil {
 		return err
@@ -441,7 +497,9 @@ func (e *engine) discover(ctx context.Context) error {
 	}
 	// What runtime.GOROOT gives the tests: the environment's GOROOT, which go
 	// env has as it is, else the go command's, built into the binary.
-	e.buildEnv = append(e.buildEnv, "GOROOT="+e.goroot)
+	// GOWORK's effective path is hashed along with its content (goWork below),
+	// so tests that inspect go env GOWORK see workspace path changes.
+	e.buildEnv = append(e.buildEnv, "GOROOT="+e.goroot, "GOWORK="+goEnv["GOWORK"])
 	for _, name := range runtimeEnv {
 		if v, ok := os.LookupEnv(name); ok {
 			e.buildEnv = append(e.buildEnv, name+"="+v)
@@ -508,7 +566,11 @@ func (e *engine) discover(ctx context.Context) error {
 	if w := goEnv["GOWORK"]; w != "" && w != "off" {
 		goWork, _ = os.ReadFile(w)
 	}
-	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, strings.Join(e.buildEnv, "\x00"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00"), strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
+	workerGoFlagsScope := ""
+	if val, ok := lastWorkerGoFlags(e.cfg.WorkerEnv, runtime.GOOS == "windows"); ok && strings.Contains(val, "{worker}") && e.cfg.Jobs > 1 {
+		workerGoFlagsScope = "multi-worker-goflags"
+	}
+	e.envHash = envHash([]string{e.goVersion, runtime.GOOS, runtime.GOARCH, strings.Join(e.buildEnv, "\x00"), e.cfg.Tags, e.cfg.CacheKey, strings.Join(e.cfg.WorkerEnv, "\x00") + workerGoFlagsScope, strconv.Itoa(e.cfg.TestCPU)}, e.cfg.Short, b, goWork)
 	e.snap = newSnapshot()
 	if !e.cfg.NoCache {
 		e.snap = cachedSnapshot(loadSnapshot(filepath.Join(e.cache, "snapshot.json")), e.envHash)
@@ -518,17 +580,60 @@ func (e *engine) discover(ctx context.Context) error {
 	return e.hashLocalDeps()
 }
 
-// hashLocalDeps adds to the module of each package of a module replaced by a
-// directory the hash of the package's files: it has no version that changes
-// with them. Every file of its directory counts (assembly, C, headers, files
-// of other build tags), and the files it embeds.
+// isMutableDep reports whether a non-main dependency package lives in a
+// mutable directory outside the read-only module cache (a local replace, a
+// vendored package, or a sibling workspace module), so its files must be
+// hashed into modOf for both hashInputs and per-binary fingerprints.
+func (e *engine) isMutableDep(p *listPkg) bool {
+	if p.Module != nil && p.Module.Replace != nil && p.Module.Replace.Version == "" {
+		return true
+	}
+	if p.Dir == "" {
+		return false
+	}
+	if withinDir(p.Dir, filepath.Join(e.root, "vendor")) {
+		return true
+	}
+	return e.modCache != "" && !withinDir(p.Dir, e.modCache)
+}
+
+func withinDir(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = r
+	}
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		path = r
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// hashLocalDeps adds to the module of each mutable dependency package (local
+// replace, vendored package, or sibling workspace module) the hash of its
+// files: it has no immutable version that changes with edits. Every file of
+// its directory counts (assembly, C, headers, files of other build tags), and
+// the files it embeds.
 func (e *engine) hashLocalDeps() error {
 	for _, p := range e.localDeps {
+		if p.Dir == "" {
+			continue
+		}
 		ents, err := os.ReadDir(p.Dir)
 		if err != nil {
 			return err
 		}
-		names := slices.Clone(p.EmbedFiles)
+		buildInput := map[string]bool{}
+		var names []string
+		for _, n := range slices.Concat(p.GoFiles, p.CgoFiles, p.EmbedFiles, p.otherFiles()) {
+			buildInput[n] = true
+			names = append(names, n)
+		}
 		for _, de := range ents {
 			// A symbolic link counts by the file it links to (os.Stat
 			// follows it); directories and broken links are no input.
@@ -539,8 +644,16 @@ func (e *engine) hashLocalDeps() error {
 		slices.Sort(names)
 		var parts []string
 		for _, n := range slices.Compact(names) {
-			h, err := e.fileHash(filepath.Join(p.Dir, n))
+			fp := n
+			if !filepath.IsAbs(n) {
+				fp = filepath.Join(p.Dir, n)
+			}
+			h, err := e.fileHash(fp)
 			if err != nil {
+				if !buildInput[n] {
+					parts = append(parts, n, "unreadable "+errHash(err))
+					continue
+				}
 				return err
 			}
 			parts = append(parts, n, h)
@@ -581,15 +694,10 @@ func (e *engine) readPackages(list []*listPkg) error {
 	}
 	e.pkgs = map[string]*pkgData{}
 	e.modOf, e.testDeps = map[string]string{}, map[string][]string{}
+	e.localDeps, e.nonStdDeps = nil, nil
 	for _, p := range list {
 		if p.Error != nil && !p.DepOnly && p.ForTest == "" {
 			return fmt.Errorf("%s: %s", p.ImportPath, p.Error.Err) // as go test fails
-		}
-		if m := moduleOf(p); m != "" && p.ForTest == "" {
-			e.modOf[p.ImportPath] = m
-			if r := p.Module.Replace; r != nil && r.Version == "" {
-				e.localDeps = append(e.localDeps, p)
-			}
 		}
 		if base, ok := strings.CutSuffix(p.ImportPath, ".test"); ok && p.Module != nil && p.Module.Main {
 			e.testDeps[base] = p.Deps
@@ -615,6 +723,46 @@ func (e *engine) readPackages(list []*listPkg) error {
 		}
 		e.pkgs[p.ImportPath] = d
 		e.order = append(e.order, p.ImportPath)
+	}
+	linkedDeps := map[string]bool{}
+	for ip, d := range e.pkgs {
+		for _, dep := range d.list.Deps {
+			linkedDeps[dep] = true
+		}
+		for _, dep := range e.testDeps[ip] {
+			linkedDeps[dep] = true
+		}
+	}
+	for _, p := range list {
+		if p.Standard || p.main() || strings.HasSuffix(p.ImportPath, ".test") {
+			continue
+		}
+		if m := moduleOf(p); m != "" {
+			e.modOf[p.ImportPath] = m
+			e.nonStdDeps = append(e.nonStdDeps, p)
+			// Skip hashing unlinked external ForTest packages (e.g. a
+			// synthetic dep_test [dep.test] when a replaced dep was passed on
+			// the command line alongside ./...).
+			if e.isMutableDep(p) && (p.ForTest == "" || linkedDeps[p.ImportPath]) {
+				e.localDeps = append(e.localDeps, p)
+			}
+			continue
+		}
+		// A Main-module or go.work sibling-module package listed only as a
+		// ForTest build variant (e.g. `internal/bridge [p.test]` under `./p`,
+		// `testdata/bridge [p.test]`, or a workspace sibling's ForTest build)
+		// has neither e.pkgs[base] nor moduleOf(p): track its directory as a
+		// mutable dependency when linked by a tested package.
+		if p.Module != nil && p.Module.Main && p.ForTest != "" && linkedDeps[p.ImportPath] {
+			base, _, _ := strings.Cut(p.ImportPath, " ")
+			if e.pkgs[base] == nil && base != p.ForTest && base != p.ForTest+"_test" {
+				e.modOf[p.ImportPath] = "workspace:" + base
+				e.nonStdDeps = append(e.nonStdDeps, p)
+				if p.Dir != "" {
+					e.localDeps = append(e.localDeps, p)
+				}
+			}
+		}
 	}
 	sort.Strings(e.order)
 	// A test binary that links no package with mutants cannot detect one,

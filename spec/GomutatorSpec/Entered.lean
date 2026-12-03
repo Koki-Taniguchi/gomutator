@@ -113,6 +113,7 @@ theorem survivor_reuse_sound {w w' : World M T F} {m : M}
         exact ⟨f, ⟨⟨t, htw, hf⟩, by simpa using hk⟩, rfl, rfl⟩)
       exact this.symm
 
+omit [DecidableEq T] [DecidableEq F] in
 /-- Recording more than a run entered keeps the hashes adequate: a job keeps
 what all its runs entered and read (`j.entered`, `j.reads` in exec.go: the
 run, its confirmation, a retry), a superset of what decided it. -/

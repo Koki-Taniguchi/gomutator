@@ -51,7 +51,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--cache-dir dir` | default `<module root>/.gomutator`; one run at a time uses it (another on it stops at once; on darwin, dragonfly, freebsd, linux, netbsd and openbsd, elsewhere do not share it) |
 | `--serial pattern` | never run one package's tests for two mutants at once (see below) |
 | `--serial-on pattern` | the same, only for runs whose tests call into these packages (see below) |
-| `--worker-env NAME=VALUE` | set a variable for test runs; `{worker}` in the value becomes the worker number (see below) |
+| `--worker-env NAME=VALUE` | set a variable for test runs (`GOMUTATOR_*` names are rejected); `{worker}` in the value becomes the worker number (see below) |
 | `--tags tags` | build tags |
 | `--short` | run the tests with `-test.short`: slow tests that skip under `go test -short` kill no mutant, and the run is that much faster |
 | `--arid-callee pattern` | treat calls as logging (see below) |
@@ -314,8 +314,9 @@ what `golang.org/x/tools/go/packages` does internally.
   `t.TempDir()`; a relative one under the package's directory) is not
   tracked, nor the values of the variables that pick it (`TMPDIR` but on
   Windows, `GOTMPDIR`; `TMP` and `TEMP` count: only the system reads them,
-  on Windows) and of those `--worker-env` sets, nor what `TestMain` reads outside
-  `m.Run()` (Go's test log covers `m.Run()` only), nor the times of files
+  on Windows) and of those `--worker-env` sets, nor what `TestMain` reads before
+  `m.Run()` (Go's test log starts in `m.Run()`; reads after `m.Run()` are
+  captured before `os.Exit`), nor the times of files
   and directories (`ModTime`), nor where a link points (`os.Readlink`, which
   the test log does not name), nor the names of files read that hold a line
   break: a test whose result depends on them needs `--cache-key`.
@@ -332,9 +333,8 @@ what `golang.org/x/tools/go/packages` does internally.
   call it where they do not show the call (`Run` taken as a value, a
   `*testing.M` put in an interface or a struct, copied, or given to a helper
   of another file or package, as `goleak.VerifyTestMain(m)` is): its binary
-  collects coverage at every run and its verdicts are not reused, and the
-  mutant runs' `-test.failfast` keeps a later call from running the tests
-  after a failure.
+  collects coverage at every run and its verdicts are not reused, and its
+  mutant runs run all binary tests without `-test.failfast`, matching `go test`.
 - A package whose files take the name `TestMain` otherwise than as
   `func TestMain(m *testing.M)` in both the package and its external test
   package (a test `TestMain(t *testing.T)`, a variable, an import named so)
