@@ -6,19 +6,21 @@
 // Unlike the runtime, it imports os, reflect and more, so the package that
 // imports it waits for their initialization. Its source is embedded and
 // written into the target module through the build overlay, in a directory
-// of the tested package, and a test file the engine adds to the external
-// test package imports it. That changes nothing in the order Go initializes
-// the other packages in (the engine's instrumentTests, and
-// spec/GomutatorSpec/InitOrder.lean):
+// of the tested package or beside it, and a test file the engine adds to
+// one of the package's test packages imports it. That changes nothing in
+// the order Go initializes the other packages in (the engine's placeHost,
+// and spec/GomutatorSpec/InitOrder.lean):
 //
 //   - an external test package is imported by the test binary's main only: a
 //     new one, and the host with it, come where they like among the others;
-//   - one that exists already imports all this package does (TestImports
-//     keeps them among fmt's, and among testing's), or the engine refuses;
-//   - the path of this package, the tested package's and "/_gomutatorhost",
-//     sorts before the external test package's (the tested package's and
-//     "_test"): once its imports are initialized, it is before the package
-//     that waits for it.
+//   - a test package that exists already imports all this package does
+//     (TestImports keeps them among fmt's, and among testing's), or the
+//     engine refuses;
+//   - no package of the binary is between that test package and this one in
+//     the linker's order, of the names of their init tasks (the engine
+//     picks the directory so, or refuses): once its imports are
+//     initialized, this package is taken where the one that waits for it
+//     was, and that one right after it.
 package host
 
 import (

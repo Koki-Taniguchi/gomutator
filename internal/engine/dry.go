@@ -550,7 +550,7 @@ func (e *engine) linkedFiles(ip string) []string {
 	var rels []string
 	seen := map[string]bool{}
 	for _, dep := range e.testDeps[ip] {
-		dep, _, _ = strings.Cut(dep, " ") // "p [p.test]": p built for the tests
+		dep = e.rowPkg(dep) // "p [p.test]": p built for the tests
 		if d := e.pkgs[dep]; d != nil && !seen[dep] {
 			seen[dep] = true
 			for _, f := range d.files {

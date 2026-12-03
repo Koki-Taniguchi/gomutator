@@ -21,7 +21,7 @@ var hostKidsOther string
 const PackageName = "gomutatorrt"
 
 // HostName is the name of the host package, written into the directory of a
-// tested package.
+// tested package or beside it.
 const HostName = "gomutatorhost"
 
 // hostImport is how the host's source imports this package.

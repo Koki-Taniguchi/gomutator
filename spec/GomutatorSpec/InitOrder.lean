@@ -33,10 +33,17 @@ declarations. What gomutator adds, and why the order of the rest is kept:
 * The call of `Sys` in a command without tests, which no test binary links
   (`TestGivesSys`): the importer is the binary's `main`, and none of the
   program's packages waits for those `syscall` brings (`added_kept`).
-* The host, imported by an external test package that exists: it waits only
-  for packages that one waits for already (the engine refuses the others,
-  `TestHostNotAdded`), nothing else waits for it, and its path sorts before
-  that package's (`TestHostSortsFirst`): `host_kept`.
+* The host, imported by a test package that exists (the external one, or
+  the package itself as its tests build it, where a package the binary
+  links has the external one's import path or that one imports too
+  little): it waits only for packages its importer waits for already (the
+  engine refuses the others, `TestHostNotAdded`), nothing else waits for
+  it, and no package the binary links is between the importer and it
+  (`host_between`; `host_kept` where it is before the importer). A package
+  between them would go before the importer (`between_changes`). The order
+  is of the names of the init tasks, which are not the import paths
+  (`TestLinkPrefix`); the engine places the host by them (`pickHost`,
+  `TestPickHost`, `TestHostPlaces`) or refuses.
 * The variables of the instrumented files, and the call of `Sys`: they wait
   for nothing and are declared before every variable of the package
   (`front_kept`), in a file of their own whose name sorts before those of
@@ -301,16 +308,20 @@ theorem added_kept {deps deps' : Deps} (new : Nat → Bool)
     rw [← rd done x xo]
     exact next_none.mp e x xl
 
-/-- The host `h`, imported by a package `x` that exists: nothing else waits
-for it, it waits only for packages `x` waits for already, and its path is
-before `x`'s. Once the imports of `x` are done, so are the host's: it is
-ready, and before `x` and whatever `x` would have gone before. -/
-theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
+/-- The host `h`, imported by a package `x` that exists (others may wait
+for `x`): nothing else waits for the host, it waits only for packages `x`
+waits for already, and none of the packages left is between `x` and it
+(`free`). Once the imports of `x` are done, so are the host's: it is ready.
+Where `x` would be taken, the least of the ready ones, the build with the
+host takes none of the others first: one would be before the host, which is
+ready, and after `x`. -/
+theorem host_between {deps deps' : Deps} {h x : Nat}
     (same : ∀ o, o ≠ h → o ≠ x → deps' o = deps o)
     (waits : ∀ d, d ∈ deps' x ↔ d = h ∨ d ∈ deps x)
     (orig : ∀ o, h ∉ deps o)
     (cov : ∀ d, d ∈ deps' h → d ≠ h ∧ ∃ e, e ∈ deps x ∧ Reach deps e d)
     {left done out : List Nat} (run : Run deps' left done out)
+    (free : ∀ y ∈ left, x < y → y < h → False)
     (there : h ∈ left ∨ h ∈ done) (closed : Closed deps (done.filter (· != h))) :
     Run deps (left.filter (· != h)) (done.filter (· != h)) (out.filter (· != h)) := by
   have mem : ∀ {l : List Nat} {m}, m ∈ l.filter (· != h) ↔ m ∈ l ∧ m ≠ h := by
@@ -345,10 +356,10 @@ theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
     intro d hd
     have ⟨_, e, he, r⟩ := cov d hd
     exact (mem.mp (closed_reach hc r (ready_iff.mp rx e he))).1
-  have hx : x ≠ h := Nat.ne_of_gt before
-  refine sim (· != h) (fun left done => (h ∈ left ∨ h ∈ done) ∧ Closed deps (done.filter (· != h)))
-    ?_ ?_ ?_ run ⟨there, closed⟩
-  · intro left done n ⟨th, hc⟩ e k
+  refine sim (· != h) (fun left done => (h ∈ left ∨ h ∈ done) ∧
+    Closed deps (done.filter (· != h)) ∧ ∀ y ∈ left, x < y → y < h → False)
+    ?_ ?_ ?_ run ⟨there, closed, free⟩
+  · intro left done n ⟨th, hc, fr⟩ e k
     have nh : n ≠ h := by simpa using k
     have ⟨m, r, least⟩ := next_sound e
     have rn : ready deps (done.filter (· != h)) n = true := by
@@ -361,10 +372,12 @@ theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
     · subst yx
       by_cases hd : h ∈ done
       · exact least y yl ((r2 done).mpr ⟨hd, ry⟩)
-      · have hl : h ∈ left := th.resolve_right hd
-        exact Nat.le_of_lt (Nat.lt_of_le_of_lt (least h hl (r3 done hc ry)) before)
+      · -- The host is ready: `n` is before it, and so not after `x`.
+        have hl : h ∈ left := th.resolve_right hd
+        have nle : n ≤ h := least h hl (r3 done hc ry)
+        exact Nat.le_of_not_lt fun yn => fr n m yn (Nat.lt_of_le_of_ne nle nh)
     · exact least y yl (by rw [r1 done y yh yx]; exact ry)
-  · intro left done ⟨th, hc⟩ e
+  · intro left done ⟨th, hc, _⟩ e
     have nr := next_none.mp e
     refine next_none.mpr fun y hy => ?_
     have ⟨yl, yh⟩ := mem.mp hy
@@ -381,9 +394,9 @@ theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
           rw [r3 done hc ry] at no
           cases no
     · rw [← r1 done y yh yx]; exact nr y yl
-  · intro left done n ⟨th, hc⟩ e
+  · intro left done n ⟨th, hc, fr⟩ e
     have ⟨_, r, _⟩ := next_sound e
-    constructor
+    refine ⟨?_, ?_, fun y hy => fr y (List.mem_of_mem_erase hy)⟩
     · by_cases nh : n = h
       · exact .inr (nh ▸ List.mem_cons_self ..)
       · cases th with
@@ -396,6 +409,27 @@ theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
         by_cases nx : n = x
         · subst nx; exact ((r2 done).mp r).2
         · rw [← r1 done n nh nx]; exact r
+
+/-- The same where the host is before `x`: no package is between them. -/
+theorem host_kept {deps deps' : Deps} {h x : Nat} (before : h < x)
+    (same : ∀ o, o ≠ h → o ≠ x → deps' o = deps o)
+    (waits : ∀ d, d ∈ deps' x ↔ d = h ∨ d ∈ deps x)
+    (orig : ∀ o, h ∉ deps o)
+    (cov : ∀ d, d ∈ deps' h → d ≠ h ∧ ∃ e, e ∈ deps x ∧ Reach deps e d)
+    {left done out : List Nat} (run : Run deps' left done out)
+    (there : h ∈ left ∨ h ∈ done) (closed : Closed deps (done.filter (· != h))) :
+    Run deps (left.filter (· != h)) (done.filter (· != h)) (out.filter (· != h)) :=
+  host_between same waits orig cov run
+    (fun _ _ xy yh => Nat.lt_irrefl _ (Nat.lt_trans (Nat.lt_trans before xy) yh)) there closed
+
+/-- A package between `x` and a host after it goes before `x`, which it
+followed: `1` and `2` wait for none, the host `3` neither, and `1` for the
+host. -/
+theorem between_changes :
+    Run (fun _ => []) [1, 2] [] [1, 2] ∧
+    Run (fun n => if n = 1 then [3] else []) [1, 2, 3] [] [2, 3, 1] := by
+  refine ⟨.step (n := 1) (by decide) (.step (n := 2) (by decide) (.stop (by decide))),
+    .step (n := 2) (by decide) (.step (n := 3) (by decide) (.step (n := 1) (by decide) (.stop (by decide))))⟩
 
 /-- Variables that wait for nothing and are declared before all the
 others (the instrumented files', the call of `Sys`): the others, which may

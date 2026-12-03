@@ -163,12 +163,30 @@ declared first):
 
 The host (`internal/rtsrc/host/host.go`) is what follows the tests (the
 running tests, the records' end, the test log), and imports `os`, `reflect`
-and more. It is added as the directory `_gomutatorhost` of every tested
-package and imported by a file added to the package's external test package,
-which only the test binary's main imports: a new one changes nothing, and one
-that exists must depend already on all the host imports (it does when it
-imports `fmt` or `testing`), else the run stops. The host's path sorts before
-the external test package's, which waits for it (`host_kept`).
+and more. It is added as a directory of the overlay and imported by a file
+added to one of the tested package's test packages (`placeHost`). The
+external test package, which only the test binary's main imports: a new one
+changes nothing (`added_kept`); gomutator makes it unless the package has one
+or a package the binary links has its import path (a directory `p_test`
+beside `p`). One that exists must depend already on all the host imports (it
+does when it imports `fmt` or `testing`); failing that, the package's own
+tests must, and import the host; else the run stops.
+
+The linker takes, of the packages whose imports are initialized, the one
+whose init task has the least name, and the names are not the import paths:
+the dot of a path's last element is `%2e` (`linkPrefix`, checked against the
+toolchain's symbols by `TestLinkPrefix`), so that `q%2ev2_test` is before
+`q-thing`, which is before `q.v2/_gomutatorhost`. An importer that exists
+waits for the host: the order of the others is kept if no package left is
+between the two (`host_between`), which is so if the host is before its
+importer (`host_kept`); a package between them would go first
+(`between_changes`). The host goes to `_gomutatorhost` in the package's
+directory or to `_gomutatorhost_<name>` beside it (not for the root of a
+module), the first that is before the importer, else the first with no
+package of the binary between (`pickHost`); the run stops if neither is.
+Both places are checked at every run, before a verdict is reused: a
+directory there, or a module of the workspace with that import path, stops
+it (`placeHosts`).
 
 Test files are instrumented too (syntactically): `Enter(t)` at the start of
 every function taking a `*testing.T` or `*testing.F` (spelled `*x.T` with x

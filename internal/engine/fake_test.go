@@ -299,6 +299,10 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 		b, _ := json.Marshal(env)
 		return b, nil, nil
 	case "list":
+		if slices.Contains(args, "-m") { // the modules of the workspace: its own
+			b, _ := json.Marshal(&listModule{Path: fakeModPath, Dir: f.root, Main: true})
+			return b, nil, nil
+		}
 		f.recordFlags("list " + strings.Join(args[1:], " "))
 		if f.exportErr != "" && slices.Contains(args, "-export") {
 			return nil, []byte(f.exportErr), errors.New("exit status 1")

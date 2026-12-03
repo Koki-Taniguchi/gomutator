@@ -18,7 +18,8 @@ import (
 // TestTestMainPackage: the generated TestMain goes into the external test
 // package, which is new or imports os and testing already, else into the
 // package's tests if they do, unless a declaration named TestMain
-// (TestMain(t *testing.T)) is there.
+// (TestMain(t *testing.T)) is there. No new external test package where a
+// package the tests link has its import path (taken).
 func TestTestMainPackage(t *testing.T) {
 	both := &listPkg{Name: "p", TestGoFiles: []string{"p_test.go"}, XTestGoFiles: []string{"x_test.go"}}
 	ext := &listPkg{Name: "p", XTestGoFiles: []string{"x_test.go"}}
@@ -29,28 +30,36 @@ func TestTestMainPackage(t *testing.T) {
 		p           *listPkg
 		deps, xdeps []string
 		named       [2]bool
+		taken       bool
 		want        string
 	}{
-		{both, all, all, [2]bool{}, "p_test"},
-		{ext, nil, all, [2]bool{}, "p_test"},
-		{in, all, nil, [2]bool{}, "p_test"}, // a new external test package
-		{none, nil, nil, [2]bool{}, "p_test"},
-		{in, noOS, nil, [2]bool{true, false}, "p_test"},
-		{both, all, all, [2]bool{true, false}, "p_test"},
-		{both, all, all, [2]bool{false, true}, "p"},
-		{both, all, noOS, [2]bool{}, "p"},
-		{both, all, noTesting, [2]bool{}, "p"},
-		{both, all, all, [2]bool{true, true}, ""},
-		{both, noOS, noTesting, [2]bool{}, ""},
-		{both, noTesting, all, [2]bool{false, true}, ""},
-		{both, all, noOS, [2]bool{true, false}, ""},
-		{ext, all, noOS, [2]bool{}, ""}, // no test file in the package: none added
-		{ext, nil, all, [2]bool{false, true}, ""},
-		{in, all, nil, [2]bool{false, true}, "p"},
-		{none, all, nil, [2]bool{false, true}, ""},
+		{both, all, all, [2]bool{}, false, "p_test"},
+		{ext, nil, all, [2]bool{}, false, "p_test"},
+		{in, all, nil, [2]bool{}, false, "p_test"}, // a new external test package
+		{none, nil, nil, [2]bool{}, false, "p_test"},
+		{in, noOS, nil, [2]bool{true, false}, false, "p_test"},
+		{both, all, all, [2]bool{true, false}, false, "p_test"},
+		{both, all, all, [2]bool{false, true}, false, "p"},
+		{both, all, noOS, [2]bool{}, false, "p"},
+		{both, all, noTesting, [2]bool{}, false, "p"},
+		{both, all, all, [2]bool{true, true}, false, ""},
+		{both, noOS, noTesting, [2]bool{}, false, ""},
+		{both, noTesting, all, [2]bool{false, true}, false, ""},
+		{both, all, noOS, [2]bool{true, false}, false, ""},
+		{ext, all, noOS, [2]bool{}, false, ""},      // no test file in the package: none added
+		{ext, nil, noTesting, [2]bool{}, false, ""}, // examples alone: fmt, no testing
+		{ext, nil, all, [2]bool{false, true}, false, ""},
+		{in, all, nil, [2]bool{false, true}, false, "p"},
+		{none, all, nil, [2]bool{false, true}, false, ""},
+		// The import path of a new external test package is a package's.
+		{in, all, nil, [2]bool{}, true, "p"},
+		{in, noOS, nil, [2]bool{}, true, ""},
+		{in, all, nil, [2]bool{true, false}, true, ""},
+		{none, all, nil, [2]bool{}, true, ""},
 	} {
-		if got, ok := testMainPackage(c.p, c.deps, c.xdeps, c.named); got != c.want || ok != (c.want != "") {
-			t.Errorf("%+v %v %v %v: %s %v, want %q", c.p, c.deps, c.xdeps, c.named, got, ok, c.want)
+		newExt := len(c.p.XTestGoFiles) == 0 && !c.taken
+		if got, ok := testMainPackage(c.p, c.deps, c.xdeps, c.named, newExt); got != c.want || ok != (c.want != "") {
+			t.Errorf("%+v %v %v %v taken %v: %s %v, want %q", c.p, c.deps, c.xdeps, c.named, c.taken, got, ok, c.want)
 		}
 	}
 }

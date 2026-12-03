@@ -541,7 +541,7 @@ func (e *engine) instrumentTests() error {
 		depRunsInner := pkgRunsInner[ip]
 		depLink := pkgLinkname[ip]
 		for _, dep := range e.testDeps[ip] {
-			baseDep, _, _ := strings.Cut(dep, " ")
+			baseDep := e.rowPkg(dep)
 			if pkgMainStart[dep] || pkgMainStart[baseDep] {
 				unseenDep = true
 			}
@@ -559,30 +559,18 @@ func (e *engine) instrumentTests() error {
 		d.noFailfast = d.opaqueMain
 		d.sharedState = sharedState || pkgSharedState[ip]
 		d.hasPkgVar = hasPkgVar || pkgHasVar[ip]
-		// What gomutator adds to the tests goes into the external test
-		// package, which only the test binary's main imports: one that is
-		// new changes nothing in the order Go initializes the other
-		// packages in, and one that exists must import already, directly or
-		// not, what is added.
-		xdeps, xtest := e.variantDeps[ip+"_test ["+ip+".test]"], len(d.list.XTestGoFiles) > 0
-		xpkg := d.list.Name + "_test"
-		if xtest && !containsAll(xdeps, rtsrc.HostImports) {
-			return fmt.Errorf("%s: its external test package imports neither fmt nor testing, directly or not: gomutator's runtime would change the order in which the packages are initialized", ip)
-		}
-		// The host, in a directory of the tested package: its path sorts
-		// before the external test package's, which waits for it (see the
-		// host package).
-		hostDir := filepath.Join(d.list.Dir, hostDirName)
-		if fileExists(hostDir) {
-			return fmt.Errorf("%s already exists in %s; gomutator needs that directory name for its runtime", hostDirName, d.list.Dir)
-		}
+		// What gomutator adds to the tests goes into the test package that
+		// imports the host (placeHost): the external one, which only the
+		// test binary's main imports, where one can be made or imports
+		// already, directly or not, what is added; else the package's own.
+		host := d.host
 		for name, src := range rtsrc.HostFiles(e.rtImport) {
 			if err := e.writeCache(path.Join(hostCache, name), []byte(src)); err != nil {
 				return err
 			}
-			e.overlay[filepath.Join(hostDir, name)] = filepath.Join(e.cache, hostCache, name)
+			e.overlay[filepath.Join(host.dir, name)] = filepath.Join(e.cache, hostCache, name)
 		}
-		if err := e.addTestFile(d, "zz_gomutator_host", []byte("package "+xpkg+"\n\nimport _ \""+ip+"/"+hostDirName+"\"\n")); err != nil {
+		if err := e.addTestFile(d, "zz_gomutator_host", []byte("package "+host.pkg+"\n\nimport _ \""+host.path+"\"\n")); err != nil {
 			return err
 		}
 		if !hasMain {
@@ -598,19 +586,19 @@ func (e *engine) instrumentTests() error {
 				}
 				testNamedMain[0] = namesTestMain(f)
 			}
-			pkg, ok := testMainPackage(d.list, e.variantDeps[ip+" ["+ip+".test]"], xdeps, testNamedMain)
+			pkg, ok := testMainPackage(d.list, e.variantDeps[ip+" ["+ip+".test]"], e.variantDeps[ip+"_test ["+ip+".test]"], testNamedMain, host.newExt)
 			if !ok {
-				return fmt.Errorf("%s: no test package for gomutator's TestMain: a declaration is named TestMain in both, or the one left imports neither os nor testing, directly or not", ip)
+				return fmt.Errorf("%s: no test package for the TestMain gomutator adds, which imports os and testing: the external test package must import both already, directly or not (examples alone import fmt, not testing), or be new; else the package's tests must (a test file with a test does); and a declaration named TestMain that is no TestMain(m *testing.M) takes the name in its package. An import a package lacked would change the order in which the packages are initialized", ip)
 			}
 			if err := e.addTestFile(d, strings.TrimSuffix(generatedMain, "_test.go"), instrument.GeneratedTestMain(pkg, e.rtImport)); err != nil {
 				return err
 			}
 		}
 		if unseenDep && !hidesRun {
-			// In the external test package, which the host gives something
-			// to initialize if nothing else does: an init in a package
-			// without any would have its importers wait for it.
-			if err := e.addTestFile(d, "zz_gomutator_unseen", []byte("package "+xpkg+"\n\nimport _gmrt \""+e.rtImport+"\"\n\nfunc init() { _gmrt.Unseen() }\n")); err != nil {
+			// In the test package that imports the host, which gives it
+			// something to initialize if nothing else does: an init in a
+			// package without any would have its importers wait for it.
+			if err := e.addTestFile(d, "zz_gomutator_unseen", []byte("package "+host.pkg+"\n\nimport _gmrt \""+e.rtImport+"\"\n\nfunc init() { _gmrt.Unseen() }\n")); err != nil {
 				return err
 			}
 		}
@@ -769,9 +757,10 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// hostDirName is the directory of the host in a tested package's: the go
-// command leaves a directory whose name begins with an underscore out of
-// ./..., and imports a package in it by its path.
+// hostDirName is the directory of the host in a tested package's (beside
+// it, the name is followed by "_" and the package's directory: placeHost):
+// the go command leaves a directory whose name begins with an underscore
+// out of ./..., and imports a package in it by its path.
 const hostDirName = "_" + rtsrc.HostName
 
 // hostCache is where, relative to the cache, the host's files are: one copy
@@ -797,17 +786,18 @@ func (e *engine) addTestFile(d *pkgData, base string, src []byte) error {
 }
 
 // testMainPackage returns the package of the generated TestMain, which
-// imports os and testing: the external test package, if it is new (it has no
-// file: only the test binary's main imports it) or imports them already,
-// directly or not (xdeps); else the package's tests, if there are some and
-// they do (deps). An import the package lacked would have it wait for
-// packages it was initialized before. Not where a declaration named TestMain
-// that is no TestMain(m *testing.M) (a test TestMain(t *testing.T), a
-// variable; named: in the package, in the external one) takes the name. ok
-// is false when none is left.
-func testMainPackage(p *listPkg, deps, xdeps []string, named [2]bool) (pkg string, ok bool) {
+// imports os and testing: the external test package, if it is new (newExt:
+// the package has none and gomutator makes one, which only the test
+// binary's main imports) or has files and imports them already, directly or
+// not (xdeps); else the package's tests, if there are some and they do
+// (deps). An import the package lacked would have it wait for packages it
+// was initialized before. Not where a declaration named TestMain that is no
+// TestMain(m *testing.M) (a test TestMain(t *testing.T), a variable; named:
+// in the package, in the external one) takes the name. ok is false when
+// none is left.
+func testMainPackage(p *listPkg, deps, xdeps []string, named [2]bool, newExt bool) (pkg string, ok bool) {
 	need := []string{"os", "testing"}
-	if !named[1] && (len(p.XTestGoFiles) == 0 || containsAll(xdeps, need)) {
+	if !named[1] && (newExt || len(p.XTestGoFiles) > 0 && containsAll(xdeps, need)) {
 		return p.Name + "_test", true
 	}
 	if !named[0] && len(p.TestGoFiles) > 0 && containsAll(deps, need) {
@@ -858,7 +848,7 @@ func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string,
 	bodies, uses := map[string][]string{}, map[string]bool{}
 	linkname := pkgLinkname[ip]
 	for _, dep := range e.testDeps[ip] {
-		baseDep, _, _ := strings.Cut(dep, " ")
+		baseDep := e.rowPkg(dep)
 		if pkgLinkname[dep] || pkgLinkname[baseDep] {
 			linkname = true
 			break
@@ -899,8 +889,7 @@ func (e *engine) testStates(ip string, d *pkgData, extFiles map[string][]string,
 	}
 	var ext []string
 	for _, dep := range e.testDeps[ip] {
-		dep, _, _ = strings.Cut(dep, " ") // "p [p.test]": p built for the tests
-		ext = append(ext, extFiles[dep]...)
+		ext = append(ext, extFiles[e.rowPkg(dep)]...) // "p [p.test]": p built for the tests
 	}
 	supportHash := hashStrings(append(append(support, td...), hashStrings(ext...))...)
 	var tests []*TestState

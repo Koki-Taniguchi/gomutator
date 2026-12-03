@@ -178,8 +178,9 @@ mutants there are): accept the reported ones again after an upgrade.
 2. Every mutation site becomes Go that asks the runtime which variant is
    active, e.g. `a + b` becomes a function literal that returns `a - b` when
    its mutant is on. The runtime is a package added to the module through the
-   overlay, with a second one (`_gomutatorhost`, in the directory of each
-   tested package) for the test binaries; test files get calls that tell it
+   overlay, with a second one (`_gomutatorhost` in the directory of each
+   tested package, or `_gomutatorhost_<name>` beside it) for the test
+   binaries; test files get calls that tell it
    which test is running. The order in which Go initializes the packages and
    their variables is kept. Lines are
    kept, so line numbers in panics and `runtime.Caller` do not move; the
@@ -343,10 +344,31 @@ what `golang.org/x/tools/go/packages` does internally.
   (`len`, `nil`, `string`) that the package's code uses, or that gomutator's
   code may (a type, `true`, `false`, `nil`, `new`), is not mutated, with a
   warning: the name means another thing in the test binary.
-- A package whose external test package (`package p_test`) imports neither
-  `fmt` nor `testing`, directly or not, stops the run: what gomutator adds
-  there would change the order in which the packages are initialized. So
-  does a package with a directory named `_gomutatorhost`.
+- What gomutator adds to a package's tests may not change the order in which
+  the packages are initialized: where it cannot tell that the order is kept,
+  the run stops before any mutant is scored. A package with no external test
+  package (`package p_test`) gets a new one, which changes nothing. One that
+  exists must depend already, directly or not, on every package the
+  runtime's part for the tests imports (`errors`, `io`, `os`, `reflect`,
+  `runtime`, `slices`, `strconv`, `sync`, `sync/atomic`, `syscall`, `time`:
+  `fmt` or `testing` bring them all), or else the package's own tests (`package p` in
+  its `_test.go` files) must; the same holds, with the package's own tests
+  alone, where a package the tests link has the import path `p_test` already
+  (a directory `p_test` beside `p`). Where the tests have no `TestMain`,
+  gomutator adds one, to a test package that depends already on `os` and
+  `testing`: a package whose only test files are examples in `package
+  p_test`, which import `fmt` but not `testing`, stops the run (add `import
+  _ "testing"` to them, or a test file to the package). The linker orders
+  the packages by the names of their init tasks, in which the dot of a
+  path's last element is `%2e`: for a package such as `q.v2`, or where the
+  package's own tests import the runtime, the run stops if a package the
+  tests link sorts between the importer and both places of the runtime's
+  directory.
+- A file or directory where the runtime's directory for a tested package
+  goes (`_gomutatorhost` in the package's directory, or
+  `_gomutatorhost_<name>` beside the package `<name>`) stops the run, at
+  every run; so does a package or a module of the workspace that has its
+  import path.
 - Tests that rely on two parallel tests running at the same time can hang in
   the dry run, which uses `-test.parallel=1`.
 - Of the flags of `go test` in `GOFLAGS` (the one the tests have: `go env`'s,

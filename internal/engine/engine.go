@@ -162,7 +162,8 @@ type pkgData struct {
 	inputHash  string
 	declsName  string // the file of the files' variables (declsName)
 	declHash   string
-	initHash   string // instrument.InitOrderHash
+	initHash   string     // instrument.InitOrderHash
+	host       *hostPlace // where its host goes (placeHosts)
 	// lineBreak: a file's name (from the module root) holds a line break,
 	// which the runtime's records, lines naming files, cannot hold: the
 	// package is left as it is.
@@ -225,6 +226,8 @@ type engine struct {
 	execs          map[string]bool            // the packages, as go list names them, whose code may start a process
 	mayStart       [][2]string                // the module's packages that do not import os/exec, each with a file of its own: findStarts reads them
 	variantDeps    map[string][]string        // a test package as go list names it ("p [p.test]", "p_test [p.test]") -> the packages it imports, directly or not
+	extTests       map[string]bool            // the rows of go list that are external test packages ("p_test [p.test]"), built from p's test files: no package of import path p_test
+	goWork         string                     // the go.work the go command uses, "" for none
 	goroot         string
 	modCache       string
 	fileByRel      map[string]*FileState
@@ -323,6 +326,11 @@ func (e *engine) run(ctx context.Context) (*Result, error) {
 func (e *engine) decide(ctx context.Context) (*Result, error) {
 	t := time.Now()
 	if err := e.discover(ctx); err != nil {
+		return nil, err
+	}
+	// Before any verdict is reused: a place of a host taken since the last
+	// run stops this one as it stops the first.
+	if err := e.placeHosts(ctx); err != nil {
 		return nil, err
 	}
 	e.result = &Result{Root: e.root, Module: e.modPath, Since: e.cfg.Since, Only: len(e.cfg.Only) > 0}
@@ -427,8 +435,7 @@ func (e *engine) sinceBinaries(changes *gitdiff.Changes) (map[string]bool, bool)
 	for _, ip := range e.order {
 		b := e.snap.Binaries[ip] // its tests started processes that may have reached anything (collectsAgain)
 		if e.pkgs[ip].commands || b != nil && b.Kids || slices.ContainsFunc(append([]string{ip}, e.testDeps[ip]...), func(dep string) bool {
-			dep, _, _ = strings.Cut(dep, " ")
-			return changed[dep]
+			return changed[e.rowPkg(dep)]
 		}) {
 			bins[ip] = true
 		}
@@ -518,6 +525,9 @@ func (e *engine) discover(ctx context.Context) error {
 	// GOWORK's effective path is hashed along with its content (goWork below),
 	// so tests that inspect go env GOWORK see workspace path changes.
 	e.buildEnv = append(e.buildEnv, "GOROOT="+e.goroot, "GOWORK="+goEnv["GOWORK"])
+	if w := goEnv["GOWORK"]; w != "off" {
+		e.goWork = w
+	}
 	for _, name := range runtimeEnv {
 		if v, ok := os.LookupEnv(name); ok {
 			e.buildEnv = append(e.buildEnv, name+"="+v)
@@ -715,9 +725,19 @@ func (e *engine) readPackages(list []*listPkg) error {
 	}
 	e.pkgs = map[string]*pkgData{}
 	e.modOf, e.testDeps, e.variantDeps = map[string]string{}, map[string][]string{}, map[string][]string{}
+	e.extTests = map[string]bool{}
+	dirOf := map[string]string{}
+	for _, p := range list {
+		if p.ForTest == "" && !p.testMain() { // not the main of a's tests, which has the path of a package in a.test
+			dirOf[p.ImportPath] = p.Dir
+		}
+	}
 	for _, p := range list {
 		if p.ForTest != "" {
 			e.variantDeps[p.ImportPath] = p.Deps
+			// The external test package of p, in p's directory: a package
+			// whose import path is p_test, built for p's tests, is in its own.
+			e.extTests[p.ImportPath] = p.ImportPath == p.ForTest+"_test ["+p.ForTest+".test]" && p.Dir == dirOf[p.ForTest]
 		}
 	}
 	e.localDeps, e.nonStdDeps = nil, nil
@@ -839,8 +859,7 @@ func (e *engine) setCommands() {
 		deps := append([]string{ip}, e.testDeps[ip]...)
 		d.commands = slices.ContainsFunc(deps, func(dep string) bool { return e.execs[dep] })
 		d.mutantless = !d.commands && !slices.ContainsFunc(deps, func(dep string) bool {
-			dep, _, _ = strings.Cut(dep, " ") // "p [q.test]"
-			p := e.pkgs[dep]
+			p := e.pkgs[e.rowPkg(dep)] // "p [q.test]"
 			return p != nil && p.target && !p.probeOnly
 		})
 	}
@@ -859,6 +878,19 @@ func (e *engine) findStarts() error {
 	}
 	e.setCommands()
 	return nil
+}
+
+// rowPkg returns the import path of the package that dep, a row of a test
+// binary's dependencies as go list names them, is built from: dep itself, or
+// p for "p [q.test]" (p built for the tests of q). It is "" for the external
+// test package of q, "q_test [q.test]": built from q's test files, it is no
+// build of the package whose import path is q_test (a directory beside q
+// can be named so), which the binary need not link.
+func (e *engine) rowPkg(dep string) string {
+	if e.extTests[dep] {
+		return ""
+	}
+	return rowBase(dep)
 }
 
 // buildEnv are the go command's settings (go env, which takes its
