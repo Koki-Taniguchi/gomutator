@@ -156,6 +156,7 @@ type pkgData struct {
 	shared     bool // a --serial-on package
 	mutantless bool // its test binary links no package with mutants
 	commands   bool // code its test binary links (but the standard library's) may start a process (startsProcess)
+	sys        bool // it can give the runtime the system calls (givesSys): its files get the call of Sys
 	files      []*FileState
 	testFiles  []*instrument.TestFileResult
 	tests      []*TestState
@@ -205,6 +206,8 @@ type engine struct {
 	// others, the tests whose process started one run for the mutants of
 	// those packages (TestState.Kids, partialTests).
 	quiet          bool
+	listed         map[string]*listPkg // the packages go list named, as built for themselves (not for a test), by import path
+	sysChain       map[string]bool     // import path -> the package depends on syscall in every build (alwaysSys)
 	cfg            Config
 	root           string
 	modPath        string
@@ -740,9 +743,11 @@ func (e *engine) readPackages(list []*listPkg) error {
 	e.modOf, e.testDeps, e.variantDeps = map[string]string{}, map[string][]string{}, map[string][]string{}
 	e.variants, e.extTests = map[string]*listPkg{}, map[string]bool{}
 	dirOf := map[string]string{}
+	e.listed, e.sysChain = map[string]*listPkg{}, nil
 	for _, p := range list {
 		if p.ForTest == "" && !p.testMain() { // not the main of a's tests, which has the path of a package in a.test
 			dirOf[p.ImportPath] = p.Dir
+			e.listed[p.ImportPath] = p
 		}
 	}
 	for _, p := range list {
@@ -859,7 +864,8 @@ func (e *engine) readPackages(list []*listPkg) error {
 	// (partialTests), and what their runs read is not known whole.
 	e.quiet = false
 	for _, d := range e.pkgs {
-		e.quiet = e.quiet || d.target && !givesSys(d.list)
+		d.sys = e.givesSys(d.list)
+		e.quiet = e.quiet || d.target && !d.sys
 	}
 	e.setCommands()
 	return nil

@@ -353,21 +353,120 @@ func TestStaticTests(t *testing.T) {
 // after its imports), and the packages syscall brings wait for none of the
 // binary's (InitOrder.lean, added_kept). With tests, a test binary links it
 // too, before other packages.
+//
+// The file with the call is there in every build of the package, those of
+// the processes the tests start with other tags or for another system too:
+// the package must wait for syscall in every one (Codex review 24, 3: a
+// file of this build alone made it depend on syscall, and a go run
+// -tags=... of the tests initialized it after a package it came before).
+// So only a file every build has makes a link of the chain to syscall.
 func TestGivesSys(t *testing.T) {
+	dir := t.TempDir()
+	imp := func(path string) string { return "package p\n\nimport _ \"" + path + "\"\n" }
+	files := map[string]string{
+		"direct/a.go":       imp("errors"),
+		"direct/b.go":       "// Copyright.\n\n" + imp("syscall"),
+		"tagged/a.go":       "//go:build !alternate\n\n" + imp("syscall"),
+		"plus/a.go":         "// +build !alternate\n\n" + imp("syscall"),
+		"doc/a.go":          "// +build !alternate\n" + imp("syscall"), // the package's documentation: no constraint
+		"named/a_linux.go":  imp("syscall"),
+		"named/a_arm64.go":  imp("syscall"),
+		"named/a_test.go":   imp("syscall"),
+		"cgo/a.go":          "package p\n\nimport \"C\"\n\nimport _ \"syscall\"\n",
+		"mixed/a.go":        "//go:build custom\n\n" + imp("syscall"),
+		"mixed/b.go":        imp("syscall"),
+		"far/a.go":          imp("m/near"),
+		"near/a.go":         imp("m/direct"),
+		"farTagged/a.go":    imp("m/tagged"), // the chain breaks at its second link
+		"nearTagged/a.go":   "//go:build custom\n\n" + imp("m/direct"),
+		"vendored/a.go":     imp("x/sys"),
+		"vendor/x/sys/a.go": imp("syscall"),
+		"pure/a.go":         imp("errors"),
+		"broken/a.go":       "package p\n\nimport _ \"syscall\n",
+		"twice/a.go":        "//go:build a\n//go:build b\n\n" + imp("syscall"), // the go command refuses the file
+	}
+	for name, src := range files {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(ip string, goFiles ...string) *listPkg {
+		return &listPkg{ImportPath: ip, Name: "p", Dir: filepath.Join(dir, strings.TrimPrefix(ip, "m/")), GoFiles: goFiles, Deps: []string{"errors", "syscall"}}
+	}
+	rows := []*listPkg{
+		row("m/direct", "a.go", "b.go"), row("m/tagged", "a.go"), row("m/plus", "a.go"), row("m/doc", "a.go"), row("m/named", "a_linux.go", "a_arm64.go"),
+		{ImportPath: "m/cgo", Name: "p", Dir: filepath.Join(dir, "cgo"), CgoFiles: []string{"a.go"}, Deps: []string{"syscall"}},
+		row("m/mixed", "a.go", "b.go"), row("m/far", "a.go"), row("m/near", "a.go"), row("m/farTagged", "a.go"), row("m/nearTagged", "a.go"),
+		row("m/vendored", "a.go"), row("m/vendor/x/sys", "a.go"), row("m/broken", "a.go"), row("m/twice", "a.go"),
+		{ImportPath: "m/pure", Name: "p", Dir: filepath.Join(dir, "pure"), GoFiles: []string{"a.go"}, Deps: []string{"errors"}},
+	}
+	e := &engine{listed: map[string]*listPkg{}}
+	for _, p := range rows {
+		e.listed[p.ImportPath] = p
+	}
+	e.listed["m/vendored"].ImportMap = map[string]string{"x/sys": "m/vendor/x/sys"}
+	for ip, want := range map[string]bool{
+		"m/direct": true, "m/tagged": false, "m/plus": false, "m/doc": true, "m/named": false, "m/cgo": false, "m/mixed": true,
+		"m/far": true, "m/near": true, "m/farTagged": false, "m/nearTagged": false, "m/vendored": true, "m/pure": false, "m/broken": false, "m/twice": false,
+		"m/unlisted": false,
+	} {
+		p := e.listed[ip]
+		if p == nil {
+			p = &listPkg{ImportPath: ip, Name: "p", Deps: []string{"syscall"}}
+		}
+		if got := e.givesSys(p); got != want {
+			t.Errorf("%s: %v, want %v", ip, got, want)
+		}
+	}
+	// A command: the last initialized of its binary, unless a test binary
+	// links it, of this build or of another.
 	for _, c := range []struct {
 		name string
 		p    listPkg
 		want bool
 	}{
-		{"syscall among the dependencies", listPkg{Name: "p", Deps: []string{"errors", "os", "syscall"}}, true},
-		{"none", listPkg{Name: "p", Deps: []string{"errors", "strings"}}, false},
 		{"a command", listPkg{Name: "main", Deps: []string{"errors"}}, true},
 		{"a command with tests", listPkg{Name: "main", TestGoFiles: []string{"main_test.go"}}, false},
 		{"a command with an external test package", listPkg{Name: "main", XTestGoFiles: []string{"x_test.go"}}, false},
-		{"a command with tests and syscall", listPkg{Name: "main", Deps: []string{"syscall"}, TestGoFiles: []string{"main_test.go"}, XTestGoFiles: []string{"x_test.go"}}, true},
+		{"a command with tests in another build", listPkg{Name: "main", IgnoredGoFiles: []string{"main_linux_test.go"}}, false},
+		{"a command with a file of another build", listPkg{Name: "main", IgnoredGoFiles: []string{"main_linux.go"}}, true},
+		{"a command with tests and syscall", listPkg{ImportPath: "m/direct", Name: "main", TestGoFiles: []string{"main_test.go"}, XTestGoFiles: []string{"x_test.go"}}, true},
+		{"a command with tests and syscall in this build", listPkg{ImportPath: "m/tagged", Name: "main", TestGoFiles: []string{"main_test.go"}}, false},
 	} {
-		if got := givesSys(&c.p); got != c.want {
+		if got := e.givesSys(&c.p); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestStandardLibraryGivesSys holds the premise of alwaysSys against the
+// toolchain: the packages of the standard library that the commands and the
+// tests of a module usually get syscall from depend on it in every build
+// (a file without a constraint imports it, or a package that does so), and
+// the ones without syscall among their dependencies do not.
+func TestStandardLibraryGivesSys(t *testing.T) {
+	e := newEngine(Config{})
+	e.root = t.TempDir()
+	want := map[string]bool{"fmt": true, "os": true, "os/exec": true, "time": true, "net/http": true, "io/fs": true, "log": true, "testing": true, "flag": true,
+		"strings": false, "errors": false, "sync": false, "bytes": false, "strconv": false, "sort": false, "math": false, "unicode/utf8": false}
+	list, err := e.goList(t.Context(), append([]string{"-deps", "-json=ImportPath,Dir,GoFiles,ImportMap,Deps"}, slices.Sorted(maps.Keys(want))...)...)
+	if err != nil {
+		t.Skip(err)
+	}
+	e.listed = map[string]*listPkg{}
+	for _, p := range list {
+		e.listed[p.ImportPath] = p
+	}
+	for ip, w := range want {
+		p := e.listed[ip]
+		if p == nil {
+			t.Fatalf("%s is not listed", ip)
+		}
+		if got := e.alwaysSys(ip); got != w || slices.Contains(p.Deps, "syscall") != w {
+			t.Errorf("%s: %v, want %v (syscall among its dependencies: %v)", ip, got, w, slices.Contains(p.Deps, "syscall"))
 		}
 	}
 }

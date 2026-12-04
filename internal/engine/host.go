@@ -99,6 +99,8 @@ type hostPlace struct {
 // the host's name that was added since the last run stops this one too.
 func (e *engine) placeHosts(ctx context.Context) error {
 	var mods []*listModule
+	var hostPaths []string
+	seenPath := map[string]bool{}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.tested() {
@@ -130,6 +132,35 @@ func (e *engine) placeHosts(ctx context.Context) error {
 			}
 		}
 		d.host = h
+		if !seenPath[h.path] {
+			seenPath[h.path] = true
+			hostPaths = append(hostPaths, h.path)
+		}
+	}
+	// Another module in the build list (a required or replaced module, or a
+	// vendored dependency) can also own a host's import path even when no
+	// package of the run imports it yet: the overlay's host would then cause
+	// an ambiguous import. Check all host paths in one batched go list -find
+	// before any verdict is reused (Codex review 24, 12).
+	if len(hostPaths) > 0 && e.goRun != nil {
+		args := []string{"-find", "-json=ImportPath,Dir,Module,Error"}
+		if e.cfg.Tags != "" {
+			args = append(args, "-tags", e.cfg.Tags)
+		}
+		list, err := e.goList(ctx, append(args, hostPaths...)...)
+		if err != nil {
+			return err
+		}
+		for _, p := range list {
+			if p.Dir == "" {
+				continue
+			}
+			where := p.Dir
+			if p.Module != nil && p.Module.Path != "" {
+				where = fmt.Sprintf("module %s (%s)", p.Module.Path, p.Dir)
+			}
+			return fmt.Errorf("%s already exists in %s; gomutator needs that import path for its runtime", p.ImportPath, where)
+		}
 	}
 	return nil
 }

@@ -228,6 +228,89 @@ theorem edge_kept {deps deps' : Deps} (sub : ∀ n d, d ∈ deps n → d ∈ dep
     rw [next_congr fun n _ => same hc n] at e'
     exact .step e' (ih (closed_cons hc (next_sound e').2.1))
 
+/-! ## The builds of a package
+
+The overlay's files are in every build of a directory: the one gomutator
+reads (its tags, its system) and the ones of the processes the tests start
+(`go run -tags=...`, `GOOS=... go build`). `edge_kept` asks, of the build
+it is used on, that the importer wait for `syscall` already: the call of
+`Sys` goes only to a package where that holds in every build. -/
+
+/-- A Go file: its package, what it imports, and whether every build has it
+(no build constraint, in its header or in its name; no test file; no
+`import "C"`). -/
+structure File where
+  pkg : Nat
+  imports : List Nat
+  always : Bool
+
+/-- What the packages wait for in the build that has the files `has` holds
+for. -/
+def depsIn (files : List File) (has : File → Bool) : Deps :=
+  fun n => (files.filter fun f => has f && f.pkg == n).flatMap File.imports
+
+/-- A chain of imports, each made by a file every build has (`alwaysSys`). -/
+inductive Sure (files : List File) : Nat → Nat → Prop
+  | refl (n : Nat) : Sure files n n
+  | step {a b c : Nat} {f : File} : f ∈ files → f.always = true → f.pkg = a → b ∈ f.imports →
+      Sure files b c → Sure files a c
+
+/-- Such a chain is there in every build. -/
+theorem sure_reach {files : List File} {has : File → Bool}
+    (all : ∀ f ∈ files, f.always = true → has f = true) {a c : Nat}
+    (s : Sure files a c) : Reach (depsIn files has) a c := by
+  induction s with
+  | refl n => exact .refl n
+  | step hf ha hp hb _ ih =>
+    refine .step ?_ ih
+    simp only [depsIn, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨_, ⟨hf, all _ hf ha, hp⟩, hb⟩
+
+/-- The call of `Sys` in a package `x` with such a chain to `s` (`syscall`):
+whatever the build, the import it brings changes nothing. -/
+theorem sys_kept {files : List File} {has : File → Bool}
+    (all : ∀ f ∈ files, f.always = true → has f = true) {x s : Nat} (ne : x ≠ s)
+    (sure : Sure files x s) {left done out : List Nat}
+    (h : Run (fun n => if n = x then s :: depsIn files has n else depsIn files has n) left done out) :
+    Closed (depsIn files has) done → Run (depsIn files has) left done out := by
+  refine edge_kept (fun n d hd => ?_) (fun n d hd => ?_) h
+  · by_cases e : n = x
+    · simp only [e, ite_true]; exact List.mem_cons_of_mem _ (e ▸ hd)
+    · simp only [e, ite_false]; exact hd
+  · by_cases e : n = x
+    · simp only [e, ite_true] at hd
+      cases List.mem_cons.mp hd with
+      | inl hs =>
+        cases sure with
+        | refl => exact absurd rfl ne
+        | step hf ha hp hb rest =>
+          refine ⟨_, ?_, hs ▸ sure_reach all rest⟩
+          simp only [e, depsIn, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+          exact ⟨_, ⟨hf, all _ hf ha, hp⟩, hb⟩
+      | inr hd => exact ⟨d, e ▸ hd, .refl d⟩
+    · simp only [e, ite_false] at hd
+      exact ⟨d, hd, .refl d⟩
+
+/-- Where only a file some build lacks makes `0` wait for `2`, there is no
+such chain, and the build without the file, given the import by the call
+alone, takes `1` before `0`, which it followed (Codex review 24, 3: a
+`//go:build !alternate` file with the import, and a command the tests build
+with the tag). -/
+theorem conditional_changes :
+    let files : List File := [⟨0, [2], false⟩]
+    ¬ Sure files 0 2 ∧
+    Run (depsIn files fun _ => false) [0, 1, 2] [] [0, 1, 2] ∧
+    Run (fun n => if n = 0 then 2 :: depsIn files (fun _ => false) n else depsIn files (fun _ => false) n)
+      [0, 1, 2] [] [1, 2, 0] := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro s
+    cases s with
+    | step hf ha _ _ _ =>
+      cases List.mem_singleton.mp hf
+      exact absurd ha (by decide)
+  · exact .step (n := 0) (by decide) (.step (n := 1) (by decide) (.step (n := 2) (by decide) (.stop (by decide))))
+  · exact .step (n := 1) (by decide) (.step (n := 2) (by decide) (.step (n := 0) (by decide) (.stop (by decide))))
+
 theorem filter_erase_neg (p : Nat → Bool) {n : Nat} (h : p n = false) :
     ∀ l : List Nat, (l.erase n).filter p = l.filter p
   | [] => rfl

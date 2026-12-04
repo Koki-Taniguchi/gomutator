@@ -1,10 +1,12 @@
 package engine
 
 import (
-	"go/ast"
+	"bytes"
+	"errors"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -26,36 +28,103 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
-// fileConstraint returns the build constraint of the Go file f, named name:
-// its //go:build line, or its // +build lines without one, and the system
-// and architecture its name ends with (go/build's goodOSArchFile, which
-// reads them as tags); nil for a file every build has.
-func fileConstraint(name string, f *ast.File) constraint.Expr {
-	var x, plus constraint.Expr
+// fileHeader reads the header of a Go file as the go command does
+// (go/build's parseFileHeader, which this follows line by line): plus is
+// the leading run of blank lines and // comments up to the last blank line
+// before the first line that is neither, where alone a // +build line
+// counts (a comment right above the package clause, with no blank line
+// between, is the package's documentation, not a constraint); goBuild is
+// the //go:build line, anywhere before the first text that is no comment
+// and outside a /* */ comment. Two such lines are an error.
+func fileHeader(content []byte) (plus []byte, goBuild string, err error) {
+	end := 0
+	p := content
+	ended := false       // a line that is neither blank nor a // comment was seen
+	inSlashStar := false // in a /* */ comment
+Lines:
+	for len(p) > 0 {
+		line := p
+		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+			line, p = line[:i], p[i+1:]
+		} else {
+			p = p[len(p):]
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 && !ended {
+			end = len(content) - len(p)
+			continue Lines
+		}
+		if !bytes.HasPrefix(line, []byte("//")) {
+			ended = true
+		}
+		if !inSlashStar && isGoBuildComment(line) {
+			if goBuild != "" {
+				return nil, "", errors.New("multiple //go:build comments")
+			}
+			goBuild = string(line)
+		}
+	Comments:
+		for len(line) > 0 {
+			if inSlashStar {
+				if i := bytes.Index(line, []byte("*/")); i >= 0 {
+					inSlashStar = false
+					line = bytes.TrimSpace(line[i+2:])
+					continue Comments
+				}
+				continue Lines
+			}
+			if bytes.HasPrefix(line, []byte("//")) {
+				continue Lines
+			}
+			if bytes.HasPrefix(line, []byte("/*")) {
+				inSlashStar = true
+				line = bytes.TrimSpace(line[2:])
+				continue Comments
+			}
+			break Lines // text that is no comment
+		}
+	}
+	return content[:end], goBuild, nil
+}
+
+// isGoBuildComment is go/build's: //go:build alone, or followed by a space.
+func isGoBuildComment(line []byte) bool {
+	rest, ok := bytes.CutPrefix(line, []byte("//go:build"))
+	return ok && (len(rest) == 0 || len(bytes.TrimSpace(rest)) < len(rest))
+}
+
+// fileConstraint returns the build constraint of the Go file named name
+// with the content src: its //go:build line, or its // +build lines without
+// one (fileHeader; go/build's shouldBuild), and the system and architecture
+// its name ends with (go/build's goodOSArchFile, which reads them as tags);
+// nil for a file every build has. An error is one the go command refuses
+// the file for.
+func fileConstraint(name string, src []byte) (constraint.Expr, error) {
+	var x constraint.Expr
 	and := func(a, b constraint.Expr) constraint.Expr {
 		if a == nil {
 			return b
 		}
 		return &constraint.AndExpr{X: a, Y: b}
 	}
-	for _, g := range f.Comments {
-		if g.Pos() > f.Package {
-			break
+	plus, goBuild, err := fileHeader(src)
+	if err != nil {
+		return nil, err
+	}
+	if goBuild != "" {
+		if x, err = constraint.Parse(goBuild); err != nil {
+			return nil, err
 		}
-		for _, c := range g.List {
-			e, err := constraint.Parse(c.Text)
-			if err != nil {
+	} else {
+		for line := range bytes.Lines(plus) {
+			text := string(bytes.TrimSpace(line))
+			if !strings.HasPrefix(text, "//") || !constraint.IsPlusBuild(text) {
 				continue
 			}
-			if constraint.IsGoBuild(c.Text) {
-				x = e
-			} else {
-				plus = and(plus, e)
+			if e, err := constraint.Parse(text); err == nil { // one that does not parse is no constraint
+				x = and(x, e)
 			}
 		}
-	}
-	if x == nil {
-		x = plus
 	}
 	name, _, _ = strings.Cut(name, ".")
 	if i := strings.Index(name, "_"); i >= 0 {
@@ -69,7 +138,7 @@ func fileConstraint(name string, f *ast.File) constraint.Expr {
 			x = and(x, &constraint.TagExpr{Tag: l[n-1]})
 		}
 	}
-	return x
+	return x, nil
 }
 
 // otherTestMains returns the build constraint of a TestMain gomutator adds
@@ -83,12 +152,16 @@ func otherTestMains(p *listPkg) constraint.Expr {
 	var x constraint.Expr
 	fset := token.NewFileSet()
 	for _, n := range p.IgnoredGoFiles {
-		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, n), nil, parser.SkipObjectResolution|parser.ParseComments)
+		src, err := os.ReadFile(filepath.Join(p.Dir, n))
+		if err != nil {
+			continue
+		}
+		f, err := parser.ParseFile(fset, n, src, parser.SkipObjectResolution)
 		if err != nil || !namesTestMain(f) {
 			continue // a file that does not parse is in no build that goes on
 		}
-		c := fileConstraint(n, f)
-		if c == nil {
+		c, err := fileConstraint(n, src)
+		if err != nil || c == nil {
 			continue
 		}
 		var not constraint.Expr = &constraint.NotExpr{X: c}

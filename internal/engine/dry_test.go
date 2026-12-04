@@ -412,7 +412,7 @@ func TestKidsRecords(t *testing.T) {
 		return &engine{snap: newSnapshot(), next: newSnapshot(), hits: map[string]int64{}, result: &Result{},
 			modOf: map[string]string{}, testDeps: map[string][]string{}, order: []string{"m/p", "m/q"},
 			pkgs: map[string]*pkgData{
-				"m/p": {target: true, files: []*FileState{{Rel: "p/p.go"}}, tests: []*TestState{{Name: "TestA"}, {Name: "TestB"}}, list: sys},
+				"m/p": {target: true, sys: true, files: []*FileState{{Rel: "p/p.go"}}, tests: []*TestState{{Name: "TestA"}, {Name: "TestB"}}, list: sys},
 				"m/q": {target: true, files: []*FileState{{Rel: "q/q.go"}}, tests: []*TestState{{Name: "TestQ"}}, list: pure},
 			}}
 	}

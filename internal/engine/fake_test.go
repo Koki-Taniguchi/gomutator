@@ -36,6 +36,7 @@ import (
 type fakeModule struct {
 	t    *testing.T
 	root string
+	std  string              // a directory of os/exec with a file that imports syscall, as the standard library's does
 	pkgs map[string]*fakePkg // by directory, relative to the root
 	// fails returns the tests, among those run, that fail with mutant m
 	// active; nil means none fail.
@@ -152,7 +153,10 @@ const fakeModPath = "example.com/m"
 
 func newFake(t *testing.T, pkgs map[string]*fakePkg) *fakeModule {
 	t.Helper()
-	f := &fakeModule{t: t, root: t.TempDir(), pkgs: pkgs, evaluations: 1}
+	f := &fakeModule{t: t, root: t.TempDir(), std: t.TempDir(), pkgs: pkgs, evaluations: 1}
+	if err := os.WriteFile(filepath.Join(f.std, "exec.go"), []byte("package exec\n\nimport _ \"syscall\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f.write("go.mod", "module "+fakeModPath+"\n\ngo 1.27\n")
 	for dir, p := range pkgs {
 		for name, src := range p.src {
@@ -392,6 +396,11 @@ func (f *fakeModule) list(args []string) []byte {
 			}
 			emit(testMainRow(lp.ImportPath, lp.Dir, main, deps...))
 		}
+	}
+	if !slices.Contains(args, "-export") && !slices.Contains(args, "-find") {
+		// What makes the packages that import it depend on syscall in
+		// every build (alwaysSys reads its file).
+		emit(&listPkg{ImportPath: "os/exec", Name: "exec", Dir: f.std, GoFiles: []string{"exec.go"}, Deps: []string{"syscall"}, Standard: true, DepOnly: true})
 	}
 	return out
 }

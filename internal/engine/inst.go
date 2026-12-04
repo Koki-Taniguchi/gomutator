@@ -59,7 +59,7 @@ func (e *engine) instrument(ctx context.Context) error {
 			return err
 		}
 		parts = append(parts, "decls", d.declsName) // a file of the directory that no build here has can change it
-		parts = append(parts, "sys", strconv.FormatBool(slices.Contains(d.list.Deps, "syscall")), "probes only", strconv.FormatBool(d.probeOnly),
+		parts = append(parts, "sys", strconv.FormatBool(d.sys), "probes only", strconv.FormatBool(d.probeOnly),
 			"arid", strings.Join(e.cfg.AridCallees, ","), "exclude", strings.Join(e.cfg.ExcludeMutators, ","),
 			"noise", strconv.FormatBool(e.cfg.MutateNoise))
 		// The package as another build has it: as its own test binary,
@@ -614,7 +614,7 @@ func (e *engine) testVariant(d *pkgData, v *listPkg, fset *token.FileSet, gc typ
 func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
 	opts := e.instOptions()
 	opts.ProbesOnly = d.probeOnly
-	opts.Sys = givesSys(d.list)
+	opts.Sys = d.sys
 	results, decls, sys := instrument.Instrument(tpkg, opts)
 	d.files, d.initHash = nil, instrument.InitOrderHash(tpkg)
 	for _, r := range results {
@@ -1232,15 +1232,6 @@ func (e *engine) indexScopes() {
 	}
 }
 
-// givesSys reports whether package p can give the runtime the system calls
-// (Sys) with the initialization order kept: syscall is among its
-// dependencies, so the import it gets is of a package it waits for already;
-// or it is a command without tests — package main, the last initialized of
-// the only binary that links it (a test binary would link it before others).
-func givesSys(p *listPkg) bool {
-	return slices.Contains(p.Deps, "syscall") || p.Name == "main" && len(p.TestGoFiles) == 0 && len(p.XTestGoFiles) == 0
-}
-
 // sysCommands gives the module's commands that are not instrumented a file
 // with the call of Sys, through the overlay: a test can build one that links
 // only instrumented packages without the call, which then could neither
@@ -1251,14 +1242,16 @@ func givesSys(p *listPkg) bool {
 // command's own variables, whose initialization may run instrumented code
 // and end the process. A command go list ./... does not name (in testdata,
 // or one a test writes) stays without, as does one with tests that does
-// not import syscall, and every command where no code is seen to start a
-// process: the tests that start one run for the mutants it may reach
-// (partialTests).
+// not depend on syscall in every build, and every command where no code is
+// seen to start a process: the tests that start one run for the mutants it
+// may reach (partialTests).
 func (e *engine) sysCommands(ctx context.Context) error {
 	if !e.quiet || !slices.ContainsFunc(e.order, func(ip string) bool { return e.pkgs[ip].commands }) {
 		return nil
 	}
-	args := []string{"-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Deps,Module"}
+	// With what the commands import, directly or not: the files that make
+	// them depend on syscall are read (alwaysSys).
+	args := []string{"-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,ImportMap,Deps,DepOnly,Module"}
 	if e.cfg.Tags != "" {
 		args = append(args, "-tags", e.cfg.Tags)
 	}
@@ -1266,9 +1259,17 @@ func (e *engine) sysCommands(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if e.listed == nil {
+		e.listed = map[string]*listPkg{}
+	}
+	for _, p := range list {
+		if _, ok := e.listed[p.ImportPath]; !ok {
+			e.listed[p.ImportPath] = p
+		}
+	}
 	for _, p := range list {
 		// A command whose Go files all import "C" has them in CgoFiles.
-		if d := e.pkgs[p.ImportPath]; p.Name != "main" || len(p.GoFiles)+len(p.CgoFiles) == 0 || p.Module == nil || !p.Module.Main || d != nil && d.target || !givesSys(p) {
+		if d := e.pkgs[p.ImportPath]; p.DepOnly || p.Name != "main" || len(p.GoFiles)+len(p.CgoFiles) == 0 || p.Module == nil || !p.Module.Main || d != nil && d.target || !e.givesSys(p) {
 			continue
 		}
 		decls, err := declsName(p.Dir)

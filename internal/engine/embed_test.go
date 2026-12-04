@@ -71,6 +71,45 @@ func TestOwnEmbedded(t *testing.T) {
 			"dep/data.txt":    "ok\n",
 			"dep/dep_test.go": "package dep\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed *.go\nvar source embed.FS\n\nfunc TestSource(t *testing.T) {}\n",
 		}, []string{"./lib"}, ""},
+		// Review 24 #4: an unselected child command that sysCommands adds a
+		// Sys file to embeds *.go (count-only check without knowing the name).
+		{"unselected_child_command_embeds_go", map[string]string{
+			"lib/f.go": lib,
+			"app/main.go": `package main
+
+import (
+	"embed"
+	"fmt"
+	"os"
+
+	"example.com/m/lib"
+)
+
+//go:embed *.go
+var src embed.FS
+
+func main() {
+	ents, _ := src.ReadDir(".")
+	if lib.F(1) && len(ents) != 1 {
+		fmt.Fprintln(os.Stderr, "unexpected embedded go files", len(ents))
+		os.Exit(1)
+	}
+}
+`,
+			"p/p_test.go": `package p
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestChild(t *testing.T) {
+	if out, err := exec.Command("go", "run", "../app").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+`,
+		}, []string{"./lib", "./p"}, "example.com/m/app: the //go:embed pattern *.go takes in app/0!gomutator_sys.go, which gomutator adds for the runs: a process the tests start that builds it would not find embedded what go test embeds;"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := module(t, tc.files)
@@ -168,7 +207,7 @@ func TestOwnEmbeddedRows(t *testing.T) {
 			return out, nil, nil
 		}
 		err := e.ownEmbedded(t.Context())
-		args := "list -e -overlay=" + filepath.Join(root, "cache", "overlay.json") + " -test -json=ImportPath,Dir,EmbedPatterns,EmbedFiles,TestEmbedPatterns,TestEmbedFiles,XTestEmbedPatterns,XTestEmbedFiles"
+		args := "list -e -overlay=" + filepath.Join(root, "cache", "overlay.json") + " -test -json=ImportPath,Dir,GoFiles,ForTest,EmbedPatterns,EmbedFiles,TestEmbedPatterns,TestEmbedFiles,XTestEmbedPatterns,XTestEmbedFiles"
 		if tc.tags != "" {
 			args += " -tags " + tc.tags
 		}
@@ -177,8 +216,8 @@ func TestOwnEmbeddedRows(t *testing.T) {
 			if err != nil || called != "" {
 				t.Errorf("%s: %v, go %s", tc.name, err, called)
 			}
-		case called != args+" m/p":
-			t.Errorf("%s: go %s\nwant  go %s m/p", tc.name, called, args)
+		case called != args+" "+before.Dir:
+			t.Errorf("%s: go %s\nwant  go %s %s", tc.name, called, args, before.Dir)
 		case tc.want == "" && err != nil, tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)):
 			t.Errorf("%s: %v\nwant %q", tc.name, err, tc.want)
 		}

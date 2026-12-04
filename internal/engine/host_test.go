@@ -369,3 +369,47 @@ func TestExternalTestRow(t *testing.T) {
 		t.Error("no mutant of the package edited")
 	}
 }
+
+// TestHostCollisionWithReplacedModule covers Review 24 #12: an unused required
+// and locally replaced module whose path collides with a generated host import
+// path must fail both cold and warm runs before any cached verdict is reused.
+func TestHostCollisionWithReplacedModule(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) { t.Fatal(\"bad\") } }\n",
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	r1 := run(t, dir, func(c *Config) { c.CacheDir = cacheDir })
+	if m := find(t, r1, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Fatalf("r1 status=%s, want Killed", m.Status)
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostPath := "example.com/m/p/" + hostDirName
+	if err := os.WriteFile(filepath.Join(other, "go.mod"), []byte("module "+hostPath+"\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "h.go"), []byte("package h\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gomod := "module example.com/m\n\ngo 1.27\n\nrequire " + hostPath + " v0.0.0\n\nreplace " + hostPath + " => ./other\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		noCache bool
+		cache   string
+	}{
+		{"warm_cache", false, cacheDir},
+		{"no_cache", true, t.TempDir()},
+	} {
+		_, err := Run(t.Context(), Config{Dir: dir, CacheDir: tc.cache, NoCache: tc.noCache, Jobs: 1})
+		if err == nil || !strings.Contains(err.Error(), hostPath+" already exists") {
+			t.Errorf("%s: err=%v, want host path collision error for %s", tc.name, err, hostPath)
+		}
+	}
+}

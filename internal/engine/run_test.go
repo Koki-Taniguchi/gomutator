@@ -673,7 +673,7 @@ func TestDiscoverSettings(t *testing.T) {
 	if res.Root != f.root || res.Module != fakeModPath {
 		t.Errorf("root %s, module %s", res.Root, res.Module)
 	}
-	if got := f.flagged("list "); len(got) != 1 || !strings.HasPrefix(got[0], "list -e -deps -test -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error ") {
+	if got := f.flagged("list "); len(got) != 2 || !strings.HasPrefix(got[0], "list -e -deps -test -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,HFiles,SwigFiles,SwigCXXFiles,SysoFiles,Imports,ImportMap,Deps,Standard,DepOnly,ForTest,Module,Error ") || !strings.HasPrefix(got[1], "list -e -find -json=ImportPath,Dir,Module,Error ") {
 		t.Errorf("go list %v", got)
 	}
 	if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "snapshot.json")); err != nil {
@@ -768,7 +768,7 @@ func TestRunOptions(t *testing.T) {
 			t.Errorf("an excluded mutator: %s %s", m.Func, m.Replacement)
 		}
 	}
-	if got := fmt.Sprint(f.ran("tags")); got != "[tags list integration tags test integration]" {
+	if got := fmt.Sprint(f.ran("tags")); got != "[tags list integration tags list integration tags test integration]" {
 		t.Errorf("build tags: %s", got)
 	}
 	// Another -test.cpu runs the tests otherwise: nothing is reused.
@@ -1394,7 +1394,7 @@ func TestSysCommands(t *testing.T) {
 		slices.Sort(got)
 		return got
 	}
-	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Deps,Module"
+	const list = "list -e -deps -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,ImportMap,Deps,DepOnly,Module"
 	pkgs := func(links ...string) map[string]*fakePkg {
 		p := calc()
 		p.links = links

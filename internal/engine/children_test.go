@@ -177,6 +177,54 @@ func TestCommandKinds(t *testing.T) {
 	}
 }
 
+// TestSysInEveryBuild: a package gets the call that gives the runtime the
+// system calls, which imports syscall, only if it depends on syscall in
+// every build. The tests' command is built with a tag that leaves out the
+// file that made x depend on syscall: x is initialized before y there, as
+// its name sorts, and stays so under gomutator; the mutant only the command
+// reaches is killed by the test that started a process. Where every build
+// has the file, x has the call, in the parent's build and the command's.
+//
+// As found (Codex review 24, 3): x had the call because syscall was among
+// its dependencies in the build gomutator saw; the command's build then got
+// the dependency from the call alone, initialized y first, and a test that
+// passes under go test failed (a baseline failure here; with a test that
+// tolerates the order, Killed where go test has Survived).
+func TestSysInEveryBuild(t *testing.T) {
+	endToEnd(t)
+	for name, c := range map[string]struct {
+		head  string // of the file of x that imports syscall
+		order string // of the initialization in the command the tests build with the tag
+		sys   bool
+	}{
+		"a tag leaves the import out":   {"//go:build !alternate\n\n", "XY", false},
+		"every build has the import":    {"", "YX", true},
+		"old constraint, another build": {"// +build !alternate\n\n", "XY", false},
+	} {
+		dir := module(t, map[string]string{
+			"a/a.go":       "package a\n\nvar S string\n",
+			"x/default.go": c.head + "package x\n\nimport _ \"syscall\"\n",
+			"x/x.go":       "package x\n\nimport \"example.com/m/a\"\n\nfunc init() { a.S += \"X\" }\n\nfunc F(x int) bool { return x == 0 }\n",
+			"y/y.go":       "package y\n\nimport \"example.com/m/a\"\n\nfunc init() { a.S += \"Y\" }\n",
+			"app/main.go":  "package main\n\nimport (\n\t\"example.com/m/a\"\n\t\"example.com/m/x\"\n\t_ \"example.com/m/y\"\n)\n\nfunc main() { println(a.S, x.F(1)) }\n",
+			"p/p.go":       "package p\n",
+			"p/p_test.go": "package p\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestF(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"run\", \"-tags=alternate\", \"../app\").CombinedOutput()\n" +
+				"\tif err != nil || string(out) != \"" + c.order + " false\\n\" {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n}\n",
+		})
+		res := run(t, dir, nil)
+		if m := find(t, res, "F", "EqualityOperator", "x != 0"); m.Status != Killed || len(m.KilledBy) != 1 || m.KilledBy[0] != "example.com/m/p#TestF" {
+			t.Errorf("%s: %s/%s, killed by %v", name, m.Status, m.Reason, m.KilledBy)
+		}
+		overlay, err := os.ReadFile(filepath.Join(dir, ".gomutator", "overlay.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(overlay), filepath.Join("x", "0!gomutator_sys.go")); got != c.sys {
+			t.Errorf("%s: x has the call of Sys: %v, want %v", name, got, c.sys)
+		}
+	}
+}
+
 // TestTestFilesDeclareUniverseNames: a package whose test files declare,
 // for the package, a name of the universe is mutated as far as the name
 // does not matter: the test file's function is not called by gomutator's
