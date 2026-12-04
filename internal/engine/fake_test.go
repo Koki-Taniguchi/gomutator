@@ -249,6 +249,19 @@ func (f *fakeModule) recordFlags(s string) {
 	f.flags = append(f.flags, s)
 }
 
+// normRootArgs replaces root with ROOT and normalizes path separators inside
+// arguments that reference root so test assertions stay OS-independent.
+func normRootArgs(args []string, root string) string {
+	norm := make([]string, len(args))
+	for i, a := range args {
+		if strings.Contains(a, root) {
+			a = filepath.ToSlash(strings.ReplaceAll(a, root, "ROOT"))
+		}
+		norm[i] = a
+	}
+	return strings.Join(norm, " ")
+}
+
 // flagged returns the arguments recorded that start with prefix, sorted.
 func (f *fakeModule) flagged(prefix string) []string {
 	f.mu.Lock()
@@ -421,7 +434,7 @@ func (f *fakeModule) build(args []string) (stderr string) {
 		}
 	}
 	f.record("build " + strings.Join(pkgs, " "))
-	f.recordFlags("build " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	f.recordFlags("build " + normRootArgs(args, f.root))
 	if f.buildFails != "" {
 		return strings.ReplaceAll(f.buildFails, "ROOT", f.root)
 	}
@@ -505,7 +518,7 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 		f.t.Error(err)
 	}
 	rel = filepath.ToSlash(rel)
-	f.recordFlags("test " + rel + " " + strings.ReplaceAll(strings.Join(args, " "), f.root, "ROOT"))
+	f.recordFlags("test " + rel + " " + normRootArgs(args, f.root))
 	f.recordFlags(fmt.Sprintf("timeout %s %s %s", rel, strings.Join(slices.DeleteFunc(slices.Clone(args), func(a string) bool { return !strings.HasPrefix(a, "-test.run=") }), " "), timeout.Round(time.Millisecond)))
 	filter, full, short := ".*", "", false
 	for _, a := range args {

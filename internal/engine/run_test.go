@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -1735,8 +1734,9 @@ func TestBuildFails(t *testing.T) {
 		t.Errorf("no site at the error: %v, built %d times", err, len(f.ran("build")))
 	}
 	f.buildFails = ""
-	f.write(".gomutator/bin/tmp/0/calc.test/x", "")
-	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), "calc.test") {
+	calcBin := binaryName("example.com/m/calc")
+	f.write(".gomutator/bin/tmp/0/"+calcBin+"/x", "")
+	if _, err := f.run(nil); err == nil || !strings.Contains(err.Error(), calcBin) {
 		t.Errorf("a directory in the way: %v", err)
 	}
 }
@@ -1752,7 +1752,7 @@ func TestRebuildWhatFailed(t *testing.T) {
 	}
 	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
 	f.compileError = "Add ArithmeticOperator a - b"
-	f.write(".gomutator/bin/tmp/0/calc.test", "stale")
+	f.write(".gomutator/bin/tmp/0/"+binaryName("example.com/m/calc"), "stale")
 	res := f.mustRun(nil)
 	if got := f.flagged("build "); len(got) != 2 || got[0] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc" ||
 		got[1] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc example.com/m/other" {
@@ -1768,7 +1768,7 @@ func TestRebuildWhatFailed(t *testing.T) {
 		t.Errorf("%d compile errors", n)
 	}
 	for _, ip := range []string{"example.com/m/calc", "example.com/m/other"} {
-		if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "bin", hashStrings(ip), path.Base(ip)+".test")); err != nil {
+		if _, err := os.Stat(filepath.Join(f.root, ".gomutator", "bin", hashStrings(ip), binaryName(ip))); err != nil {
 			t.Error(err)
 		}
 	}

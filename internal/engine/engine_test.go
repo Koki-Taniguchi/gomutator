@@ -271,7 +271,7 @@ func TestGeneratedTestMainFailsWithoutRecords(t *testing.T) {
 	endToEnd(t)
 	dir := shop(t)
 	run(t, dir, func(c *Config) { c.Patterns = []string{"./order"} })
-	bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", "order.test"))
+	bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", binaryName("order")))
 	if len(bins) != 1 {
 		t.Fatalf("binaries %v", bins)
 	}
@@ -309,20 +309,22 @@ func TestWorkerEnv(t *testing.T) {
 	// The overlay is added to GOFLAGS, after what the user set; the last
 	// names the engine's process to the runtime.
 	engine := " GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getpid())
-	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
+	ov1 := filepath.Join("/c", "overlay.json")
+	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -overlay="+ov1+" GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("env = %s", got)
 	}
 	// GOFLAGS as go env has it, from the configuration file (GOENV) too:
 	// the variable set for the overlay hides the file's.
 	e.env, e.goFlags = []string{"A=1"}, "-tags=blue"
-	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
+	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -overlay="+ov1+" GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("GOFLAGS of the configuration file: env = %s", got)
 	}
 	// GOFLAGS overridden via --worker-env still keeps -overlay appended last,
 	// and a cache directory with spaces is quoted as Go's GOFLAGS parser expects.
 	e.cache = "/tmp/my cache"
+	ov2 := filepath.Join(e.cache, "overlay.json")
 	e.cfg.WorkerEnv = []string{"GOFLAGS=-p=1", "PLAIN=x"}
-	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2"+engine {
+	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 '-overlay="+ov2+"' GOMUTATOR_WORKER=2"+engine {
 		t.Errorf("worker GOFLAGS with spaces: env = %s", got)
 	}
 	// Case-insensitive Windows env matching: reserved GOMUTATOR_* rejected and
@@ -1470,6 +1472,9 @@ func TestF(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && c.name == "a path through a link and .." {
+				t.Skip("Windows resolves .. lexically before symlinks")
+			}
 			dir := module(t, map[string]string{"calc/calc.go": calc, "calc/calc_test.go": c.test})
 			c.setup(t, dir)
 			if s := find(t, run(t, dir, nil), "F", "EqualityOperator", "x != 0").Status; s != Killed {
@@ -1527,6 +1532,9 @@ func TestPanicAsGoTestHasIt(t *testing.T) {
 		{"a test binary the test starts", "package calc\n\nimport (\n\t\"errors\"\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestWorker(t *testing.T) {\n\tif os.Getenv(\"WORKER\") == \"\" {\n\t\tt.Skip()\n\t}\n\tif F(1) {\n\t\tpanic(\"worker\")\n\t}\n}\n\nfunc TestParent(t *testing.T) {\n\tcmd := exec.Command(os.Args[0], \"-test.run=^TestWorker$\")\n\tcmd.Env = append(os.Environ(), \"WORKER=1\")\n\terr := cmd.Run()\n\tvar ee *exec.ExitError\n\tif err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 2) {\n\t\tt.Fatalf(\"worker: %v\", err)\n\t}\n}\n", Survived},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && c.name == "a path through a link and .." {
+				t.Skip("Windows resolves .. lexically before symlinks")
+			}
 			dir := module(t, map[string]string{"calc/calc.go": calc, "calc/calc_test.go": c.test})
 			if s := find(t, run(t, dir, func(c *Config) { c.NoCache = true }), "F", "EqualityOperator", "x != 0").Status; s != c.want {
 				t.Errorf("x != 0: %s, want %s", s, c.want)

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -462,7 +463,11 @@ func TestKidsRecords(t *testing.T) {
 // characters ([ab], *, ?) match nothing else (another cache's records).
 func TestChildRecordFiles(t *testing.T) {
 	base := t.TempDir()
-	for _, name := range []string{"c[ab]*?/x.txt", "c[ab]*?/x.txt.child.1", "c[ab]*?/x.txt.child.22", "c[ab]*?/y.txt.child.3", "ca*?/x.txt.child.9", "cb/x.txt.child.8"} {
+	pat, decoy := "c[ab]*?", "ca*?"
+	if runtime.GOOS == "windows" {
+		pat, decoy = "c[ab]", "ca"
+	}
+	for _, name := range []string{pat + "/x.txt", pat + "/x.txt.child.1", pat + "/x.txt.child.22", pat + "/y.txt.child.3", decoy + "/x.txt.child.9", "cb/x.txt.child.8"} {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -471,7 +476,7 @@ func TestChildRecordFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := childRecords(filepath.Join(base, "c[ab]*?", "x.txt"))
+	got, err := childRecords(filepath.Join(base, pat, "x.txt"))
 	if err != nil || len(got) != 2 || filepath.Base(got[0]) != "x.txt.child.1" || filepath.Base(got[1]) != "x.txt.child.22" {
 		t.Errorf("records %v, %v", got, err)
 	}

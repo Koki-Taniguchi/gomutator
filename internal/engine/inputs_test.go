@@ -378,6 +378,9 @@ func TestTestLogReadsLines(t *testing.T) {
 // to dir/inner, is dir/mode.txt (the OS takes ".." after the link), not
 // mode.txt: the read is kept as named, and hashed as the OS opens it.
 func TestTestLogReadsDotDotThroughLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves .. lexically before symlinks")
+	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -425,6 +428,9 @@ func TestTestLogReadsDotDotThroughLink(t *testing.T) {
 // yet): the link pointed elsewhere, or the file made, the test reads
 // another.
 func TestTestLogReadsDotDotAsNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves .. lexically before symlinks")
+	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -508,7 +514,7 @@ func TestStartedProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: append(os.Environ(), "TMPDIR="+tmp), snap: newSnapshot(), next: newSnapshot()}
+	e := &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: append(os.Environ(), "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp), snap: newSnapshot(), next: newSnapshot()}
 	path := filepath.Join(t.TempDir(), "test.log")
 	for _, c := range []struct {
 		name, log string

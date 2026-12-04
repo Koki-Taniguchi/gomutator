@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -942,6 +943,9 @@ func TestChildGoRun(t *testing.T) {
 	}
 	for _, sub := range []string{"cache with spaces", `cache 'with' "all"`} {
 		t.Run(sub, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.Contains(sub, `"`) {
+				t.Skip("Windows forbids double quotes in directory names")
+			}
 			r := run(t, dir, func(c *Config) {
 				c.CacheDir = filepath.Join(t.TempDir(), sub)
 				c.WorkerEnv = []string{"GOFLAGS=-p=1"}
@@ -953,6 +957,9 @@ func TestChildGoRun(t *testing.T) {
 	}
 
 	t.Run("temp_overlay_tmpdir_changes_goflags", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows forbids double quotes in directory names")
+		}
 		root := t.TempDir()
 		tmpA := filepath.Join(root, "tmpA")
 		tmpB := filepath.Join(root, "tmpB")

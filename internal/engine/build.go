@@ -211,7 +211,7 @@ func (e *engine) compileErrors(output string) []errorAt {
 		if m == nil {
 			continue
 		}
-		file := m[1]
+		file := filepath.Clean(m[1])
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(e.root, file)
 		}

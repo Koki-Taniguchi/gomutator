@@ -211,15 +211,15 @@ func checkInitOrder(t *testing.T, dir string, dirs []string, test string) (trace
 	mod := strings.Fields(string(goMod))[1] + "/"
 	plainDir := t.TempDir()
 	for _, d := range dirs {
-		base := filepath.Base(d)
-		plain := filepath.Join(plainDir, base+".test")
+		bin := binaryName(d)
+		plain := filepath.Join(plainDir, bin)
 		build := exec.Command("go", "test", "-c", "-vet=off", "-o", plain, "./"+d)
 		build.Dir = dir
 		build.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", base+".test"))
+		bins, _ := filepath.Glob(filepath.Join(dir, ".gomutator", "bin", "*", bin))
 		if len(bins) != 1 {
 			t.Fatalf("%s: binaries %v", d, bins)
 		}

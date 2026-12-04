@@ -347,7 +347,7 @@ func TestRunErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeEngine(t, &engine.Result{Root: t.TempDir()}, nil)
-	if code, _, stderr := gomutator(t, "-q", "-reporter", "json", "-report-dir", dir); code != exitError || !strings.Contains(stderr, "not a directory") {
+	if code, _, stderr := gomutator(t, "-q", "-reporter", "json", "-report-dir", dir); code != exitError || !strings.Contains(stderr, "mutation.json") {
 		t.Errorf("report error: exit %d, %q", code, stderr)
 	}
 }

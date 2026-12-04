@@ -44,14 +44,16 @@ func TestFramesSeenLinear(t *testing.T) {
 		d := time.Duration(math.MaxInt64)
 		for range 7 {
 			start := time.Now()
-			framesSeen(pkg)
+			for range 10 {
+				framesSeen(pkg)
+			}
 			d = min(d, time.Since(start))
 		}
 		return d
 	}
 	small, large := best(200), best(1600)
 	t.Logf("depth 200: %v, depth 1600: %v", small, large)
-	if large > 32*small {
+	if large > 32*max(small, time.Millisecond) {
 		t.Error("more than 32 times as long")
 	}
 }

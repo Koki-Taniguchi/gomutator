@@ -244,7 +244,11 @@ func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, pattern
 	for i, pkg := range strings.Fields(string(listOut)) {
 		// One at a time: go test -c refuses two packages whose paths end
 		// alike (one test binary name).
-		if cout, cfailed, err := goCmd("test", "-c", "-o", filepath.Join(binDir, strconv.Itoa(i)+".test"), pkg); err != nil {
+		bin := filepath.Join(binDir, strconv.Itoa(i)+".test")
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		if cout, cfailed, err := goCmd("test", "-c", "-o", bin, pkg); err != nil {
 			return "", err
 		} else if cfailed {
 			return "", fmt.Errorf("%w:\n%s\n%s", errPlainBuild, out, cout)

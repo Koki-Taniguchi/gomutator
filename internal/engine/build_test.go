@@ -38,16 +38,19 @@ func TestBatches(t *testing.T) {
 }
 
 func TestCompileErrors(t *testing.T) {
-	e := &engine{root: "/m", cache: "/m/.gomutator"}
-	got := e.compileErrors(`# example.com/m/p [example.com/m/p.test]
+	base := t.TempDir()
+	root := filepath.Join(base, "m")
+	cache := filepath.Join(root, ".gomutator")
+	e := &engine{root: root, cache: cache}
+	got := e.compileErrors(fmt.Sprintf(`# example.com/m/p [example.com/m/p.test]
 p/p.go:3:14: undefined: x
-	/m/.gomutator/overlay/q/q.go:12:2: cannot use y (variable of type int) as string value
-/m/r/r.go:7:1: missing return
+	%s:12:2: cannot use y (variable of type int) as string value
+%s:7:1: missing return
 ./s.go:1:9: syntax error
-/elsewhere/x.go:2:3: not in the module
+%s:2:3: not in the module
 note: module requires Go 1.27
 p/p_test.go:x:1: no position
-`)
+`, filepath.Join(cache, "overlay", "q", "q.go"), filepath.Join(root, "r", "r.go"), filepath.Join(base, "elsewhere", "x.go")))
 	if fmt.Sprint(got) != "[{p/p.go 3 14} {q/q.go 12 2} {r/r.go 7 1} {s.go 1 9} {../elsewhere/x.go 2 3}]" {
 		t.Errorf("errors %v", got)
 	}
@@ -73,8 +76,10 @@ func TestOverlayFiles(t *testing.T) {
 	if abs := filepath.Join(t.TempDir(), "x.go"); !strings.HasPrefix(overlayFile(abs), "overlay/.abs/") {
 		t.Errorf("an absolute path: %s", overlayFile(abs))
 	}
-	e := &engine{root: "/m", cache: "/m/.gomutator"}
-	if got := fmt.Sprint(e.compileErrors("/m/.gomutator/overlay/.up/libs/math/math.go:3:4: undefined: x\n")); got != "[{../libs/math/math.go 3 4}]" {
+	root := filepath.Join(t.TempDir(), "m")
+	modCache := filepath.Join(root, ".gomutator")
+	e := &engine{root: root, cache: modCache}
+	if got := fmt.Sprint(e.compileErrors(filepath.Join(modCache, "overlay", ".up", "libs", "math", "math.go") + ":3:4: undefined: x\n")); got != "[{../libs/math/math.go 3 4}]" {
 		t.Errorf("errors %s", got)
 	}
 	cache := t.TempDir()

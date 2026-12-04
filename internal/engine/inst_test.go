@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -529,6 +530,9 @@ func TestDeclsName(t *testing.T) {
 		{[]string{"0 x.go"}, ""},
 		{[]string{"0!\tx.go", "a.go"}, ""},
 	} {
+		if runtime.GOOS == "windows" && slices.ContainsFunc(c.names, func(s string) bool { return strings.Contains(s, "\t") }) {
+			continue
+		}
 		got, err := check(c.names)
 		if got != c.want || (err == nil) != (c.want != "") {
 			t.Errorf("%q: %q, %v, want %q", c.names, got, err, c.want)
@@ -537,7 +541,10 @@ func TestDeclsName(t *testing.T) {
 	// Any names: a name, before all of them, unless one of them leaves no
 	// room ("0", any number of "!", then a character before "!").
 	r := rand.New(rand.NewPCG(11, 4))
-	const chars = "0!! #-.9A_az\t\u00e9"
+	chars := "0!! #-.9A_az\t\u00e9"
+	if runtime.GOOS == "windows" {
+		chars = "0!! #-.9A_az\u00e9"
+	}
 	for range 300 {
 		var names []string
 		noRoom := false

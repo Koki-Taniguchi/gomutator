@@ -511,7 +511,7 @@ func TestDiffLinkAsksOnlyItsPaths(t *testing.T) {
 // changed, not a.inc.
 func TestDiffLinkSpellingHardLink(t *testing.T) {
 	dir, git, write := newRepo(t)
-	write("a.inc", "a\n")
+	write("a.inc", "aa\n")
 	write("zbody.inc", "1\n")
 	if _, err := os.Lstat(filepath.Join(dir, "ZBODY.INC")); err != nil {
 		t.Skip("names differ by case on this file system")
@@ -620,7 +620,13 @@ func TestCaseInsensitiveSymlinkLinear(t *testing.T) {
 	for i := range n {
 		target := fmt.Sprintf("T%03d.inc", i)
 		write(target, "package p\n")
-		symlink(t, dir, fmt.Sprintf("f%03d.go", i), fmt.Sprintf("t%03d.inc", i))
+		linkTarget := fmt.Sprintf("t%03d.inc", i)
+		if i == 0 {
+			if _, err := os.Lstat(filepath.Join(dir, linkTarget)); err != nil {
+				t.Skip("names differ by case on this file system")
+			}
+		}
+		symlink(t, dir, fmt.Sprintf("f%03d.go", i), linkTarget)
 	}
 	git("add", "-A")
 	git("commit", "-qm", "init")
@@ -647,6 +653,11 @@ func TestNFDNormalizationSymlinkLinear(t *testing.T) {
 		nfc := fmt.Sprintf("caf\u00e9%03d.inc", i)
 		nfd := fmt.Sprintf("cafe\u0301%03d.inc", i)
 		write(nfc, "package p\n")
+		if i == 0 {
+			if _, err := os.Lstat(filepath.Join(dir, nfd)); err != nil {
+				t.Skip("filesystem does not normalize NFC/NFD")
+			}
+		}
 		symlink(t, dir, fmt.Sprintf("l%03d.go", i), nfd)
 	}
 	git("add", "-A")
