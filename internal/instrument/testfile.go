@@ -17,6 +17,10 @@ import (
 	"unicode/utf8"
 )
 
+// Parts of this file are adapted from the Go source
+// (cmd/go/internal/load): Copyright 2009 The Go Authors, under the BSD-style
+// license in the NOTICE file.
+
 // TestFunc is a test, fuzz target or example found in a test file.
 type TestFunc struct {
 	Name string `json:"name"`

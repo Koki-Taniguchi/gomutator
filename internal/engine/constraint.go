@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// Parts of this file are adapted from the Go source (go/build,
+// internal/syslist): Copyright 2009 The Go Authors, under the BSD-style
+// license in the NOTICE file.
+
 // knownOS and knownArch are the systems and the architectures the go
 // command reads at the end of a file's name, to build the file for them
 // only (internal/syslist's KnownOS and KnownArch; TestKnownSystems holds

@@ -514,3 +514,8 @@ make mutate-clean               # empty the build cache those runs fill
 [docs/mutation-testable-go.md](docs/mutation-testable-go.md) collects what
 running gomutator on itself taught about writing Go that mutation testing
 can afford.
+
+## License
+
+[BSD 3-Clause](LICENSE). [NOTICE](NOTICE) lists what is adapted from Go and
+from mizchi/mutator, with their licenses.

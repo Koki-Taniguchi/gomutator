@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// Parts of this file are adapted from the Go source
+// (cmd/internal/quoted): Copyright 2009 The Go Authors, under the BSD-style
+// license in the NOTICE file.
+
 // goTestForwarded are the flags go test gives the test binary, with
 // "test." before the name (passFlagToTest in the go command's
 // cmd/go/internal/test/flagdefs.go; a flag of GOFLAGS can have the prefix
