@@ -37,7 +37,7 @@ func TestOwnEmbedded(t *testing.T) {
 		}, nil, "example.com/m/p: the //go:embed pattern *.go takes in p/p_test.go, which the runs build from gomutator's instrumented copy (and 2 more): the tests would not find embedded what go test embeds"},
 		{"all_of_a_tested_package", map[string]string{
 			"lib/f.go": lib, "p/p.go": "package p\n", "p/orig.txt": "ok\n", "p/p_test.go": evidence("all:*", "_gomutatorhost/host.go"),
-		}, nil, "example.com/m/p: the //go:embed pattern all:* takes in p/_gomutatorhost/host.go, which gomutator adds for the runs (and 5 more)"},
+		}, nil, "example.com/m/p: the //go:embed pattern all:* takes in p/_gomutatorhost/host.go, which gomutator adds for the runs (and 7 more)"},
 		{"external_test_package", map[string]string{
 			"lib/f.go": lib, "p/p.go": "package p\n", "p/x_test.go": strings.Replace(evidence("zz_*", "zz_gomutator_host_test.go"), "package p\n", "package p_test\n", 1), "p/zz_notes.txt": "ok\n",
 		}, nil, "example.com/m/p: the //go:embed pattern zz_* takes in p/zz_gomutator_host_test.go, which gomutator adds for the runs (and 1 more)"},
