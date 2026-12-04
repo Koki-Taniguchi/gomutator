@@ -173,7 +173,7 @@ func classify(m instrument.Mutant, f mutantFacts, tests map[string]*TestState) (
 		c.Hits = f.hits
 		return &c, reused, nil
 	}
-	j := &job{m: m, cands: cands, scopeHash: f.scopeHash}
+	j := &job{m: m, cands: cands, scopeHash: f.scopeHash, unobserved: len(f.reached) == 0 && len(f.partial) > 0}
 	if f.old != nil && f.old.Status == Killed && slices.Contains(cands, f.old.Killer) {
 		j.killer = f.old.Killer
 	}

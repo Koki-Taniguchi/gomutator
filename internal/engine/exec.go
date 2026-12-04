@@ -334,16 +334,17 @@ func contains(xs []string, x string) bool {
 }
 
 type job struct {
-	m         instrument.Mutant
-	cands     []string
-	killer    string
-	scopeHash string
-	cost      float64
-	entered   map[string]bool     // scope keys the mutant runs entered
-	blind     bool                // a run did not record all it entered or read
-	reads     map[string]bool     // what the mutant runs read (testLogReads)
-	whole     map[string]struct{} // binaries whose tests all ran (runMutant)
-	reason    string              // of a timeout
+	m          instrument.Mutant
+	cands      []string
+	killer     string
+	scopeHash  string
+	cost       float64
+	unobserved bool                // run only via partial/kids fallback with no observed dry-run reach
+	entered    map[string]bool     // scope keys the mutant runs entered
+	blind      bool                // a run did not record all it entered or read
+	reads      map[string]bool     // what the mutant runs read (testLogReads)
+	whole      map[string]struct{} // binaries whose tests all ran (runMutant)
+	reason     string              // of a timeout
 }
 
 // execute decides every mutant: from coverage, from the cache, or by running it.
@@ -835,6 +836,9 @@ func (e *engine) runJob(ctx context.Context, j *job, worker int, serial map[stri
 		}
 	}
 	st.Status = Survived
+	if j.unobserved {
+		st.Reason = ReasonUnobserved
+	}
 	return st
 }
 

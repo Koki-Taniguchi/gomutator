@@ -351,16 +351,24 @@ what `golang.org/x/tools/go/packages` does internally.
   When a command that links a `Sys` call runs without `GOMUTATOR_ENGINE`
   (and can write to the cache directory), gomutator stops with an error; a
   child that links no `Sys` call or runs in a read-only/isolated filesystem
-  cannot report the missing environment.
+  cannot report the missing environment. Likewise, a child process whose
+  file-descriptor limit leaves no free descriptor (for example, `ulimit -n 3`)
+  cannot open its dry-run record file; keep at least one free descriptor if
+  dry-run child coverage is needed.
 - A `go build`, `go run` or `go test` the tests start with other build tags
   or for another system (`-tags`, `GOOS`) compiles the files as they are
   instrumented for the build gomutator runs. The files only that build has
   are left as they are, without mutants. Where a name has another type or
   meaning there (a constant or a type a file of that build declares), the
   instrumented code may not compile: the test fails without mutants, and
-  the run stops. Tag-gated `//go:embed` patterns in files excluded from the
-  parent build are also scanned when tests can start child commands so a
-  child build cannot silently embed gomutator's overlay files.
+  the run stops. Single-file `go run cmd/tool/main.go` is supported
+  (declarations in files declaring `func main()` whose standalone meaning
+  differs from the whole package are excluded); multi-file subset lists such
+  as `go run main.go helper.go` that omit a sibling file changing name
+  resolution or types are outside single-file support—invoke the package path
+  (`go run ./cmd/tool`) instead. Tag-gated `//go:embed` patterns in files
+  excluded from the parent build are also scanned when tests can start child
+  commands so a child build cannot silently embed gomutator's overlay files.
 - What a process the tests start reads is not known (a script, a command):
   the verdict of a mutant whose runs started one is not reused, and a test
   binary that starts a process collects its coverage again at every run (its

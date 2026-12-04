@@ -54,6 +54,17 @@ func TestCount(t *testing.T) {
 	if c.Score != 25 || c.Reach != 75 || c.Strength != 33.3 {
 		t.Errorf("score %v reach %v strength %v", c.Score, c.Reach, c.Strength)
 	}
+	// A survivor run via partial/kids fallback (unobserved dry-run reach) must
+	// not be reported as NotReached, whereas a --only survivor with no reach
+	// still is (Codex review 28, 3).
+	unobs := &engine.MutantResult{Status: engine.Survived, Reason: engine.ReasonUnobserved, InScope: true}
+	if got := Gap(unobs); got != NotDetected {
+		t.Errorf("Gap(unobserved survivor) = %q, want %q", got, NotDetected)
+	}
+	onlyUnreached := &engine.MutantResult{Status: engine.Survived, InScope: true}
+	if got := Gap(onlyUnreached); got != NotReached {
+		t.Errorf("Gap(--only unreached survivor) = %q, want %q", got, NotReached)
+	}
 }
 
 func TestText(t *testing.T) {

@@ -36,7 +36,7 @@ func Gap(m *engine.MutantResult) string {
 		return NotReached
 	case m.Reason == engine.ReasonNotInfected: // a survivor's reason only
 		return NotInfected
-	case m.Status == engine.Survived && len(m.CoveredBy) == 0:
+	case m.Status == engine.Survived && len(m.CoveredBy) == 0 && m.Reason != engine.ReasonUnobserved:
 		return NotReached // run by --only, though no test reaches it
 	case m.Status == engine.Survived:
 		return NotDetected
