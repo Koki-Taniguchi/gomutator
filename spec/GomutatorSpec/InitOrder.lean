@@ -311,6 +311,83 @@ theorem conditional_changes :
   · exact .step (n := 0) (by decide) (.step (n := 1) (by decide) (.step (n := 2) (by decide) (.stop (by decide))))
   · exact .step (n := 1) (by decide) (.step (n := 2) (by decide) (.step (n := 0) (by decide) (.stop (by decide))))
 
+/-- A chain of unconditional imports restricted to packages whose physical
+sources a child `-modfile` cannot redirect (`fixed`: `syscall`, standard
+library, or same module as the importing package; Codex review 25, 5). -/
+inductive SureFixed (fixed : Nat → Bool) (files : List File) : Nat → Nat → Prop
+  | refl (n : Nat) : SureFixed fixed files n n
+  | step {a b c : Nat} {f : File} : f ∈ files → f.always = true → f.pkg = a →
+      fixed a = true → fixed b = true → b ∈ f.imports →
+      SureFixed fixed files b c → SureFixed fixed files a c
+
+/-- A `SureFixed` chain holds in every child build that keeps every `always`
+file of `fixed` packages, even when non-`fixed` external modules are
+redirected to different directories via `-modfile`. -/
+theorem sure_fixed_reach {fixed : Nat → Bool} {files : List File} {has : File → Bool}
+    (all : ∀ f ∈ files, fixed f.pkg = true → f.always = true → has f = true) {a c : Nat}
+    (s : SureFixed fixed files a c) : Reach (depsIn files has) a c := by
+  induction s with
+  | refl n => exact .refl n
+  | step hf ha hp hfa _ hb _ ih =>
+    refine .step ?_ ih
+    simp only [depsIn, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨_, ⟨hf, all _ hf (hp ▸ hfa) ha, hp⟩, hb⟩
+
+/-- Adding `x → s` under `SureFixed` preserves initialization order in every
+child build, including children running with `-modfile` on external modules. -/
+theorem sys_kept_fixed {fixed : Nat → Bool} {files : List File} {has : File → Bool}
+    (all : ∀ f ∈ files, fixed f.pkg = true → f.always = true → has f = true)
+    {x s : Nat} (ne : x ≠ s) (sure : SureFixed fixed files x s) {left done out : List Nat}
+    (h : Run (fun n => if n = x then s :: depsIn files has n else depsIn files has n) left done out) :
+    Closed (depsIn files has) done → Run (depsIn files has) left done out := by
+  refine edge_kept (fun n d hd => ?_) (fun n d hd => ?_) h
+  · by_cases e : n = x
+    · simp only [e, ite_true]; exact List.mem_cons_of_mem _ (e ▸ hd)
+    · simp only [e, ite_false]; exact hd
+  · by_cases e : n = x
+    · simp only [e, ite_true] at hd
+      cases List.mem_cons.mp hd with
+      | inl hs =>
+        cases sure with
+        | refl => exact absurd rfl ne
+        | step hf ha hp hfa _ hb rest =>
+          refine ⟨_, ?_, hs ▸ sure_fixed_reach all rest⟩
+          simp only [e, depsIn, List.mem_flatMap, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+          exact ⟨_, ⟨hf, all _ hf (hp ▸ hfa) ha, hp⟩, hb⟩
+      | inr hd => exact ⟨d, e ▸ hd, .refl d⟩
+    · simp only [e, ite_false] at hd
+      exact ⟨d, hd, .refl d⟩
+
+/-- Review 25 #5 counterexample: package `1` (`x`) unconditionally imports
+external module `0` (`bridge`, `fixed 0 = false`), which in the parent imports
+`syscall` (`3`), but in a `-modfile` child is redirected to a directory without
+`3`. Unrestricted `Sure` accepts `1 → 0 → 3`, while `SureFixed` rejects it;
+adding `1 → 3` reverses `[0, 1, 2, 3]` (`1` before `2`) into `[0, 2, 3, 1]`
+(`2` before `1`) in the child. -/
+theorem external_modfile_changes :
+    let fixed : Nat → Bool := fun n => n != 0
+    let xFile : File := ⟨1, [0], true⟩
+    let depFile : File := ⟨0, [3], true⟩
+    let files : List File := [xFile, depFile]
+    let childHas : File → Bool := fun f => f.pkg == 1
+    Sure files 1 3 ∧
+    ¬ SureFixed fixed files 1 3 ∧
+    Run (depsIn files childHas) [0, 1, 2, 3] [] [0, 1, 2, 3] ∧
+    Run (fun n => if n = 1 then 3 :: depsIn files childHas n else depsIn files childHas n)
+      [0, 1, 2, 3] [] [0, 2, 3, 1] := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · exact .step (f := ⟨1, [0], true⟩) (b := 0) (by simp) rfl rfl (by decide)
+      (.step (f := ⟨0, [3], true⟩) (b := 3) (by simp) rfl rfl (by decide) (.refl 3))
+  · intro s
+    cases s with
+    | step hf _ hp _ hfb hb _ =>
+      rcases List.mem_cons.mp hf with rfl | h2
+      · simp at hb; subst hb; simp at hfb
+      · rcases List.mem_singleton.mp h2 with rfl
+        simp at hp
+  · exact .step (n := 0) (by decide) (.step (n := 1) (by decide) (.step (n := 2) (by decide) (.step (n := 3) (by decide) (.stop (by decide)))))
+  · exact .step (n := 0) (by decide) (.step (n := 2) (by decide) (.step (n := 3) (by decide) (.step (n := 1) (by decide) (.stop (by decide)))))
+
 theorem filter_erase_neg (p : Nat → Bool) {n : Nat} (h : p n = false) :
     ∀ l : List Nat, (l.erase n).filter p = l.filter p
   | [] => rfl

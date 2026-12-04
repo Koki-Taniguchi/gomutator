@@ -334,9 +334,11 @@ what `golang.org/x/tools/go/packages` does internally.
 - Such a command records what it reaches when it links a mutated package
   that depends unconditionally on `syscall` across build configurations (a
   chain of non-test, non-cgo files with no build constraint reaching
-  `syscall`), or when it is one of the module's commands (`go list ./...`)
-  without tests. A command in `testdata`, or one a test writes, that links
-  only mutated packages without an unconditional `syscall` chain records
+  `syscall` through `syscall`, standard-library packages, or same-module
+  packages — external or vendored modules that a child `-modfile` could
+  redirect are not relied on), or when it is one of the module's commands
+  (`go list ./...`) without tests. A command in `testdata`, or one a test
+  writes, that links only mutated packages without such a chain records
   nothing: every test of a binary that starts a process then runs for every
   mutant of those packages, and that binary collects its coverage again at
   every run.
@@ -353,7 +355,9 @@ what `golang.org/x/tools/go/packages` does internally.
   are left as they are, without mutants. Where a name has another type or
   meaning there (a constant or a type a file of that build declares), the
   instrumented code may not compile: the test fails without mutants, and
-  the run stops.
+  the run stops. Tag-gated `//go:embed` patterns in files excluded from the
+  parent build are also scanned when tests can start child commands so a
+  child build cannot silently embed gomutator's overlay files.
 - What a process the tests start reads is not known (a script, a command):
   the verdict of a mutant whose runs started one is not reused, and a test
   binary that starts a process collects its coverage again at every run (its
@@ -363,18 +367,27 @@ what `golang.org/x/tools/go/packages` does internally.
   un-waited (`Process.Release`) or still-running children are detected as
   well (children auto-reaped while `SIGCHLD` is ignored on Linux leave no
   rusage or zombie and remain outside the model); on other Unix systems and
-  Windows, un-waited processes fall back to the test log. If a test replaces
-  its own process image with `syscall.Exec`, the new image detects the
-  `.live` marker, marks the dry run partial/replaced with a warning, and
-  marks mutant runs blind.
+  Windows, un-waited processes fall back to the test log. When running as
+  PID 1 or under Linux `PR_SET_CHILD_SUBREAPER`, the outer wrapper re-execs
+  the engine as a child and reaps adopted orphans via `Wait4(-1)`. If a test
+  or a package `init` replaces its own process image with `syscall.Exec`, the
+  new image detects the `.live` marker (created as early as the first `Sys`
+  call), marks the dry run partial/replaced with a warning, and marks mutant
+  runs blind.
 - Where the test files of a package (or files left out of the current build
   for another tag/OS) declare, for the package, a predeclared name that its
   code uses (a helper `min` or `len`), or where an internal test file
-  changes how a package declaration type-checks (for example a method
-  shadowing an embedded field or method), those declarations are not
-  mutated, with a warning. Where a predeclared name used by gomutator's own
-  code (a type, `true`, `false`, `nil`, `new`) or a package type declaration
-  itself changes, the package is not mutated.
+  changes how a package declaration type-checks — either in the package's
+  own test binary or in another package compiled for that test binary
+  (`q [p.test]`) — those declarations are not mutated, with a warning. Where
+  a predeclared name used by gomutator's own code (a type, `true`, `false`,
+  `nil`, `new`) or a package type declaration itself changes, the package is
+  not mutated.
+- Direct and deferred calls to `t.Parallel()` / `(*testing.T).Parallel(t)`
+  pause the test's duration timer while waiting on parallel siblings; bare
+  method values (`f := t.Parallel`) and method expressions
+  (`f := (*testing.T).Parallel`) are left unwrapped so `reflect` /
+  `runtime.FuncForPC` observe the original function pointer.
 - What gomutator adds to a package's tests may not change the order in which
   the packages are initialized: where it cannot tell that the order is kept,
   the run stops before any mutant is scored. A package with no external test
