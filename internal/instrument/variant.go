@@ -25,12 +25,21 @@ import (
 // Constants are not looked at themselves (no code of theirs is mutated): a
 // declaration that uses one whose value or type changed differs by it.
 func Differs(files []*ast.File, a, b *types.Info) []ast.Node {
+	return DiffersIn(nil, files, a, b)
+}
+
+// DiffersIn is like Differs, and uses fset (when non-nil) to compare object
+// declaration positions by file, line and column when objects come from
+// separate export-data loads (e.g. a package type-checked against plain p vs
+// p [p.test]).
+func DiffersIn(fset *token.FileSet, files []*ast.File, a, b *types.Info) []ast.Node {
+	ctx := &diffCtx{fset: fset, types: map[types.Type]string{}}
 	var out []ast.Node
 	for _, f := range files {
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
-				if differs(d, a, b) {
+				if ctx.differs(d, a, b) {
 					out = append(out, d)
 				}
 			case *ast.GenDecl:
@@ -38,7 +47,7 @@ func Differs(files []*ast.File, a, b *types.Info) []ast.Node {
 					continue
 				}
 				for _, spec := range d.Specs {
-					if differs(spec, a, b) {
+					if ctx.differs(spec, a, b) {
 						out = append(out, spec)
 					}
 				}
@@ -48,7 +57,12 @@ func Differs(files []*ast.File, a, b *types.Info) []ast.Node {
 	return out
 }
 
-func differs(root ast.Node, a, b *types.Info) bool {
+type diffCtx struct {
+	fset  *token.FileSet
+	types map[types.Type]string
+}
+
+func (c *diffCtx) differs(root ast.Node, a, b *types.Info) bool {
 	found := false
 	ast.Inspect(root, func(n ast.Node) bool {
 		if found || n == nil {
@@ -57,30 +71,48 @@ func differs(root ast.Node, a, b *types.Info) bool {
 		if e, ok := n.(ast.Expr); ok {
 			ta, oka := a.Types[e]
 			tb, okb := b.Types[e]
-			found = oka != okb || oka && !sameTypeAndValue(ta, tb)
+			found = oka != okb || oka && !c.sameTypeAndValue(ta, tb)
 		}
 		switch n := n.(type) {
 		case *ast.Ident:
-			found = found || !sameObject(a.Uses[n], b.Uses[n]) || !sameObject(a.Defs[n], b.Defs[n])
+			found = found || !c.sameObject(a.Uses[n], b.Uses[n]) || !c.sameObject(a.Defs[n], b.Defs[n])
 		case *ast.SelectorExpr:
-			found = found || !sameSelection(a.Selections[n], b.Selections[n])
+			found = found || !c.sameSelection(a.Selections[n], b.Selections[n])
 		}
-		found = found || !sameObject(a.Implicits[n], b.Implicits[n])
+		found = found || !c.sameObject(a.Implicits[n], b.Implicits[n])
 		return !found
 	})
 	return found
 }
 
-// typeString writes a type with the paths of its packages: the two
-// type-checkings have their own objects for the package's types.
-func typeString(t types.Type) string {
+// typeString writes a type with the paths of its packages, memoized for the
+// duration of one Differs call so large anonymous types are formatted at most
+// once per types.Type (Codex review 25, 11).
+func (c *diffCtx) typeString(t types.Type) string {
 	if t == nil {
 		return ""
 	}
-	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
+	if s, ok := c.types[t]; ok {
+		return s
+	}
+	s := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+	c.types[t] = s
+	return s
 }
 
-func sameTypeAndValue(a, b types.TypeAndValue) bool {
+func (c *diffCtx) samePos(a, b token.Pos) bool {
+	if a == b {
+		return true
+	}
+	if c.fset == nil || !a.IsValid() || !b.IsValid() {
+		return false
+	}
+	pa := c.fset.PositionFor(a, false)
+	pb := c.fset.PositionFor(b, false)
+	return pa.Filename == pb.Filename && pa.Line == pb.Line && pa.Column == pb.Column
+}
+
+func (c *diffCtx) sameTypeAndValue(a, b types.TypeAndValue) bool {
 	if a.IsVoid() != b.IsVoid() || a.IsType() != b.IsType() || a.IsBuiltin() != b.IsBuiltin() || a.IsValue() != b.IsValue() ||
 		a.IsNil() != b.IsNil() || a.Addressable() != b.Addressable() || a.Assignable() != b.Assignable() || a.HasOk() != b.HasOk() {
 		return false
@@ -88,13 +120,13 @@ func sameTypeAndValue(a, b types.TypeAndValue) bool {
 	if (a.Value == nil) != (b.Value == nil) || a.Value != nil && (a.Value.Kind() != b.Value.Kind() || a.Value.ExactString() != b.Value.ExactString()) {
 		return false
 	}
-	return typeString(a.Type) == typeString(b.Type)
+	return c.typeString(a.Type) == c.typeString(b.Type)
 }
 
 // sameObject reports whether the two type-checkings mean the same by a
 // name: the object declared at the same place (they share the syntax, and
 // what they import), of the same kind and type; or none in both.
-func sameObject(a, b types.Object) bool {
+func (c *diffCtx) sameObject(a, b types.Object) bool {
 	if a == b {
 		return true
 	}
@@ -108,7 +140,7 @@ func sameObject(a, b types.Object) bool {
 	if b.Pkg() != nil {
 		pb = b.Pkg().Path()
 	}
-	if a.Pos() != b.Pos() || a.Name() != b.Name() || pa != pb || typeString(a.Type()) != typeString(b.Type()) {
+	if !c.samePos(a.Pos(), b.Pos()) || a.Name() != b.Name() || pa != pb || c.typeString(a.Type()) != c.typeString(b.Type()) {
 		return false
 	}
 	switch a := a.(type) {
@@ -140,12 +172,12 @@ func sameObject(a, b types.Object) bool {
 	return false
 }
 
-func sameSelection(a, b *types.Selection) bool {
+func (c *diffCtx) sameSelection(a, b *types.Selection) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
 	return a.Kind() == b.Kind() && a.Indirect() == b.Indirect() && slices.Equal(a.Index(), b.Index()) &&
-		sameObject(a.Obj(), b.Obj()) && typeString(a.Recv()) == typeString(b.Recv()) && typeString(a.Type()) == typeString(b.Type())
+		c.sameObject(a.Obj(), b.Obj()) && c.typeString(a.Recv()) == c.typeString(b.Recv()) && c.typeString(a.Type()) == c.typeString(b.Type())
 }
 
 // DeclName names a declaration Differs returned, as the scopes are named: a

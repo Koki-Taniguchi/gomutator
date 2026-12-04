@@ -93,6 +93,116 @@ func TestF(t *testing.T) {
 	checkStage("float_restored", "package p\n\nfunc (T) V() float64 { return 1 }\n", false, true)
 }
 
+// TestCrossPackageTestVariantDiffers covers Review 25 #1: when package p's
+// internal test file shadows a method used by another package q, and p_test
+// imports q (compiled as q [p.test]), q's differing declaration G is excluded
+// with a warning rather than producing a stale CompileError, and removing or
+// restoring p's internal test file keeps warm caches in sync with --no-cache.
+func TestCrossPackageTestVariantDiffers(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"p/p.go": `package p
+
+type Inner struct{}
+
+func (Inner) V() int { return 1 }
+
+type T struct{ Inner }
+
+func Same() int { return 1 }
+`,
+		"p/v_test.go": "package p\n\nfunc (T) V() float64 { return 1 }\n",
+		"q/f.go": `package q
+
+import "example.com/m/p"
+
+func F(x int) bool { return x == 0 }
+
+func H() int { return p.Same() + 1 }
+
+func G() any { return p.T{}.V() + 1 }
+`,
+		"p/x_test.go": `package p_test
+
+import (
+	"testing"
+
+	"example.com/m/q"
+)
+
+func TestValue(t *testing.T) {
+	if q.F(1) {
+		t.Fatal("F")
+	}
+	_ = q.H()
+	_ = q.G()
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	hasMutant := func(r *Result, fn, mutator string) bool {
+		return slices.ContainsFunc(r.Mutants, func(m *MutantResult) bool {
+			return m.Func == fn && m.Mutator == mutator && !m.CompileError
+		})
+	}
+	hasCompileErr := func(r *Result, fn string) bool {
+		return slices.ContainsFunc(r.Mutants, func(m *MutantResult) bool {
+			return m.Func == fn && m.CompileError
+		})
+	}
+	checkStage := func(step, testSrc string, wantGArith, wantDiffWarn bool) {
+		t.Helper()
+		vpath := filepath.Join(dir, "p/v_test.go")
+		if testSrc == "" {
+			if err := os.Remove(vpath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(vpath, []byte(testSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		b := run(t, dir, func(c *Config) { c.NoCache, c.CacheDir = true, t.TempDir(); c.Patterns = []string{"./p", "./q"} })
+		c := run(t, dir, func(c *Config) { c.CacheDir = cacheDir; c.Patterns = []string{"./p", "./q"} })
+		for _, pair := range []struct {
+			name string
+			res  *Result
+		}{{"B", b}, {"C", c}} {
+			if m := find(t, pair.res, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+				t.Errorf("%s/%s: F status=%s, want Killed", step, pair.name, m.Status)
+			}
+			// Unchanged H referencing p.Same() must keep its arithmetic mutant.
+			if !hasMutant(pair.res, "H", "ArithmeticOperator") {
+				t.Errorf("%s/%s: H ArithmeticOperator missing (warnings=%q)", step, pair.name, pair.res.Warnings)
+			}
+			if hasCompileErr(pair.res, "G") {
+				t.Errorf("%s/%s: unexpected CompileError on G", step, pair.name)
+			}
+			if got := hasMutant(pair.res, "G", "ArithmeticOperator"); got != wantGArith {
+				t.Errorf("%s/%s: G ArithmeticOperator present=%v, want %v (warnings=%q)", step, pair.name, got, wantGArith, pair.res.Warnings)
+			}
+			gotWarn := slices.ContainsFunc(pair.res.Warnings, func(w string) bool {
+				return strings.Contains(w, "not mutated") && strings.Contains(w, "G (")
+			})
+			if gotWarn != wantDiffWarn {
+				t.Errorf("%s/%s: diff warning=%v, want %v (warnings=%q)", step, pair.name, gotWarn, wantDiffWarn, pair.res.Warnings)
+			}
+		}
+		if len(b.Mutants) != len(c.Mutants) {
+			t.Errorf("%s: B mutants=%d != C mutants=%d", step, len(b.Mutants), len(c.Mutants))
+		} else {
+			for i := range b.Mutants {
+				if b.Mutants[i].Key != c.Mutants[i].Key || b.Mutants[i].Status != c.Mutants[i].Status {
+					t.Errorf("%s: mutant[%d] B=(%s,%s) != C=(%s,%s)", step, i, b.Mutants[i].Key, b.Mutants[i].Status, c.Mutants[i].Key, c.Mutants[i].Status)
+				}
+			}
+		}
+	}
+
+	checkStage("float", "package p\n\nfunc (T) V() float64 { return 1 }\n", false, true)
+	checkStage("int", "package p\n\nfunc (T) V() int { return 1 }\n", false, true)
+	checkStage("removed", "", true, false)
+	checkStage("restored", "package p\n\nfunc (T) V() float64 { return 1 }\n", false, true)
+}
+
 // TestGeneratedNamesAvoidTestBlock covers Review 24 #13: identifiers like
 // _gmrt declared in an internal test file (or ignored file of the same
 // package) must not collide with gomutator's generated import aliases.

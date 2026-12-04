@@ -77,11 +77,27 @@ func (e *engine) instrument(ctx context.Context) error {
 		for _, n := range slices.Concat(d.list.TestGoFiles, d.list.IgnoredGoFiles) {
 			tparts = append(tparts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
-		v := e.variants[ip+" ["+ip+".test]"]
-		if v != nil {
+		variants := e.pkgVariants(d)
+		for _, v := range variants {
+			tparts = append(tparts, "variant", v.ImportPath)
 			for _, dep := range v.Deps {
 				if _, ok := e.pkgs[dep]; ok && !slices.Contains(d.list.Deps, dep) {
 					tparts = append(tparts, dep, e.apiHash(dep, api))
+				}
+			}
+			if v.ForTest != ip {
+				if ft := e.listed[v.ForTest]; ft != nil {
+					tparts = append(tparts, "fortest", ft.ImportPath)
+					for _, n := range ft.TestGoFiles {
+						path := filepath.Join(ft.Dir, n)
+						h := e.next.Hashes[e.rel(path)].Hash
+						if h == "" {
+							if fh, err := e.fileHash(path); err == nil {
+								h = fh
+							}
+						}
+						tparts = append(tparts, n, h)
+					}
 				}
 			}
 			tparts = append(tparts, "test modules", e.modulesHash(v.Deps))
@@ -97,9 +113,9 @@ func (e *engine) instrument(ctx context.Context) error {
 		d.inputHash = hashStrings(append(parts, "hidden", strings.Join(d.hidden, ","), "taken", strings.Join(d.taken, ","))...)
 		if old != nil && old.InputHash == d.inputHash {
 			// The sites that did not compile still do not; once the code or
-			// the types it uses change, they may. Not with the test files:
-			// a declaration that is another thing with them has no mutant
-			// (differs), and the others compile there as they do alone.
+			// the types it uses change, they may. Not with the test variants:
+			// a declaration that is another thing in any test variant has no
+			// mutant (differs), and the others compile there as they do alone.
 			for _, f := range old.Files {
 				for _, m := range f.Mutants {
 					if m.CompileError {
@@ -109,18 +125,17 @@ func (e *engine) instrument(ctx context.Context) error {
 			}
 			if e.overlaysExist(old) {
 				d.files, d.initHash, d.hiddenUsed = old.Files, old.InitHash, old.HiddenUsed
-				tested := v != nil && len(d.list.TestGoFiles) > 0
 				switch {
 				case same:
 					d.testInitHash, d.differs = old.TestInitHash, old.Differs
 					continue
-				case tested:
+				case len(variants) > 0:
 					order = append(order, d) // instrumented again there if other declarations differ
 					continue
 				case len(old.Differs) == 0:
 					continue
 				}
-				// Its test files are gone, and with them what they changed.
+				// Its test variants are gone, and with them what they changed.
 				for _, f := range old.Files {
 					for _, m := range f.Mutants {
 						delete(e.disabled, m.Key)
@@ -266,21 +281,52 @@ func gcImporter(fset *token.FileSet, exports map[string]string) types.Importer {
 // order keep their instrumentation while the same declarations mean
 // another thing with their test files as before: only that, and the order
 // their variables are initialized in there, is read again (testVariant).
+func (e *engine) pkgVariants(d *pkgData) []*listPkg {
+	ip := d.list.ImportPath
+	var out []*listPkg
+	for row, v := range e.variants {
+		if e.extTests[row] || rowBase(row) != ip {
+			continue
+		}
+		if v.ForTest == ip {
+			if len(d.list.TestGoFiles) > 0 {
+				out = append(out, v)
+			}
+			continue
+		}
+		if ft := e.listed[v.ForTest]; ft != nil && len(ft.TestGoFiles) > 0 {
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b *listPkg) int { return strings.Compare(a.ImportPath, b.ImportPath) })
+	return out
+}
+
 func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) error {
 	exports := map[string]string{}
 	lists := make([]*listPkg, 0, 2*(len(need)+len(order)))
+	forTestSet := map[string]struct{}{}
 	for _, d := range slices.Concat(need, order) {
 		lists = append(lists, d.list)
-		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil {
-			lists = append(lists, v) // with its test files' imports
+		for _, v := range e.pkgVariants(d) {
+			lists = append(lists, v) // with its test variants' imports
+			if v.ForTest != "" && v.ForTest != d.list.ImportPath {
+				forTestSet[v.ForTest] = struct{}{}
+			}
 		}
 	}
-	if imports := importsOf(lists); len(imports) > 0 {
+	var plainImports []string
+	for _, imp := range importsOf(lists) {
+		if !strings.Contains(imp, " [") {
+			plainImports = append(plainImports, imp)
+		}
+	}
+	if len(plainImports) > 0 {
 		args := []string{"-export", "-json=ImportPath,Export,Error"}
 		if e.cfg.Tags != "" {
 			args = append(args, "-tags", e.cfg.Tags)
 		}
-		list, err := e.goList(ctx, append(args, imports...)...)
+		list, err := e.goList(ctx, append(args, plainImports...)...)
 		if err != nil {
 			return err
 		}
@@ -288,11 +334,26 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 			exports[p.ImportPath] = p.Export
 		}
 	}
+	if len(forTestSet) > 0 {
+		args := []string{"-export", "-deps", "-test", "-json=ImportPath,ForTest,Export,Error"}
+		if e.cfg.Tags != "" {
+			args = append(args, "-tags", e.cfg.Tags)
+		}
+		list, err := e.goList(ctx, append(args, slices.Sorted(maps.Keys(forTestSet))...)...)
+		if err != nil {
+			return err
+		}
+		for _, p := range list {
+			if p.Export != "" && (p.ForTest != "" || exports[p.ImportPath] == "") {
+				exports[p.ImportPath] = p.Export
+			}
+		}
+	}
 	fset := token.NewFileSet()
 	gc := e.importer(fset, exports)
 	goVersion := langVersion(e.modGo)
 	for _, d := range order {
-		init, _, differs, err := e.testVariant(d, e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"], fset, gc, goVersion, nil, nil, nil)
+		init, _, differs, err := e.testVariants(d, e.pkgVariants(d), fset, gc, exports, goVersion, nil, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -379,8 +440,8 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 			}
 			d.hiddenUsed = slices.Sorted(maps.Keys(used))
 		}
-		if v := e.variants[d.list.ImportPath+" ["+d.list.ImportPath+".test]"]; v != nil && len(d.list.TestGoFiles) > 0 {
-			init, nodes, differs, err := e.testVariant(d, v, fset, gc, goVersion, files, srcs, info)
+		if variants := e.pkgVariants(d); len(variants) > 0 {
+			init, nodes, differs, err := e.testVariants(d, variants, fset, gc, exports, goVersion, files, srcs, info)
 			if err != nil {
 				return err
 			}
@@ -521,12 +582,19 @@ func blockIdents(dir, pkg string, names ...[]string) []string {
 // package's files as they are, any edit of them counts, and nothing is
 // said to differ: its test binary is not built.
 func (e *engine) testVariant(d *pkgData, v *listPkg, fset *token.FileSet, gc types.Importer, goVersion string, files []*ast.File, srcs []*instrument.SourceFile, plain *types.Info) (order string, nodes []ast.Node, differs []string, err error) {
-	whole := func() (string, []ast.Node, []string, error) {
+	if v == nil {
+		return "", nil, nil, nil
+	}
+	return e.testVariants(d, []*listPkg{v}, fset, gc, nil, goVersion, files, srcs, plain)
+}
+
+func (e *engine) testVariants(d *pkgData, variants []*listPkg, fset *token.FileSet, gc types.Importer, exports map[string]string, goVersion string, files []*ast.File, srcs []*instrument.SourceFile, plain *types.Info) (order string, nodes []ast.Node, differs []string, err error) {
+	wholeHash := func() string {
 		parts := []string{"files"}
 		for _, n := range d.list.GoFiles {
 			parts = append(parts, n, e.next.Hashes[e.rel(filepath.Join(d.list.Dir, n))].Hash)
 		}
-		return hashStrings(parts...), nil, nil, nil
+		return hashStrings(parts...)
 	}
 	newInfo := func() *types.Info {
 		return &types.Info{
@@ -537,7 +605,7 @@ func (e *engine) testVariant(d *pkgData, v *listPkg, fset *token.FileSet, gc typ
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}
 	}
-	check := func(p *listPkg, files []*ast.File, info *types.Info) (*types.Package, bool) {
+	check := func(p *listPkg, imp types.Importer, files []*ast.File, info *types.Info) (*types.Package, bool) {
 		failed := false
 		conf := types.Config{
 			GoVersion: goVersion,
@@ -546,68 +614,114 @@ func (e *engine) testVariant(d *pkgData, v *listPkg, fset *token.FileSet, gc typ
 				if m, ok := p.ImportMap[path]; ok {
 					path = m
 				}
-				return gc.Import(path)
+				return imp.Import(path)
 			}),
 			Error: func(error) { failed = true },
 		}
 		pkg, _ := conf.Check(d.list.ImportPath, fset, files, info)
 		return pkg, !failed
 	}
-	parse := func(names []string) bool {
+	parseInto := func(dstFiles []*ast.File, dstSrcs []*instrument.SourceFile, names []string) ([]*ast.File, []*instrument.SourceFile, bool) {
 		for _, n := range names {
 			path := filepath.Join(d.list.Dir, n)
 			src, rerr := os.ReadFile(path)
 			if rerr != nil {
 				err = rerr
-				return false
+				return nil, nil, false
 			}
 			f, perr := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 			if perr != nil {
-				return false
+				return nil, nil, false
 			}
-			files = append(files, f)
-			srcs = append(srcs, &instrument.SourceFile{Rel: e.rel(path), Src: src, AST: f})
+			dstFiles = append(dstFiles, f)
+			dstSrcs = append(dstSrcs, &instrument.SourceFile{Rel: e.rel(path), Src: src, AST: f})
 		}
-		return true
+		return dstFiles, dstSrcs, true
 	}
 	files, srcs = slices.Clone(files), slices.Clone(srcs)
 	if plain == nil {
-		if !parse(d.list.GoFiles) {
+		var ok bool
+		if files, srcs, ok = parseInto(files, srcs, d.list.GoFiles); !ok {
 			if err != nil {
 				return "", nil, nil, err
 			}
-			return whole()
+			return wholeHash(), nil, nil, nil
 		}
 		plain = newInfo()
-		if _, ok := check(d.list, files, plain); !ok {
-			return whole()
+		if _, ok := check(d.list, gc, files, plain); !ok {
+			return wholeHash(), nil, nil, nil
 		}
 	}
 	own := len(files)
-	if !parse(d.list.TestGoFiles) {
-		if err != nil {
-			return "", nil, nil, err
+	seenNode := map[ast.Node]bool{}
+	for _, v := range variants {
+		ownTest := v.ForTest == "" || v.ForTest == d.list.ImportPath
+		vimp := gc
+		if !ownTest && e.importer != nil && len(exports) > 0 {
+			// A fresh importer avoids colliding canonical package paths
+			// ("m/p" vs "m/p [m/p.test]") in go/importer's internal cache.
+			vimp = e.importer(fset, exports)
 		}
-		return whole()
-	}
-	info := newInfo()
-	pkg, ok := check(v, files, info)
-	if !ok {
-		return whole()
-	}
-	hidden := &instrument.Package{Info: plain, Hidden: map[string]bool{}}
-	for _, name := range d.hidden {
-		hidden.Hidden[name] = true
-	}
-	nodes = instrument.Differs(files[:own], plain, info)
-	for _, n := range nodes {
-		if _, isType := n.(*ast.TypeSpec); !isType && hidden.UsesHidden(n) {
+		vfiles, vsrcs := files[:own], srcs[:own]
+		if ownTest {
+			var ok bool
+			vfiles, vsrcs, ok = parseInto(slices.Clone(vfiles), slices.Clone(vsrcs), d.list.TestGoFiles)
+			if !ok {
+				if err != nil {
+					return "", nil, nil, err
+				}
+				order = wholeHash()
+				continue
+			}
+		}
+		info := newInfo()
+		pkg, ok := check(v, vimp, vfiles, info)
+		if !ok {
+			if ownTest {
+				order = wholeHash()
+			}
 			continue
 		}
-		pos := fset.PositionFor(n.Pos(), false)
-		differs = append(differs, instrument.DeclName(n)+" ("+e.rel(pos.Filename)+":"+strconv.Itoa(pos.Line)+")")
+		if ownTest {
+			order = instrument.InitOrderHash(&instrument.Package{Fset: fset, Types: pkg, Info: info, Files: vsrcs})
+		}
+		for _, n := range instrument.DiffersIn(fset, files[:own], plain, info) {
+			seenNode[n] = true
+		}
 	}
-	return instrument.InitOrderHash(&instrument.Package{Fset: fset, Types: pkg, Info: info, Files: srcs}), nodes, differs, nil
+	if len(seenNode) > 0 {
+		hidden := &instrument.Package{Info: plain, Hidden: map[string]bool{}}
+		for _, name := range d.hidden {
+			hidden.Hidden[name] = true
+		}
+		addNode := func(n ast.Node) {
+			if !seenNode[n] {
+				return
+			}
+			nodes = append(nodes, n)
+			if _, isType := n.(*ast.TypeSpec); !isType && hidden.UsesHidden(n) {
+				return
+			}
+			pos := fset.PositionFor(n.Pos(), false)
+			differs = append(differs, instrument.DeclName(n)+" ("+e.rel(pos.Filename)+":"+strconv.Itoa(pos.Line)+")")
+		}
+		for _, f := range files[:own] {
+			for _, decl := range f.Decls {
+				switch decl := decl.(type) {
+				case *ast.FuncDecl:
+					addNode(decl)
+				case *ast.GenDecl:
+					if decl.Tok != token.VAR && decl.Tok != token.TYPE {
+						continue
+					}
+					for _, spec := range decl.Specs {
+						addNode(spec)
+					}
+				}
+			}
+		}
+	}
+	return order, nodes, differs, nil
 }
 
 // instrumentPkg instruments a type-checked package and writes its overlay files.
