@@ -2070,6 +2070,9 @@ func TestTestMainEndings(t *testing.T) {
 // with a warning, as a cgo package is; the others are mutated.
 func TestLineBreakInFileName(t *testing.T) {
 	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids newlines in file names")
+	}
 	test := "import \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(2) != 4 {\n\t\tt.Fatal(F(2))\n\t}\n}\n"
 	dir := module(t, map[string]string{
 		"odd/a\nF.go":       "package odd\n\nfunc F(x int) int { return x + x }\n",

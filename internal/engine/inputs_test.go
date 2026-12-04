@@ -186,33 +186,50 @@ func TestReadHash(t *testing.T) {
 // cache, GOROOT, the module cache, temporary files, the runtime's and the
 // workers' variables).
 func TestTestLogReads(t *testing.T) {
-	root := "/work/m"
+	base := t.TempDir()
+	root := filepath.Join(base, "work", "m")
+	gotmp := filepath.Join(base, "gotmp")
+	goroot := filepath.Join(base, "goroot")
+	gomod := filepath.Join(base, "gomod")
+	etc := filepath.Join(base, "etc")
 	path := filepath.Join(t.TempDir(), "test.log")
 	missing := filepath.Join(t.TempDir(), "none")
-	t.Setenv("GOTMPDIR", "/gotmp") // after TempDir, which uses it
+	t.Setenv("GOTMPDIR", gotmp) // after TempDir, which uses it
 	// As on macOS: TMPDIR ends with a separator, and the log names the
 	// directory itself without one.
-	t.Setenv("TMPDIR", filepath.Dir(path)+string(filepath.Separator))
-	e := &engine{root: root, cache: root + "/.gomutator/", goroot: "/goroot", modCache: "/gomod", env: os.Environ(),
+	tmpDir := filepath.Dir(path)
+	t.Setenv("TMPDIR", tmpDir+string(filepath.Separator))
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", tmpDir+string(filepath.Separator))
+		t.Setenv("TEMP", tmpDir+string(filepath.Separator))
+	}
+	e := &engine{root: root, cache: filepath.Join(root, ".gomutator") + string(filepath.Separator), goroot: goroot, modCache: gomod, env: os.Environ(),
 		cfg: Config{WorkerEnv: []string{"DB=test_{worker}"}}}
+	pkgDir := filepath.Join(root, "pkg")
+	etcPasswd := etc + string(filepath.Separator) + ".." + string(filepath.Separator) + "etc" + string(filepath.Separator) + "passwd"
+	etcHosts := filepath.Join(etc, "hosts")
+	unixVirtual := ""
+	if runtime.GOOS != "windows" {
+		unixVirtual = "open /proc/self/status\nstat /sys/kernel\nopen /dev/null\n"
+	}
 	log := "# test log\n" +
 		"getenv HOME\ngetenv TMPDIR\ngetenv GOTMPDIR\ngetenv TMP\ngetenv TEMP\ngetenv DB\ngetenv GOMUTATOR_MODE\n" +
-		"open /gotmp/b001/x\nopen /proc/self/status\nstat /sys/kernel\nopen /etc/../etc/passwd\n" +
+		"open " + filepath.Join(gotmp, "b001", "x") + "\n" + unixVirtual + "open " + etcPasswd + "\n" +
 		"open testdata/a.json\nstat ../migrations/1.sql\n" +
-		"chdir /work/m/pkg/sub\nopen c.txt\nchdir /work/m\nstat go.mod\n" +
-		"open /goroot/src/fmt/print.go\nopen /gomod/x@v1/x.go\nopen /work/m/.gomutator/bin/x\n" +
-		"open " + filepath.Join(os.TempDir(), "scratch") + "\nopen " + filepath.Clean(os.TempDir()) + "\nopen /work/m/.gomutator\n" +
-		"open /dev/null\nopen /etc/hosts\n"
+		"chdir " + filepath.Join(pkgDir, "sub") + "\nopen c.txt\nchdir " + root + "\nstat go.mod\n" +
+		"open " + filepath.Join(goroot, "src", "fmt", "print.go") + "\nopen " + filepath.Join(gomod, "x@v1", "x.go") + "\nopen " + filepath.Join(root, ".gomutator", "bin", "x") + "\n" +
+		"open " + filepath.Join(os.TempDir(), "scratch") + "\nopen " + filepath.Clean(os.TempDir()) + "\nopen " + filepath.Join(root, ".gomutator") + "\n" +
+		"open " + etcHosts + "\n"
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := e.testLogReads(path, "/work/m/pkg", 0)
+	got, _ := e.testLogReads(path, pkgDir, 0)
 	// TMP and TEMP are a test's own reads (no os.TempDir reads them, but on
 	// Windows, by the system); a chdir counts as a stat of where to; a path
 	// with ".." is kept as named.
 	want := map[string]bool{"env:HOME": true, "env:TMP": true, "env:TEMP": true, "file:pkg/testdata/a.json": true,
 		"stat:pkg/../migrations/1.sql": true, "stat:pkg/sub": true, "file:pkg/sub/c.txt": true, "stat:.": true,
-		"stat:go.mod": true, "file:/etc/hosts": true, "file:/etc/../etc/passwd": true}
+		"stat:go.mod": true, "file:" + etcHosts: true, "file:" + etcPasswd: true}
 	if runtime.GOOS == "windows" {
 		want["env:TMPDIR"] = true
 	}
@@ -248,17 +265,21 @@ func TestTestLogReads(t *testing.T) {
 	// A module in the temporary directory keeps its files, not its cache.
 	tmpRoot := filepath.Join(os.TempDir(), "m")
 	e = &engine{root: tmpRoot, cache: filepath.Join(tmpRoot, ".gomutator"), env: os.Environ()}
-	if err := os.WriteFile(path, []byte("# test log\nopen "+tmpRoot+"/data.txt\nopen "+tmpRoot+"/.gomutator/x\nopen "+os.TempDir()+"/other\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(tmpRoot, "data.txt")+"\nopen "+filepath.Join(tmpRoot, ".gomutator", "x")+"\nopen "+filepath.Join(os.TempDir(), "other")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.testLogReads(path, tmpRoot, 0); len(got) != 1 || !got["file:data.txt"] {
 		t.Errorf("module in the temporary directory: %v", got)
 	}
+	tmpVar := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		tmpVar = "TMP"
+	}
 	// A temporary directory a worker's tests get (--worker-env) is left
 	// out, in the module too, from that worker's logs: another worker's is
 	// a directory like any.
-	e = &engine{root: root, cache: root + "/.gomutator", cfg: Config{Jobs: 2, WorkerEnv: []string{"TMPDIR=" + root + "/.w{worker}/"}}}
-	if err := os.WriteFile(path, []byte("# test log\nopen "+root+"/.w1\nstat "+root+"/.w0/TestX/001\nopen "+root+"/data.txt\n"), 0o644); err != nil {
+	e = &engine{root: root, cache: filepath.Join(root, ".gomutator"), cfg: Config{Jobs: 2, WorkerEnv: []string{tmpVar + "=" + filepath.Join(root, ".w{worker}") + string(filepath.Separator)}}}
+	if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(root, ".w1")+"\nstat "+filepath.Join(root, ".w0", "TestX", "001")+"\nopen "+filepath.Join(root, "data.txt")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.testLogReads(path, root, 0); len(got) != 2 || !got["file:data.txt"] || !got["file:.w1"] {
@@ -270,9 +291,9 @@ func TestTestLogReads(t *testing.T) {
 	// A TMPDIR emptied: the tests' is /tmp, not the engine's. TEMP, on
 	// Unix, is none.
 	if runtime.GOOS != "windows" {
-		t.Setenv("TMPDIR", root+"/.data")
-		e = &engine{root: root, cache: root + "/.gomutator", env: os.Environ(), cfg: Config{Jobs: 1, WorkerEnv: []string{"TMPDIR=", "TEMP=" + root + "/.temp"}}}
-		if err := os.WriteFile(path, []byte("# test log\nopen "+root+"/.data/mode\nopen "+root+"/.temp/mode\n"), 0o644); err != nil {
+		t.Setenv("TMPDIR", filepath.Join(root, ".data"))
+		e = &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: os.Environ(), cfg: Config{Jobs: 1, WorkerEnv: []string{"TMPDIR=", "TEMP=" + filepath.Join(root, ".temp")}}}
+		if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(root, ".data", "mode")+"\nopen "+filepath.Join(root, ".temp", "mode")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := e.testLogReads(path, root, 0); len(got) != 2 || !got["file:.data/mode"] || !got["file:.temp/mode"] {
@@ -282,19 +303,23 @@ func TestTestLogReads(t *testing.T) {
 	// Only the value a worker's process sees: --worker-env after the
 	// environment, the last one given. What the tests read in a directory
 	// a variable named before counts.
-	t.Setenv("TMP", root+"/.old")
-	e = &engine{root: root, cache: root + "/.gomutator", env: os.Environ(),
-		cfg: Config{Jobs: 1, WorkerEnv: []string{"TMPDIR=" + root + "/.data", "TMPDIR=" + root + "/.temp", "TMP=" + root + "/.temp"}}}
-	if err := os.WriteFile(path, []byte("# test log\nopen "+root+"/.data/mode.txt\nopen "+root+"/.old/mode.txt\nopen "+root+"/.temp/x\n"), 0o644); err != nil {
+	t.Setenv("TMP", filepath.Join(root, ".old"))
+	t.Setenv("TEMP", filepath.Join(root, ".old"))
+	e = &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: os.Environ(),
+		cfg: Config{Jobs: 1, WorkerEnv: []string{"TMPDIR=" + filepath.Join(root, ".data"), "TMPDIR=" + filepath.Join(root, ".temp"), "TMP=" + filepath.Join(root, ".temp"), "TEMP=" + filepath.Join(root, ".temp")}}}
+	if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(root, ".data", "mode.txt")+"\nopen "+filepath.Join(root, ".old", "mode.txt")+"\nopen "+filepath.Join(root, ".temp", "x")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.testLogReads(path, root, 0); len(got) != 2 || !got["file:.data/mode.txt"] || !got["file:.old/mode.txt"] {
 		t.Errorf("temporary directories replaced: %v", got)
 	}
 	// A temporary directory in the module is left out as the cache is.
-	t.Setenv("TMPDIR", root+"/.scratch/")
-	e = &engine{root: root, cache: root + "/.gomutator", env: os.Environ()}
-	if err := os.WriteFile(path, []byte("# test log\nopen "+root+"/.scratch\nstat "+root+"/.scratch/TestX/001\nopen "+root+"/data.txt\n"), 0o644); err != nil {
+	t.Setenv(tmpVar, filepath.Join(root, ".scratch")+string(filepath.Separator))
+	if runtime.GOOS == "windows" {
+		t.Setenv("TEMP", filepath.Join(root, ".scratch")+string(filepath.Separator))
+	}
+	e = &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: os.Environ()}
+	if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(root, ".scratch")+"\nstat "+filepath.Join(root, ".scratch", "TestX", "001")+"\nopen "+filepath.Join(root, "data.txt")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.testLogReads(path, root, 0); len(got) != 1 || !got["file:data.txt"] {
@@ -302,11 +327,15 @@ func TestTestLogReads(t *testing.T) {
 	}
 	// A relative one (--worker-env TMPDIR=.scratch) is where the tests
 	// have it: under the directory they run in (pkg), not the engine's.
-	e = &engine{root: root, cache: root + "/.gomutator", env: os.Environ(), cfg: Config{Jobs: 1, WorkerEnv: []string{"TMPDIR=.scratch", "GOTMPDIR="}}}
-	if err := os.WriteFile(path, []byte("# test log\nopen "+root+"/pkg/.scratch/TestX/001/data\nopen "+root+"/.scratch/data\n"), 0o644); err != nil {
+	relEnv := []string{tmpVar + "=.scratch", "GOTMPDIR="}
+	if runtime.GOOS == "windows" {
+		relEnv = append(relEnv, "TEMP=.scratch")
+	}
+	e = &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: os.Environ(), cfg: Config{Jobs: 1, WorkerEnv: relEnv}}
+	if err := os.WriteFile(path, []byte("# test log\nopen "+filepath.Join(pkgDir, ".scratch", "TestX", "001", "data")+"\nopen "+filepath.Join(root, ".scratch", "data")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := e.testLogReads(path, root+"/pkg", 0); len(got) != 1 || !got["file:.scratch/data"] {
+	if got, _ := e.testLogReads(path, pkgDir, 0); len(got) != 1 || !got["file:.scratch/data"] {
 		t.Errorf("a relative temporary directory: %v", got)
 	}
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
@@ -315,7 +344,7 @@ func TestTestLogReads(t *testing.T) {
 	// Directories not known (empty) skip nothing.
 	t.Setenv("GOTMPDIR", "")
 	e = &engine{root: root}
-	if got, _ := e.testLogReads(path, "/work/m/pkg", 0); !got["file:/goroot/src/fmt/print.go"] || !got["file:pkg/testdata/a.json"] {
+	if got, _ := e.testLogReads(path, pkgDir, 0); !got["file:"+filepath.Join(goroot, "src", "fmt", "print.go")] || !got["file:pkg/testdata/a.json"] {
 		t.Errorf("with no directories to skip: %v", got)
 	}
 }
@@ -341,14 +370,19 @@ func TestTestLogReadsThroughLinks(t *testing.T) {
 	realRoot, root := link("m")
 	realTmp, tmp := link("tmp")
 	t.Setenv("TMPDIR", tmp)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", tmp)
+		t.Setenv("TEMP", tmp)
+	}
 	t.Setenv("GOTMPDIR", "")
 	path := filepath.Join(base, "test.log")
-	log := "# test log\nopen " + realRoot + "/testdata/a.json\nstat " + realRoot + "/.gomutator/x\nstat " + realTmp + "/TestX/001\nopen " + base + "/other\n"
+	other := filepath.Join(base, "other")
+	log := "# test log\nopen " + filepath.Join(realRoot, "testdata", "a.json") + "\nstat " + filepath.Join(realRoot, ".gomutator", "x") + "\nstat " + filepath.Join(realTmp, "TestX", "001") + "\nopen " + other + "\n"
 	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := &engine{root: root, cache: filepath.Join(root, ".gomutator"), env: os.Environ()}
-	if got, _ := e.testLogReads(path, root, 0); fmt.Sprint(got) != "map[file:"+base+"/other:true file:testdata/a.json:true]" {
+	if got, _ := e.testLogReads(path, root, 0); fmt.Sprint(got) != "map[file:"+other+":true file:testdata/a.json:true]" {
 		t.Errorf("reads %v", got)
 	}
 	// The cache a link in the module, to a directory in it: left out as it

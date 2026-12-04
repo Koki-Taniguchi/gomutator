@@ -925,13 +925,12 @@ func TestFlakyAndBrokenRuns(t *testing.T) {
 		t.Errorf("warnings %q", res.Warnings)
 	}
 	f.noStart = "Add ArithmeticOperator a - b"
-	if _, err := f.run(func(c *Config) { c.NoCache = true }); err == nil || !strings.Contains(err.Error(), "exec format error") {
+	if _, err := f.run(func(c *Config) { c.NoCache, c.Jobs = true, 1 }); err == nil || !strings.Contains(err.Error(), "exec format error") {
 		t.Errorf("a binary that does not start: %v", err)
 	}
-	// Then at most what the other worker had started (one run, and its
-	// confirmation) follows.
+	// No further mutant runs start once the broken binary error is recorded.
 	runs := slices.DeleteFunc(slices.Clone(f.runs), func(r string) bool { return !strings.HasPrefix(r, "run ") })
-	if i := slices.Index(runs, "run calc Add ArithmeticOperator a - b ^(TestAdd)$"); i < 0 || len(runs)-i-1 > 2 {
+	if i := slices.Index(runs, "run calc Add ArithmeticOperator a - b ^(TestAdd)$"); i < 0 || len(runs)-i-1 > 0 {
 		t.Errorf("runs after the failure:\n%s", strings.Join(runs, "\n"))
 	}
 	// The broken run keeps nothing: the cache is the first run's.
@@ -2245,8 +2244,7 @@ func TestChildInputs(t *testing.T) {
 // out, and so are those an earlier run left behind.
 func TestChildRecords(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
-	stale := filepath.Join(f.root, ".gomutator", "dry", dryName(fakeModPath+"/calc")+".txt.child.9")
-	f.write(strings.TrimPrefix(stale, f.root+"/"), "T TestAdd\nF 0 calc/calc.go\nH 0 0 100\n")
+	f.write(".gomutator/dry/"+dryName(fakeModPath+"/calc")+".txt.child.9", "T TestAdd\nF 0 calc/calc.go\nH 0 0 100\n")
 	f.child = func(e *engine) string {
 		local, probe := -1, -1
 		fs := e.fileByRel["calc/calc.go"]

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -294,7 +295,14 @@ func TestSysInEveryBuild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(string(overlay), filepath.Join("x", "0!gomutator_sys.go")); got != c.sys {
+		var ov struct{ Replace map[string]string }
+		if err := json.Unmarshal(overlay, &ov); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(slices.Collect(maps.Values(ov.Replace)), func(v string) bool {
+			return strings.HasSuffix(filepath.ToSlash(v), "/x/0!gomutator_sys.go")
+		})
+		if got != c.sys {
 			t.Errorf("%s: x has the call of Sys: %v, want %v", name, got, c.sys)
 		}
 	}
