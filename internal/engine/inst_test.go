@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -205,12 +204,8 @@ func TestTestInitOrder(t *testing.T) {
 		e := &engine{root: dir, next: newSnapshot()}
 		e.next.Hashes["p.go"] = FileHash{Hash: fileHash}
 		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, filepath.Join(dir, "p.go"), src, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
 		d := &pkgData{list: &listPkg{ImportPath: "m/p", Dir: dir, GoFiles: []string{"p.go"}, TestGoFiles: []string{"p_test.go"}}}
-		h, err := e.testInitOrder(d, &listPkg{}, fset, nil, "", []*ast.File{f}, []*instrument.SourceFile{{Rel: "p.go", Src: []byte(src), AST: f}})
+		h, _, _, err := e.testVariant(d, &listPkg{}, fset, nil, "", nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -659,7 +659,7 @@ func TestMain(m *testing.M) { m.Run() }
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+	res := InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport, nil)
 	out := string(res.Out)
 	for _, want := range []string{"{_gmrt.Enter(t);  t.Helper()", "t.Parallel(); _gmrt.Enter(t)", "_gmrt.EnterName(\"ExampleA\")", "{_gmrt.Main(m, _gmrt.Driver()); defer _gmrt.Flush(_gmrt.Driver());  _gmrt.Ran(m.Run()) }"} {
 		if !strings.Contains(out, want) {

@@ -58,8 +58,36 @@ type Package struct {
 	// that panic ends the function) holds for Go's. No mutant has one its
 	// declaration lacks either (max for min, with max among them).
 	Hidden map[string]bool
+	// Differs are the function declarations and the specifications of
+	// variables that mean another thing where the package is built with
+	// its test files (Differs: a method a test file declares in place of
+	// an embedded field's): not mutated either.
+	Differs map[ast.Node]bool
+	// Taken are identifiers of the files a build can add to the package's
+	// block (its test files, the files another system or tag has): no
+	// name the instrumentation makes up starts as one of them does
+	// (Prefix).
+	Taken []string
 
 	sets typeSets // the type sets of its constraints, made by newCollector
+}
+
+// UsesHidden reports whether the code of n uses a name of the universe that
+// the package's test files declare for it (Hidden), as Go declares it.
+func (p *Package) UsesHidden(n ast.Node) bool {
+	if len(p.Hidden) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && p.Hidden[id.Name] {
+			if obj := p.Info.Uses[id]; obj != nil && obj.Parent() == types.Universe {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // SourceFile is one non-test source file of a package.
@@ -290,9 +318,12 @@ const sysConstraint = "//go:build !plan9\n\n"
 
 // SysFile is a file for a package main that is not instrumented, with the
 // call that gives the runtime the system calls: a command that links only
-// instrumented packages without the call could write nothing.
-func SysFile(rtImport string) []byte {
-	return sysFile("main", "_gmrt", "_gmsys", rtImport)
+// instrumented packages without the call could write nothing. Its imports
+// have names that start as none of taken does, the identifiers of the
+// command's files (Prefix).
+func SysFile(rtImport string, taken []string) []byte {
+	p := Prefix(taken)
+	return sysFile("main", p+"rt", p+"sys", rtImport)
 }
 
 func sysFile(pkg, rt, sys, rtImport string) []byte {

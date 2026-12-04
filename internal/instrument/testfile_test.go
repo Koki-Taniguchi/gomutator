@@ -103,7 +103,7 @@ func TestTestFileLinear(t *testing.T) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+		InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport, nil)
 		runtime.ReadMemStats(&after)
 		return after.TotalAlloc - before.TotalAlloc
 	}
@@ -120,7 +120,7 @@ func instrumentTest(t *testing.T, src string) *TestFileResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
+	return InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport, nil)
 }
 
 // TestParallelForms: t.Parallel is paused around however the file spells
@@ -993,7 +993,7 @@ func TestMainTakingT(t *testing.T) {
 			"p/p_test.go": out,
 		}
 		if !res.HasTestMain {
-			files["p/zz_main_test.go"] = string(GeneratedTestMain("p_test", rtImport))
+			files["p/zz_main_test.go"] = string(GeneratedTestMain("p_test", rtImport, nil))
 		}
 		got, _, records, err := goTest(t, files, true)
 		if err != nil {
@@ -1024,7 +1024,7 @@ func TestHiddenAlias(t *testing.T) {
 		if testing.Short() {
 			continue
 		}
-		got, _, _, err := goTest(t, map[string]string{"p/p_test.go": out, "p/zz_main_test.go": string(GeneratedTestMain("p", rtImport))}, true)
+		got, _, _, err := goTest(t, map[string]string{"p/p_test.go": out, "p/zz_main_test.go": string(GeneratedTestMain("p", rtImport, nil))}, true)
 		if err != nil {
 			t.Errorf("%v\n%s", err, got)
 		}
@@ -1045,7 +1045,7 @@ func TestTestFileNotFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := string(InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport).Out)
+	out := string(InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport, nil).Out)
 	if !strings.Contains(out, "_gmrt.Ran(m2.Run())") {
 		t.Errorf("m2.Run() not wrapped:\n%s", out)
 	}

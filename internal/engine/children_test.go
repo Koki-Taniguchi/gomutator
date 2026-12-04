@@ -240,8 +240,8 @@ func TestTestFilesDeclareUniverseNames(t *testing.T) {
 		t.Errorf("warnings %q", res.Warnings)
 	}
 	for _, w := range []string{
-		"example.com/m/added: not mutated: its test files declare nil,",
-		"example.com/m/used: its test files declare cap: the functions and variables whose code uses it are not mutated",
+		"example.com/m/added: not mutated: its test files, or files of it that another build has, declare nil,",
+		"example.com/m/used: its test files, or files of it that another build has, declare cap: the functions and variables whose code uses it are not mutated",
 	} {
 		if !slices.ContainsFunc(res.Warnings, func(got string) bool { return strings.HasPrefix(got, w) }) {
 			t.Errorf("no warning %q in %q", w, res.Warnings)

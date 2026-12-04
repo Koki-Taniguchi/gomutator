@@ -50,7 +50,7 @@ func TestGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tres := InstrumentTestFile(fset, "p/all_test.go", tsrc, f, rtImport)
+	tres := InstrumentTestFile(fset, "p/all_test.go", tsrc, f, rtImport, nil)
 	var ts strings.Builder
 	fmt.Fprintf(&ts, "TestMain %v, support %s\n", tres.HasTestMain, tres.SupportHash)
 	for _, tf := range tres.Tests {

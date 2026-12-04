@@ -40,8 +40,8 @@ func generated(t *testing.T) map[string][]byte {
 	return map[string][]byte{
 		"decls.go":     decls,
 		"sys.go":       sys,
-		"main_sys.go":  SysFile(rtImport),
-		"main_test.go": GeneratedTestMain("p", rtImport),
+		"main_sys.go":  SysFile(rtImport, nil),
+		"main_test.go": GeneratedTestMain("p", rtImport, nil),
 	}
 }
 
@@ -104,7 +104,7 @@ func TestSysOnEverySystem(t *testing.T) {
 			continue
 		}
 		seen[goos] = true
-		for name, src := range map[string][]byte{"p": generated(t)["sys.go"], "main": SysFile(rtImport)} {
+		for name, src := range map[string][]byte{"p": generated(t)["sys.go"], "main": SysFile(rtImport, nil)} {
 			fset := token.NewFileSet()
 			f, err := parser.ParseFile(fset, "sys.go", src, parser.ParseComments)
 			if err != nil {

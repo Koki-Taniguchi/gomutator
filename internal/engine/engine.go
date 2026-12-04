@@ -164,11 +164,13 @@ type pkgData struct {
 	declHash   string
 	initHash   string // instrument.InitOrderHash
 	// testInitHash: the same of the package as its own test binary has it,
-	// with its test files (testInitOrder).
+	// with its test files (testVariant).
 	testInitHash string
-	testHash     string     // of what testInitHash and hidden are read from
-	hidden       []string   // the names of the universe its test files declare for it (hiddenNames)
+	testHash     string     // of what testInitHash, hidden, taken and differs are read from
+	hidden       []string   // the names of the universe that the files a build adds to its block declare (blockNames)
 	hiddenUsed   []string   // those its code uses
+	taken        []string   // the identifiers of those files that start as gomutator's names do (blockNames)
+	differs      []string   // its declarations that mean another thing with its test files (testVariant)
 	host         *hostPlace // where its host goes (placeHosts)
 	// lineBreak: a file's name (from the module root) holds a line break,
 	// which the runtime's records, lines naming files, cannot hold: the
@@ -1000,7 +1002,11 @@ func (e *engine) hashInputs() (string, error) {
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		p := d.list
-		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles, p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles, p.otherFiles()} {
+		// With the Go files this build leaves out (another system's,
+		// another tag's): a name one declares counts in how the package is
+		// instrumented (blockNames), for the builds of the processes the
+		// tests start.
+		for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles, p.IgnoredGoFiles, p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles, p.otherFiles()} {
 			for _, n := range names {
 				if err := add(filepath.Join(p.Dir, n)); err != nil {
 					return "", err
@@ -1008,6 +1014,18 @@ func (e *engine) hashInputs() (string, error) {
 			}
 		}
 		lines = append(lines, "modules "+ip+" "+e.modulesHash(p.Deps))
+		if d.target {
+			// The name of the file gomutator adds for the files'
+			// variables, which every Go file of the directory has a say
+			// in, one that no build here has too (it is no input above):
+			// with another name, the package is instrumented again, and
+			// what embeds the file is seen (ownEmbedded).
+			name, err := declsName(p.Dir)
+			if err != nil {
+				return "", err
+			}
+			lines = append(lines, "decls "+ip+" "+name)
+		}
 		// What the patterns make of it: mutated, or only probed.
 		lines = append(lines, fmt.Sprintf("role %s %t %t %t", ip, d.target, d.probeOnly, d.shared))
 		if d.tested() {

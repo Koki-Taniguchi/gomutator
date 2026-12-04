@@ -45,16 +45,28 @@ type PkgState struct {
 	// (instrument.InitOrderHash), which DeclHash takes in.
 	InitHash string `json:"initHash"`
 	// TestInitHash is the same with its test files, as its own test binary
-	// builds it (testInitOrder); "" for a package whose tests are not run.
+	// builds it (testVariant); "" for a package whose tests are not run. It
+	// counts for the tests of that binary alone (testStates), not in
+	// DeclHash: the other binaries link the package without its test files.
 	TestInitHash string `json:"testInitHash,omitempty"`
-	// TestHash is of what TestInitHash and Hidden are read from: the
-	// package's inputs and its test files, with what they import.
+	// TestHash is of what TestInitHash, Hidden, Taken and Differs are read
+	// from: the package's inputs, its test files with what they import,
+	// and the files this build leaves out.
 	TestHash string `json:"testHash"`
-	// Hidden are the names of the universe its test files declare for it
-	// (hiddenNames), HiddenUsed those of them its code uses: the
-	// declarations that do are not mutated.
+	// Hidden are the names of the universe that the files a build adds to
+	// the package's block declare for it (blockNames: its test files, the
+	// files another system or tag has), HiddenUsed those of them its code
+	// uses: the declarations that do are not mutated.
 	Hidden     []string `json:"hidden,omitempty"`
 	HiddenUsed []string `json:"hiddenUsed,omitempty"`
+	// Taken are the identifiers of those files that start as the names
+	// gomutator makes up do: its names in the package start otherwise.
+	Taken []string `json:"taken,omitempty"`
+	// Differs are the declarations that mean another thing where the
+	// package is built with its test files (testVariant), but for those
+	// HiddenUsed has already: not mutated either. The instrumentation is
+	// kept while the set is.
+	Differs []string `json:"differs,omitempty"`
 }
 
 // FileState is the instrumentation of one source file.

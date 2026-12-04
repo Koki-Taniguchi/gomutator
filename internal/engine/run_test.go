@@ -1376,7 +1376,7 @@ func TestSysCommands(t *testing.T) {
 			}
 			rel, _ := filepath.Rel(f.root, k)
 			got = append(got, filepath.ToSlash(rel))
-			if src, err := os.ReadFile(v); err != nil || string(src) != string(instrument.SysFile(fakeModPath+"/gomutatorrt")) {
+			if src, err := os.ReadFile(v); err != nil || string(src) != string(instrument.SysFile(fakeModPath+"/gomutatorrt", nil)) {
 				t.Errorf("%s: %v\n%s", rel, err, src)
 			}
 			// The first of the directory's Go files, as the go command
@@ -1394,7 +1394,7 @@ func TestSysCommands(t *testing.T) {
 		slices.Sort(got)
 		return got
 	}
-	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Deps,Module"
+	const list = "list -e -json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Deps,Module"
 	pkgs := func(links ...string) map[string]*fakePkg {
 		p := calc()
 		p.links = links

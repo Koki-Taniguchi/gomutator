@@ -341,7 +341,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	// in the dry run only (a test that returns when it does would reach
 	// nothing here, and its mutants). How long each test ran is in the
 	// records instead of the output.
-	args := []string{"-test.count=1", "-test.paniconexit0", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
+	args := []string{"-test.count=1", "-test.paniconexit0"}
 	if !d.readsFlags {
 		// One test at a time, for the record of who reached what. Not
 		// where the tests may read the flag: one that goes on only with
@@ -351,6 +351,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		// that runs when it happens (the host's rule).
 		args = append(args, "-test.parallel=1")
 	}
+	args = append(args, "-test.timeout="+dryTimeout.String(), "-test.testlogfile="+testLog)
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}

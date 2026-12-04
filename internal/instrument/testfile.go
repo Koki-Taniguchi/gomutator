@@ -86,8 +86,10 @@ type insertion struct {
 // it calls is wrapped in Ran, which writes the records so far, for a
 // TestMain that ends another way (exits); a file that may call it unseen
 // calls Unseen as the binary starts (hidesRun). It needs no type
-// information.
-func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string) *TestFileResult {
+// information. The names it makes up (the runtime's import, a parameter)
+// start as no identifier of the file does, and none of taken: the
+// identifiers of the other files of its package, in any build (Prefix).
+func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File, rtImport string, taken []string) *TestFileResult {
 	tf := fset.File(f.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }
 	res := &TestFileResult{Rel: rel}
@@ -108,7 +110,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	}
 	decls := declsOf(f, src, off)
 	tt := testingTypesOf(f, testingNames, decls, off)
-	pfx := generatedPrefix(f, nil) // once: it walks the whole file
+	pfx := generatedPrefix(f, taken) // once: it walks the whole file
 	rt := pfx + "rt"
 	var ins []insertion
 	add := func(at int, text string) {
@@ -1048,8 +1050,19 @@ func isTestName(name, prefix string) bool {
 // GeneratedTestMain is a test file that adds a TestMain to a package without
 // one. It exits with Run's code, so that failing to write the records fails
 // the run; m.Run() is wrapped in Ran, as in a TestMain of the test files.
-func GeneratedTestMain(pkg, rtImport string) []byte {
-	// The imports by names of gomutator's: the package may declare os or
-	// testing in a file that imports neither.
-	return []byte("package " + pkg + "\n\nimport (\n\t_gmos \"os\"\n\t_gmtesting \"testing\"\n\n\t_gmrt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *_gmtesting.M) { _gmrt.Main(m, _gmrt.Driver()); _gmos.Exit(_gmrt.Exiting(_gmrt.Ran(m.Run()))) }\n")
+// taken are the identifiers of the package's files, in any build.
+func GeneratedTestMain(pkg, rtImport string, taken []string) []byte {
+	// The imports by names of gomutator's (Prefix): the package may
+	// declare os or testing in a file that imports neither, and a name
+	// like gomutator's own.
+	p := Prefix(taken)
+	return []byte("package " + pkg + "\n\nimport (\n\t" + p + "os \"os\"\n\t" + p + "testing \"testing\"\n\n\t" + p + "rt \"" + rtImport + "\"\n)\n\nfunc TestMain(m *" + p + "testing.M) { " + p + "rt.Main(m, " + p + "rt.Driver()); " + p + "os.Exit(" + p + "rt.Exiting(" + p + "rt.Ran(m.Run()))) }\n")
+}
+
+// UnseenFile is a test file whose init calls the runtime's Unseen as the
+// binary starts, for a package pkg whose files (taken: their identifiers)
+// do not call it themselves.
+func UnseenFile(pkg, rtImport string, taken []string) []byte {
+	rt := Prefix(taken) + "rt"
+	return []byte("package " + pkg + "\n\nimport " + rt + " \"" + rtImport + "\"\n\nfunc init() { " + rt + ".Unseen() }\n")
 }

@@ -857,6 +857,11 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 			fmt.Fprintf(&b, "C %d %d %d\n", i, st[0].Local, f.evaluations)
 		}
 	}
+	for _, t := range run {
+		if slices.Contains(f.dryFails, t) && !strings.HasPrefix(t, "Example") {
+			fmt.Fprintf(&b, "X %s\n", t)
+		}
+	}
 	b.WriteString("E\n")
 	w, err := os.Create(out)
 	if err != nil {

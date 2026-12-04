@@ -162,35 +162,39 @@ func newCollector(pkg *Package, f *SourceFile, opts *Options) *collector {
 			c.imports[pn.Imported().Path()] = pn.Name()
 		}
 	}
-	c.pfx = generatedPrefix(f.AST, pkg.Types.Scope().Names())
+	c.pfx = generatedPrefix(f.AST, slices.Concat(pkg.Types.Scope().Names(), pkg.Taken))
 	c.readIgnores()
 	return c
 }
 
-// generatedPrefix returns a prefix that no identifier of the file or of the
-// package scope starts with: "_gm", or "_gm1x", "_gm2x", ... on a clash.
-func generatedPrefix(f *ast.File, pkgNames []string) string {
-	var names []string
+// generatedPrefix returns a prefix that no identifier of the file, and none
+// of names (the package scope's, and those of the other files a build puts
+// in the package's block), starts with: Prefix of them all.
+func generatedPrefix(f *ast.File, names []string) string {
+	names = slices.Clone(names)
 	ast.Inspect(f, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
 			names = append(names, id.Name)
 		}
 		return true
 	})
-	names = append(names, pkgNames...)
+	return Prefix(names)
+}
+
+// PrefixStem is what every name the instrumentation makes up starts with.
+const PrefixStem = "_gm"
+
+// Prefix returns a prefix that none of names starts with: "_gm", or
+// "_gm1x", "_gm2x", ... on a clash. The names gomutator adds to a package
+// (the runtime's import, the files' variables, the functions' copies, the
+// imports of the files it adds) start with it.
+func Prefix(names []string) string {
 	for i := 0; ; i++ {
-		p := "_gm"
+		p := PrefixStem
 		if i > 0 {
 			p += strconv.Itoa(i) + "x"
 		}
-		clash := false
-		for _, n := range names {
-			if strings.HasPrefix(n, p) {
-				clash = true
-				break
-			}
-		}
-		if !clash {
+		if !slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, p) }) {
 			return p
 		}
 	}
@@ -299,7 +303,7 @@ func (c *collector) collect() {
 			if fn, ok := c.info.Defs[d.Name].(*types.Func); ok && c.arid.match(fn) {
 				c.scopeOff = true // a logging function (--arid-callee) is not mutated either
 			}
-			c.scopeOff = c.scopeOff || c.usesHidden(d)
+			c.scopeOff = c.scopeOff || c.testsChange(d)
 			entry := &site{kind: skEntry, start: c.fileOff(d.Body.Lbrace) + 1, insert: true, probe: c.probes - 1, pos: d.Pos(), fn: d}
 			entry.end = entry.start
 			if !c.gen && !c.scopeOff {
@@ -324,7 +328,7 @@ func (c *collector) collect() {
 					continue
 				}
 				c.enterScope(c.uniqueName("var:"+vs.Names[0].Name), vs, false)
-				c.scopeOff = c.scopeOff || c.usesHidden(vs)
+				c.scopeOff = c.scopeOff || c.testsChange(vs)
 				if !c.gen && !c.scopeOff {
 					c.terminal, c.fnSig = terminalStmts(vs), nil
 					for _, v := range vs.Values {
@@ -337,22 +341,12 @@ func (c *collector) collect() {
 	c.finalize()
 }
 
-// usesHidden reports whether the code of n uses a name of the universe that
-// the package's test files declare for it (Package.Hidden).
-func (c *collector) usesHidden(n ast.Node) bool {
-	if len(c.pkg.Hidden) == 0 {
-		return false
-	}
-	found := false
-	ast.Inspect(n, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && c.pkg.Hidden[id.Name] {
-			if obj := c.info.Uses[id]; obj != nil && obj.Parent() == types.Universe {
-				found = true
-			}
-		}
-		return !found
-	})
-	return found
+// testsChange reports whether the declaration n is another thing where the
+// package is built with its test files: its code uses a name of the
+// universe that they declare (Package.Hidden), or what it means differs
+// there (Package.Differs).
+func (c *collector) testsChange(n ast.Node) bool {
+	return c.pkg.UsesHidden(n) || c.pkg.Differs[n]
 }
 
 func (c *collector) uniqueName(name string) string {
