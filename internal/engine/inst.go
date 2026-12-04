@@ -440,7 +440,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 			}
 			d.hiddenUsed = slices.Sorted(maps.Keys(used))
 		}
-		if variants := e.pkgVariants(d); len(variants) > 0 {
+		if variants := e.pkgVariants(d); len(variants) > 0 || (d.list.Name == "main" && len(files) > 1) {
 			init, nodes, differs, err := e.testVariants(d, variants, fset, gc, exports, goVersion, files, srcs, info)
 			if err != nil {
 				return err
@@ -687,6 +687,22 @@ func (e *engine) testVariants(d *pkgData, variants []*listPkg, fset *token.FileS
 		}
 		for _, n := range instrument.DiffersIn(fset, files[:own], plain, info) {
 			seenNode[n] = true
+		}
+	}
+	// A multi-file package main can also be invoked as a single file
+	// (`go run cmd/tool/main.go`); if a file compiles standalone with a
+	// different type/meaning than with its sibling files (e.g. a sibling
+	// shadows a built-in like max; Codex review 27, 3), exclude those
+	// differing declarations so single-file builds keep compiling.
+	if d.list.Name == "main" && own > 1 {
+		for _, f := range files[:own] {
+			solo := newInfo()
+			if _, ok := check(d.list, gc, []*ast.File{f}, solo); !ok {
+				continue
+			}
+			for _, n := range instrument.DiffersIn(fset, []*ast.File{f}, plain, solo) {
+				seenNode[n] = true
+			}
 		}
 	}
 	if len(seenNode) > 0 {

@@ -1534,7 +1534,7 @@ func (e *engine) partialTests() map[string][]string {
 	}
 	if len(kids) > 0 {
 		for _, ip := range e.order {
-			if d := e.pkgs[ip]; d.target && (!d.sys || d.list.Name == "main") {
+			if d := e.pkgs[ip]; d.target && !d.sys {
 				for _, f := range d.files {
 					out[f.Rel] = append(out[f.Rel], kids...)
 				}

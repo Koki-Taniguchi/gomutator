@@ -208,3 +208,74 @@ func TestInitOrderKept(t *testing.T) {
 		t.Errorf("%d mutants in all: are the packages instrumented?", mutants)
 	}
 }
+
+// TestInitOrderKeptMain covers Review 27 #1: package main files emit no
+// package-level variables at all (only helper functions calling rt.FileFor),
+// so both single-file and multi-file package main builds preserve the exact
+// variable initialization order of uninstrumented Go.
+func TestInitOrderKeptMain(t *testing.T) {
+	check := func(t *testing.T, srcs []string, sys bool) bool {
+		t.Helper()
+		names := make([]string, len(srcs))
+		in := make([][]byte, len(srcs))
+		for i, s := range srcs {
+			names[i], in[i] = fmt.Sprintf("cmd/tool/%c.go", 'a'+i), []byte(s)
+		}
+		fset := token.NewFileSet()
+		want, pkg, info, files := initOrder(t, fset, importer.Default(), names, in)
+		var sf []*SourceFile
+		for i := range srcs {
+			sf = append(sf, &SourceFile{Rel: names[i], Src: in[i], AST: files[i]})
+		}
+		res, decls, sysCall := Instrument(&Package{Fset: fset, Types: pkg, Info: info, Files: sf}, &Options{RTImport: rtImport, Module: "example.com/m", Sys: sys})
+		if decls != nil {
+			t.Errorf("package main unexpectedly emitted decls file:\n%s", decls)
+		}
+		var outNames []string
+		var out [][]byte
+		if sys {
+			outNames, out = append(outNames, "cmd/tool/"+sysName), append(out, sysCall)
+		}
+		for i, r := range res {
+			outNames, out = append(outNames, names[i]), append(out, r.Out)
+		}
+		fset2 := token.NewFileSet()
+		got, _, _, _ := initOrder(t, fset2, &testImporter{fset: fset2, std: importer.Default()}, outNames, out)
+		added := 0
+		if sys {
+			added = 1
+		}
+		ok := len(got) == added+len(want) && (!sys || got[0] == "_")
+		for i := added; ok && i < len(got); i++ {
+			ok = got[i] == want[i-added]
+		}
+		if !ok {
+			t.Errorf("package main init order %v, want %d added and %v\n%s", got, added, want, strings.Join(srcs, "\n// ----\n"))
+		}
+		return ok
+	}
+	for name, srcs := range map[string][]string{
+		"single_file_local_helper": {
+			"package main\n\nvar Seen string\n\nfunc mark(s string) string { Seen += s; return s }\n\nfunc local() string { return mark(\"A\") }\n\nvar A = local()\n\nvar B = mark(\"B\")\n\nfunc main() {}\n",
+		},
+		"two_files_later_helper": {
+			"package main\n\nvar Seen string\n\nfunc mark(s string) string { Seen += s; return s }\n\nvar A = mark(first())\n\nvar B = mark(\"B\")\n\nfunc main() {}\n",
+			"package main\n\nfunc first() string { return \"A\" }\n",
+		},
+	} {
+		for _, sys := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/Sys=%v", name, sys), func(t *testing.T) { check(t, srcs, sys) })
+		}
+	}
+	f := func(seed uint64) bool {
+		g := &initOrderGen{r: rand.New(rand.NewPCG(seed, 0))}
+		srcs := g.gen()
+		for i, s := range srcs {
+			srcs[i] = strings.Replace(s, "package p", "package main", 1)
+		}
+		return check(t, srcs, seed%2 == 0)
+	}
+	if err := quick.Check(f, quickConfig(t, quick.Config{MaxCount: 100})); err != nil {
+		t.Error(err)
+	}
+}

@@ -187,6 +187,7 @@ func Reset(env, arg []string) {
 	envs, args = func() []string { return env }, func() []string { return arg }
 	cfg.Store(nil)
 	files, backlog, pending, enteredLost = nil, nil, nil, false
+	byKey.Store(nil)
 	epoch.Store(0)
 	actHits.Store(0)
 	notes.Store(0)
@@ -581,21 +582,35 @@ func (f *File) state() *fileState {
 	return f.start()
 }
 
-// Bind configures f with key, mutants, and scopes if not yet initialized and
-// returns f. Used by zero-initialized package main file variables so
-// single-file builds like `go run cmd/tool/main.go` compile without a separate
-// declarations file (Codex review 26, 1) and without affecting InitOrder.
-func (f *File) Bind(key string, mutants, scopes int) *File {
-	if f.st.Load() == nil {
-		mu.Lock()
-		if f.st.Load() == nil {
-			f.Key = key
-			f.Mutants = mutants
-			f.Scopes = scopes
-			f.startLocked()
+var byKey atomic.Pointer[map[string]*File]
+
+// FileFor returns the per-file state for key, creating and initializing it
+// once. Used by package main so instrumented main files declare no
+// package-level variables at all (preserving InitOrder while allowing
+// single-file `go run main.go` builds; Codex review 27, 1).
+func FileFor(key string, mutants, scopes int) *File {
+	if m := byKey.Load(); m != nil {
+		if f := (*m)[key]; f != nil {
+			return f
 		}
-		mu.Unlock()
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	var old map[string]*File
+	if m := byKey.Load(); m != nil {
+		old = *m
+		if f := old[key]; f != nil {
+			return f
+		}
+	}
+	f := &File{Key: key, Mutants: mutants, Scopes: scopes}
+	f.startLocked()
+	next := make(map[string]*File, len(old)+1)
+	for k, v := range old {
+		next[k] = v
+	}
+	next[key] = f
+	byKey.Store(&next)
 	return f
 }
 

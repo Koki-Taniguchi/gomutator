@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -592,5 +593,28 @@ func main() {
 	run.Env = append(os.Environ(), "GOMUTATOR_MODE=", "GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_NOTWIN=1")
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func TestFileForConcurrent(t *testing.T) {
+	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt")
+	const workers = 32
+	got := make([]*File, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(i int) {
+			defer wg.Done()
+			got[i] = FileFor("cmd/tool/main.go", 4, 2)
+		}(i)
+	}
+	wg.Wait()
+	if got[0] == nil || got[0].Key != "cmd/tool/main.go" || got[0].Mutants != 4 || got[0].Scopes != 2 {
+		t.Fatalf("unexpected File: %+v", got[0])
+	}
+	for i := 1; i < workers; i++ {
+		if got[i] != got[0] {
+			t.Fatalf("worker %d got distinct *File", i)
+		}
 	}
 }

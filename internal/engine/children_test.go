@@ -562,9 +562,65 @@ func TestMainMutantKilled(t *testing.T) {
 		if m := find(t, r, "G", "EqualityOperator", "x != 0"); m.Status != Survived {
 			t.Errorf("%s: G status=%s, want Survived", tc.name, m.Status)
 		}
-		// F(1) in cmd/tool/main.go changes stdout from "ok" to "changed" -> Killed!
-		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
-			t.Errorf("%s: F status=%s, want Killed", tc.name, m.Status)
+		// F(1) in cmd/tool/main.go changes stdout from "ok" to "changed" -> Killed
+		// AND must be recorded as reached (CoveredBy non-empty, Review 27 #2)!
+		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Killed || len(m.CoveredBy) == 0 {
+			t.Errorf("%s: F status=%s coveredBy=%v, want Killed with coverage", tc.name, m.Status, m.CoveredBy)
+		}
+	}
+}
+
+// TestMainInitOrderKept covers Review 27 #1: instrumenting package main
+// (single-file or multi-file) must preserve package variable initialization
+// order identically to plain `go test`.
+func TestMainInitOrderKept(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"cmd/tool/a.go": `package main
+
+var Seen string
+
+func mark(s string) string { Seen += s; return s }
+
+var A = mark(first())
+var B = mark("B")
+
+func F(x int) bool { return x == 0 }
+
+func main() {}
+`,
+		"cmd/tool/b.go": "package main\n\nfunc first() string { return \"A\" }\n",
+		"cmd/tool/a_test.go": `package main
+
+import "testing"
+
+func TestOrder(t *testing.T) {
+	if Seen != "AB" {
+		t.Fatalf("baseline init order = %q, want AB", Seen)
+	}
+	if F(1) && Seen != "AB" {
+		t.Fatal("init order reversed under mutation")
+	}
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	for _, tc := range []struct {
+		name    string
+		noCache bool
+		cache   string
+	}{
+		{"no_cache", true, t.TempDir()},
+		{"cache_1", false, cacheDir},
+		{"cache_2", false, cacheDir},
+	} {
+		r := run(t, dir, func(c *Config) {
+			c.NoCache = tc.noCache
+			c.CacheDir = tc.cache
+			c.Patterns = []string{"./cmd/tool"}
+		})
+		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+			t.Errorf("%s: F status=%s, want Survived", tc.name, m.Status)
 		}
 	}
 }

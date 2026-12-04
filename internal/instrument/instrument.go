@@ -268,10 +268,11 @@ func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls, sys []
 	// that it is the package's first in every build (one for another system
 	// leaves out some of the package's files, never this one), and its
 	// variables, which wait for nothing, are declared before all the others.
-	// For package main, each file declares its own zero-initialized File var
-	// and Bind helper inline instead, so single-file builds (`go run main.go`)
-	// compile without a sibling decls file while keeping InitOrder untouched
-	// (Codex review 26, 1).
+	// For package main, each file declares only a helper function calling
+	// rt.FileFor (and rt.Sys when opts.Sys) with no package-level variables at
+	// all, so single-file builds (`go run main.go`) compile and record dry-run
+	// coverage without a sibling decls/sys file and without altering package
+	// variable InitOrder (Codex review 26, 1; review 27, 1 & 2).
 	// The call that gives the runtime the system calls is in a second one,
 	// which a build for Plan 9 leaves out.
 	rt := cs[0].pfx + "rt" // no name of the package: its first file imports the runtime by it
@@ -423,6 +424,9 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector, inlineDecl bool)
 	at := c.fileOff(f.AST.Name.End())
 	var hdr strings.Builder
 	hdr.WriteString("; import (" + c.pfx + "rt \"" + opts.RTImport + "\"")
+	if inlineDecl && opts.Sys {
+		hdr.WriteString("; " + c.pfx + "sys \"syscall\"")
+	}
 	for _, p := range c.aliasOrder {
 		if r.usedAliases[p] {
 			hdr.WriteString("; " + c.aliases[p] + " \"" + p + "\"")
@@ -437,8 +441,11 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector, inlineDecl bool)
 		out = append(out, '\n')
 	}
 	if inlineDecl {
-		svar := c.pfx + "S_" + c.tag
-		out = append(out, "var "+svar+" "+r.rt+".File\nfunc "+c.pfx+"F_"+c.tag+"() *"+r.rt+".File { return "+svar+".Bind("+strconv.Quote(f.Rel)+", "+itoa(n)+", "+itoa(c.probes)+") }\n"...)
+		sysStmt := ""
+		if opts.Sys {
+			sysStmt = sysCall(r.rt, c.pfx+"sys") + "; "
+		}
+		out = append(out, "func "+c.pfx+"F_"+c.tag+"() *"+r.rt+".File { "+sysStmt+"return "+r.rt+".FileFor("+strconv.Quote(f.Rel)+", "+itoa(n)+", "+itoa(c.probes)+") }\n"...)
 	} else {
 		out = append(out, "var _ *"+r.rt+".File\n"...) // the import is used, whatever the file has
 	}
