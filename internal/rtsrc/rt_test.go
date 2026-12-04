@@ -618,3 +618,55 @@ func TestFileForConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestFileForManyKeysAndChildOutFallback(t *testing.T) {
+	// Sharded FileFor across 1024 distinct keys stays consistent and unique.
+	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt")
+	want := make([]*File, 1024)
+	for i := range want {
+		k := "cmd/tool/f" + strconv.Itoa(i) + ".go"
+		want[i] = FileFor(k, 2, 1)
+	}
+	for i, w := range want {
+		k := "cmd/tool/f" + strconv.Itoa(i) + ".go"
+		if got := FileFor(k, 2, 1); got != w {
+			t.Fatalf("key %s: got %p, want %p", k, got, w)
+		}
+	}
+
+	// Dropped-UID child fallback: when GOMUTATOR_OUT.child.<pid> cannot be
+	// opened, SysWith falls back to GOMUTATOR_CHILD_OUT.child.<pid> and
+	// Reset closes the open handle.
+	closed := 0
+	Reset([]string{
+		"GOMUTATOR_ENGINE=" + strconv.Itoa(enginePid),
+		"GOMUTATOR_MODE=dry",
+		"GOMUTATOR_OUT=/ro/dry.txt",
+		"GOMUTATOR_CHILD_OUT=/tmp/dry/c",
+		"GOMUTATOR_CREDIT=TestA",
+	}, []string{"tool"})
+	t.Cleanup(func() { Reset(nil, nil) })
+	written := map[string]string{}
+	SysWith(
+		func() int { return 99 },
+		func() int { return enginePid + 1 },
+		func(int) {},
+		func(string) error { return nil },
+		func(path string, _ bool) (func([]byte) bool, func(), bool) {
+			if strings.HasPrefix(path, "/ro/") {
+				return nil, nil, false
+			}
+			return func(b []byte) bool { written[path] += string(b); return true }, func() { closed++ }, true
+		},
+		func(string) bool { return false },
+	)
+	f := FileFor("cmd/tool/main.go", 1, 1)
+	f.V(0, 1)
+	if got := written["/tmp/dry/c.child.99"]; !strings.Contains(got, "T TestA\n") || !strings.Contains(got, "F 0 cmd/tool/main.go\n") || !strings.Contains(got, "H 0 0 1\n") {
+		t.Errorf("fallback child records = %q", got)
+	}
+	Reset(nil, nil)
+	if closed != 1 {
+		t.Errorf("closed = %d, want 1", closed)
+	}
+}

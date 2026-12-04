@@ -10,12 +10,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // affectedTests returns the tests whose coverage has to be collected again:
@@ -309,10 +311,44 @@ func runFilter(names []string) string {
 	return "^(" + strings.Join(names, "|") + ")$"
 }
 
-// dryName is the name of ip's dry-run records: readable, and distinct for
-// import paths that read the same (a/b.c and a/b/c).
+// dryName is the name of ip's dry-run records: readable, bounded so
+// "<name>.txt.child.<pid>" stays well below filesystem component limits
+// (Codex review 28, 2), and distinct for import paths that read the same
+// (a/b.c and a/b/c).
 func dryName(ip string) string {
-	return strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip) + "-" + hashStrings(ip)
+	s := strings.NewReplacer("/", "_", ".", "_", " ", "_").Replace(ip)
+	if len(s) > 64 {
+		n := 64
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	return s + "-" + hashStrings(ip)
+}
+
+// makeChildDryDir creates a sticky world-writable temporary directory for
+// dry-run child processes whose credentials cannot write into the engine's
+// cache directory (e.g. a dropped-UID service child on Linux; Codex review 28, 2).
+func makeChildDryDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", nil
+	}
+	base := os.TempDir()
+	if st, err := os.Stat(base); err != nil || st.Mode().Perm()&0o001 == 0 {
+		if st2, err2 := os.Stat("/tmp"); err2 == nil && st2.IsDir() {
+			base = "/tmp"
+		}
+	}
+	dir, err := os.MkdirTemp(base, "gomutator-dry-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o1777); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }
 
 // dryTimeout limits a dry run's tests (-test.timeout); the process gets a
@@ -357,7 +393,15 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
+	var childOutPrefix string
+	if childDir, err := makeChildDryDir(); err == nil && childDir != "" {
+		defer func() { _ = os.RemoveAll(childDir) }()
+		childOutPrefix = filepath.Join(childDir, "c")
+	}
 	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, "GOMUTATOR_TESTLOG="+testLog)
+	if childOutPrefix != "" {
+		env = append(env, "GOMUTATOR_CHILD_OUT="+childOutPrefix)
+	}
 	start := time.Now()
 	e.processes.Add(1)
 	r := e.runBin(ctx, bin, e.testFlags(args), d.list.Dir, env, dryTimeout+time.Minute)
@@ -407,7 +451,7 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		}
 		return nil, fmt.Errorf("%s: %w (exit %d)%s\n%s", ip, ErrBaseline, r.exit, failing, r.tail())
 	}
-	dr, err := e.parseDry(out)
+	dr, err := e.parseDry(out, childOutPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", ip, err)
 	}
@@ -450,7 +494,7 @@ func failedInDry(path string) (names []string, whole bool) {
 	return names, true
 }
 
-func (e *engine) parseDry(path string) (*dryResult, error) {
+func (e *engine) parseDry(path string, extraChild ...string) (*dryResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
@@ -562,6 +606,16 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 	children, err := childRecords(path)
 	if err != nil {
 		return nil, err
+	}
+	for _, extra := range extraChild {
+		if extra == "" {
+			continue
+		}
+		more, err := childRecords(extra)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, more...)
 	}
 	for _, c := range children {
 		if err := e.mergeChild(c, dr); err != nil {

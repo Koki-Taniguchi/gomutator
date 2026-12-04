@@ -690,12 +690,17 @@ func (e *engine) testVariants(d *pkgData, variants []*listPkg, fset *token.FileS
 		}
 	}
 	// A multi-file package main can also be invoked as a single file
-	// (`go run cmd/tool/main.go`); if a file compiles standalone with a
-	// different type/meaning than with its sibling files (e.g. a sibling
-	// shadows a built-in like max; Codex review 27, 3), exclude those
-	// differing declarations so single-file builds keep compiling.
+	// (`go run cmd/tool/main.go`); if a file that declares func main()
+	// compiles standalone with a different type/meaning than with its sibling
+	// files (e.g. a sibling shadows a built-in like max; Codex review 27, 3),
+	// exclude those differing declarations so single-file builds keep
+	// compiling. Helper files without func main() cannot be run standalone
+	// (Codex review 28, 1), so their declarations are not excluded.
 	if d.list.Name == "main" && own > 1 {
 		for _, f := range files[:own] {
+			if !hasMainFunc(f) {
+				continue
+			}
 			solo := newInfo()
 			if _, ok := check(d.list, gc, []*ast.File{f}, solo); !ok {
 				continue
@@ -738,6 +743,16 @@ func (e *engine) testVariants(d *pkgData, variants []*listPkg, fset *token.FileS
 		}
 	}
 	return order, nodes, differs, nil
+}
+
+// hasMainFunc reports whether f declares a package-level func main().
+func hasMainFunc(f *ast.File) bool {
+	for _, decl := range f.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "main" {
+			return true
+		}
+	}
+	return false
 }
 
 // instrumentPkg instruments a type-checked package and writes its overlay files.

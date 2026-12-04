@@ -185,9 +185,17 @@ func Reset(env, arg []string) {
 	mu.Lock()
 	defer mu.Unlock()
 	envs, args = func() []string { return env }, func() []string { return arg }
+	for _, cl := range closers {
+		if cl != nil {
+			cl()
+		}
+	}
+	closers = nil
 	cfg.Store(nil)
 	files, backlog, pending, enteredLost = nil, nil, nil, false
-	byKey.Store(nil)
+	for i := range byKey {
+		byKey[i].Store(nil)
+	}
 	epoch.Store(0)
 	actHits.Store(0)
 	notes.Store(0)
@@ -211,6 +219,7 @@ type config struct {
 	hitLimit    int64
 	entered     string // GOMUTATOR_ENTERED, outside the dry run
 	out         string
+	childOut    string // GOMUTATOR_CHILD_OUT: fallback prefix for dry-run children that cannot write beside out
 	credit      string
 	testLog     string
 }
@@ -253,6 +262,7 @@ func readConf() *config {
 		c.entered = get("GOMUTATOR_ENTERED")
 	}
 	c.out = get("GOMUTATOR_OUT")
+	c.childOut = get("GOMUTATOR_CHILD_OUT")
 	c.credit = get("GOMUTATOR_CREDIT")
 	c.testLog = get("GOMUTATOR_TESTLOG")
 	cfg.CompareAndSwap(nil, c)
@@ -342,7 +352,8 @@ var (
 	// of a process the tests of the dry run started: set by Sys.
 	enteredOut  atomic.Pointer[func([]byte) bool]
 	childOut    atomic.Pointer[func([]byte) bool]
-	enteredLost bool // GOMUTATOR_ENTERED could not be opened; under mu
+	closers     []func() // open file handles closed by Reset; under mu
+	enteredLost bool     // GOMUTATOR_ENTERED could not be opened; under mu
 	unseen      atomic.Bool
 	unseenNoted atomic.Bool
 )
@@ -370,7 +381,7 @@ func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string)
 	if sys.Load() != nil {
 		return true
 	}
-	return SysWith(getpid, getppid, exit, unlink, func(path string, empty bool) (func([]byte) bool, bool) {
+	return SysWith(getpid, getppid, exit, unlink, func(path string, empty bool) (func([]byte) bool, func(), bool) {
 		f := flags
 		if empty {
 			f |= trunc
@@ -381,7 +392,7 @@ func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string)
 				continue
 			}
 			if err != nil {
-				return nil, false
+				return nil, nil, false
 			}
 			return func(b []byte) bool {
 				for {
@@ -391,7 +402,7 @@ func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string)
 					}
 					return err == nil && n == len(b)
 				}
-			}, true
+			}, func() { _ = closeFd(fd) }, true
 		}
 	}, func(path string) bool {
 		for {
@@ -410,10 +421,11 @@ func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string)
 
 // SysWith is Sys with open as a function that returns one that appends to
 // the file at path (created, and first emptied if empty) and reports whether
-// it wrote all it was given, and excl which atomically creates path and
-// reports whether it already existed: for the host, which has package os.
+// it wrote all it was given, a close function for that handle, and excl which
+// atomically creates path and reports whether it already existed: for the
+// host, which has package os.
 func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) error,
-	open func(path string, empty bool) (func([]byte) bool, bool), excl func(path string) bool) bool {
+	open func(path string, empty bool) (func([]byte) bool, func(), bool), excl func(path string) bool) bool {
 	if sys.Load() != nil {
 		return true
 	}
@@ -427,12 +439,15 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 		// No process of a run, which all have the variable: started with
 		// another environment than its parent's. If the file cannot be
 		// written (another system's, a container's), nothing tells.
-		if w, ok := open(complaints, false); ok {
+		if w, cl, ok := open(complaints, false); ok {
 			name := ""
 			if a := args(); len(a) > 0 {
 				name = a[0]
 			}
 			w([]byte(itoa(int64(getpid())) + " " + name + "\n"))
+			if cl != nil {
+				cl()
+			}
 		}
 	}
 	// The tests started the process unless the engine did: the variables
@@ -452,8 +467,15 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 		// are lost: what only the process reaches looks not reached. Not
 		// emptied first: another program of this process may have written
 		// there (syscall.Exec), and the engine removes the files of earlier
-		// runs.
-		if w, ok := open(c.out+".child."+itoa(int64(getpid())), false); ok {
+		// runs. Fall back to GOMUTATOR_CHILD_OUT when c.out's directory is
+		// not writable by this process (e.g. a dropped-UID child).
+		pid := itoa(int64(getpid()))
+		w, cl, ok := open(c.out+".child."+pid, false)
+		if !ok && c.childOut != "" {
+			w, cl, ok = open(c.childOut+".child."+pid, false)
+		}
+		if ok {
+			closers = append(closers, cl)
 			for _, name := range split(c.credit, CreditSep) { // one empty name if none: all the tests
 				w([]byte("T " + name + "\n"))
 			}
@@ -470,12 +492,13 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 	case c.entered != "":
 		// Created here: that it is missing tells the engine the process
 		// did not get to record what it entered.
-		w, ok := open(c.entered, false)
+		w, cl, ok := open(c.entered, false)
 		if !ok {
 			_ = unlink(c.entered) // made by the process that started this one
 			enteredLost = true
 			break
 		}
+		closers = append(closers, cl)
 		if started {
 			pending = append([]string{ChildMark + "\n"}, pending...)
 		}
@@ -582,14 +605,27 @@ func (f *File) state() *fileState {
 	return f.start()
 }
 
-var byKey atomic.Pointer[map[string]*File]
+const keyShards = 64
+
+var byKey [keyShards]atomic.Pointer[map[string]*File]
+
+func keyShard(key string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h & (keyShards - 1))
+}
 
 // FileFor returns the per-file state for key, creating and initializing it
 // once. Used by package main so instrumented main files declare no
 // package-level variables at all (preserving InitOrder while allowing
-// single-file `go run main.go` builds; Codex review 27, 1).
+// single-file `go run main.go` builds; Codex review 27, 1). Sharded so
+// first-time registration across many files avoids quadratic map copies.
 func FileFor(key string, mutants, scopes int) *File {
-	if m := byKey.Load(); m != nil {
+	shard := &byKey[keyShard(key)]
+	if m := shard.Load(); m != nil {
 		if f := (*m)[key]; f != nil {
 			return f
 		}
@@ -597,7 +633,7 @@ func FileFor(key string, mutants, scopes int) *File {
 	mu.Lock()
 	defer mu.Unlock()
 	var old map[string]*File
-	if m := byKey.Load(); m != nil {
+	if m := shard.Load(); m != nil {
 		old = *m
 		if f := old[key]; f != nil {
 			return f
@@ -610,7 +646,7 @@ func FileFor(key string, mutants, scopes int) *File {
 		next[k] = v
 	}
 	next[key] = f
-	byKey.Store(&next)
+	shard.Store(&next)
 	return f
 }
 

@@ -2143,3 +2143,65 @@ func TestExternal(t *testing.T) {
 		t.Errorf("status=%s, want Survived (scanNonTestFiles must scan internal/bridge [p.test])", m.Status)
 	}
 }
+
+// TestMainHelperNotExcludedBySoloDiffers covers Codex review 28, 1: in a
+// multi-file package main, a helper file without func main() cannot be built
+// standalone (`go run helper.go`), so a shadowing method declared in main.go
+// must not cause helper.go's declarations to be excluded as differing.
+func TestMainHelperNotExcludedBySoloDiffers(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"cmd/tool/main.go": `package main
+
+import "fmt"
+
+type base struct{}
+
+func (base) M(x int) bool { return x == 0 }
+
+type box struct{ base }
+
+func (box) M(x int) bool { return x > 0 }
+
+func main() {
+	fmt.Println(Check(0))
+}
+`,
+		"cmd/tool/check.go": `package main
+
+func Check(x int) bool {
+	var b box
+	return b.M(x) && x == 0
+}
+`,
+		"cmd/tool/tool_test.go": `package main
+
+import "testing"
+
+func TestTool(t *testing.T) {
+	if Check(1) {
+		t.Fatal("Check(1)")
+	}
+}
+`,
+	})
+	r := run(t, dir, func(c *Config) {
+		c.NoCache = true
+		c.ExcludeMutators = []string{
+			"FnValue", "NumberLiteral", "ConditionalExpression", "StringLiteral",
+			"CallStatement", "ArithmeticOperator", "BitwiseOperator", "LogicalOperator",
+			"UnaryOperator", "BooleanLiteral", "MethodExpression", "AssignmentOperator",
+			"UpdateOperator", "AssignmentStatement", "BlockStatement", "LoopControl",
+			"ErrorReturn", "NamedConstant", "CompositeLiteral",
+		}
+	})
+	var inCheck int
+	for _, m := range r.Mutants {
+		if m.File == "cmd/tool/check.go" {
+			inCheck++
+		}
+	}
+	if inCheck == 0 {
+		t.Fatalf("cmd/tool/check.go had 0 mutants (wrongly excluded by standalone main check); warnings=%v", r.Warnings)
+	}
+}

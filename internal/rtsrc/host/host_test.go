@@ -100,6 +100,7 @@ func again(t *testing.T, env ...string) {
 	rt.Reset(env, []string{"p.test"})
 	forget()
 	install()
+	t.Cleanup(func() { rt.Reset(nil, nil); forget() })
 }
 
 func start(t *testing.T, env ...string) {
@@ -766,6 +767,7 @@ func TestUnseen(t *testing.T) {
 	rt.Unseen()                                          // an init of a test file, before the host is there
 	forget()
 	install()
+	t.Cleanup(func() { rt.Reset(nil, nil); forget() })
 	Ran(0)
 	Exiting(0)
 	if got := read(t, path); got != "unseen\nran 0\nend 2\n" {

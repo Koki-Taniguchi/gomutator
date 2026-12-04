@@ -110,16 +110,16 @@ func (w *buffer) Write(p []byte) (int, error) {
 // install gives the runtime the system calls, if no instrumented package
 // did, and connects the host to it: once in a binary.
 func install() {
-	rt.SysWith(os.Getpid, os.Getppid, os.Exit, os.Remove, func(path string, trunc bool) (func([]byte) bool, bool) {
+	rt.SysWith(os.Getpid, os.Getppid, os.Exit, os.Remove, func(path string, trunc bool) (func([]byte) bool, func(), bool) {
 		flag := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		if trunc {
 			flag |= os.O_TRUNC
 		}
 		f, err := os.OpenFile(path, flag, 0o644)
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
-		return func(b []byte) bool { _, err := f.Write(b); return err == nil }, true
+		return func(b []byte) bool { _, err := f.Write(b); return err == nil }, func() { _ = f.Close() }, true
 	}, func(path string) bool {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {

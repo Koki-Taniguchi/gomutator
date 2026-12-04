@@ -479,3 +479,18 @@ func TestChildRecordFiles(t *testing.T) {
 		t.Error("no directory, no error")
 	}
 }
+
+// TestDryNameLength: very long import paths still produce dry-run file names
+// well below 255-byte filesystem component limits, while keeping distinct
+// hashes for paths that share a 64-byte prefix (Codex review 28, 2).
+func TestDryNameLength(t *testing.T) {
+	prefix := "example.com/m/" + strings.Repeat("deep/", 45)
+	a := dryName(prefix + "a")
+	b := dryName(prefix + "b")
+	if len(a) > 81 || len(b) > 81 {
+		t.Errorf("dryName too long: len(a)=%d len(b)=%d", len(a), len(b))
+	}
+	if a == b {
+		t.Errorf("distinct long import paths collided: %q", a)
+	}
+}
