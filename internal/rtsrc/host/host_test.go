@@ -936,3 +936,28 @@ func TestFailedTestsRecorded(t *testing.T) {
 		t.Errorf("the records end with %q", rec[max(0, len(rec)-60):])
 	}
 }
+
+// TestHostReplacedLiveFile verifies Review 24 #9: a second install in the same
+// run (syscall.Exec) sees the .live file and writes M in dry runs and
+// ImageMark in mutant runs.
+func TestHostReplacedLiveFile(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "dry.txt")
+	env := []string{"GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=" + out}
+	start(t, env...)
+	again(t, env...)
+	if err := flush(out, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, out); !strings.Contains(got, "\nM\n") && !strings.HasPrefix(got, "M\n") {
+		t.Errorf("dry run after re-exec missing M marker: %q", got)
+	}
+
+	entered := filepath.Join(dir, "entered.txt")
+	menv := []string{"GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_ENTERED=" + entered}
+	start(t, menv...)
+	again(t, menv...)
+	if got := read(t, entered); !strings.Contains(got, rt.ImageMark+"\n") {
+		t.Errorf("mutant run after re-exec missing %q marker: %q", rt.ImageMark, got)
+	}
+}
