@@ -1259,9 +1259,9 @@ func TestProcessStarted(t *testing.T) {
 
 // TestProcessStartedDryRun: the dry run of a binary whose tests started a
 // process is made again at every run (BinaryState.Kids), as one whose
-// command left records is: by the host's records of the processes that
-// ended, or by a program its test log names where its code can start one.
-// Not one whose tests opened only files that cannot be executed.
+// command left records is: by the host's record that it started one, or by
+// a program its test log names where its code can start one. Not one whose
+// tests opened only files that cannot be executed.
 func TestProcessStartedDryRun(t *testing.T) {
 	for _, c := range []struct {
 		commands bool
@@ -1290,28 +1290,34 @@ func TestProcessStartedDryRun(t *testing.T) {
 		f.mustRun(nil)
 		f.mustRun(nil)
 		if got := len(f.ran("dry")) > 0; got != c.again {
-			t.Errorf("code that can start a process %v, the tests opened %s, processes ended in %q: dry run again %v, want %v", c.commands, c.opened, c.kids, got, c.again)
+			t.Errorf("code that can start a process %v, the tests opened %s, processes started in %q: dry run again %v, want %v", c.commands, c.opened, c.kids, got, c.again)
 		}
 	}
 }
 
-// TestKidsCandidates: a test whose process started another (the host's
-// records) runs for the mutants of the packages that cannot give the
-// runtime the system calls, whichever binary it is of: a command it builds
-// and runs can link them and record nothing. Such a mutant was NoCoverage,
-// though go test kills it. A package that gives the call is followed by
-// what its commands record, and gets no test this way.
+// TestKidsCandidates: the tests of a binary that started a process (the
+// host's records) run for the mutants of the packages that cannot give the
+// runtime the system calls, whichever binary it is: a command a test
+// builds and runs can link them and record nothing. Such a mutant was
+// NoCoverage, though go test kills it. All the binary's tests: the one
+// that fails on what the process wrote (reader) need not be the one that
+// started it, nor the one that ran as the system told of it (Codex review
+// 24, 8: that one alone ran, and the mutant survived). A package that
+// gives the call is followed by what its commands record, and gets no test
+// this way.
 func TestKidsCandidates(t *testing.T) {
 	for _, c := range []struct {
 		name, runner string
 		pure         bool
+		reader       string
 		want         string
 	}{
 		// The binary of runner links no package with mutants: it runs
 		// because its code can start a process.
-		{"os/exec", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", true, "Killed example.com/m/runner#TestRun"},
-		{"os.StartProcess", "package runner\n\nimport \"os\"\n\nvar Run = os.StartProcess\n", true, "Killed example.com/m/runner#TestRun"},
-		{"a package with the call of Sys", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", false, "Survived "},
+		{"os/exec", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", true, "TestRun", "Killed example.com/m/runner#TestRun"},
+		{"os.StartProcess", "package runner\n\nimport \"os\"\n\nvar Run = os.StartProcess\n", true, "TestRun", "Killed example.com/m/runner#TestRun"},
+		{"another test reads", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", true, "TestOther", "Killed example.com/m/runner#TestOther"},
+		{"a package with the call of Sys", "package runner\n\nimport \"os/exec\"\n\nvar Run = exec.Command\n", false, "TestRun", "Survived "},
 	} {
 		p := calc()
 		if !c.pure {
@@ -1324,8 +1330,8 @@ func TestKidsCandidates(t *testing.T) {
 		f := newFake(t, map[string]*fakePkg{"calc": p, "runner": runner})
 		f.dryKids = []string{"TestRun"}
 		f.fails = func(m instrument.Mutant, run []string) []string {
-			if m.Func == "Add" && m.Mutator == "ArithmeticOperator" && slices.Contains(run, "TestRun") {
-				return []string{"TestRun"}
+			if m.Func == "Add" && m.Mutator == "ArithmeticOperator" && slices.Contains(run, c.reader) {
+				return []string{c.reader}
 			}
 			return nil
 		}
@@ -1333,12 +1339,6 @@ func TestKidsCandidates(t *testing.T) {
 		add := find(t, res, "Add", "ArithmeticOperator", "a - b")
 		if got := add.Status + " " + strings.Join(add.KilledBy, ","); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
-		}
-		// TestOther started none: it runs for no mutant.
-		for _, r := range f.ran("run ") {
-			if strings.Contains(r, "TestOther") {
-				t.Errorf("%s: a test that started no process ran: %s", c.name, r)
-			}
 		}
 	}
 }
@@ -2018,8 +2018,10 @@ func TestOverlayReplaces(t *testing.T) {
 		// of its external test package that imports it is the package's
 		// own.
 		"calc/_gomutatorhost/host.go .gomutator/overlay/.host/host.go",
+		"calc/_gomutatorhost/kids_nowaitid.go .gomutator/overlay/.host/kids_nowaitid.go",
 		"calc/_gomutatorhost/kids_other.go .gomutator/overlay/.host/kids_other.go",
 		"calc/_gomutatorhost/kids_unix.go .gomutator/overlay/.host/kids_unix.go",
+		"calc/_gomutatorhost/kids_waitid.go .gomutator/overlay/.host/kids_waitid.go",
 		"calc/calc.go .gomutator/overlay/calc/calc.go",
 		"calc/calc_test.go .gomutator/overlay/calc/calc_test.go",
 		"calc/zz_gomutator_host_test.go .gomutator/overlay/calc/zz_gomutator_host_test.go",
@@ -2027,8 +2029,10 @@ func TestOverlayReplaces(t *testing.T) {
 		"gomutatorrt/rt.go .gomutator/overlay/gomutatorrt/rt.go",
 		"tm/0!gomutator.go .gomutator/overlay/tm/0!gomutator.go",
 		"tm/_gomutatorhost/host.go .gomutator/overlay/.host/host.go",
+		"tm/_gomutatorhost/kids_nowaitid.go .gomutator/overlay/.host/kids_nowaitid.go",
 		"tm/_gomutatorhost/kids_other.go .gomutator/overlay/.host/kids_other.go",
 		"tm/_gomutatorhost/kids_unix.go .gomutator/overlay/.host/kids_unix.go",
+		"tm/_gomutatorhost/kids_waitid.go .gomutator/overlay/.host/kids_waitid.go",
 		"tm/tm.go .gomutator/overlay/tm/tm.go",
 		"tm/tm_test.go .gomutator/overlay/tm/tm_test.go",
 		"tm/zz_gomutator_host_test.go .gomutator/overlay/tm/zz_gomutator_host_test.go",
@@ -2041,7 +2045,7 @@ func TestOverlayReplaces(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if rt, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorrt", "rt.go")); err != nil || string(rt) != rtsrc.Source() {
+	if rt, err := os.ReadFile(filepath.Join(f.root, ".gomutator", "overlay", "gomutatorrt", "rt.go")); err != nil || string(rt) != rtsrc.SourceFor(filepath.Join(f.root, ".gomutator", "noenv")) {
 		t.Errorf("the runtime: %v", err)
 	}
 	for name, text := range rtsrc.HostFiles("example.com/m/gomutatorrt") {

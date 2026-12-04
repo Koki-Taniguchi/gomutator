@@ -130,10 +130,11 @@ type dryResult struct {
 	durations map[string]float64
 	wall      float64
 	reads     map[string]bool // what the tests read (testLogReads)
-	partial   bool            // the records were written at m.Run(): TestMain ended another way
+	partial   bool            // the records were written at m.Run(): TestMain ended another way; or they are not the first program's (replaced)
+	replaced  bool            // another program was the binary's process before the one that wrote the records (the host's M): its records and its test log are gone
 	children  bool            // the tests started instrumented processes
-	kids      map[string]bool // the tests that ran as a process the binary started ended, "" for all (the host's K)
-	started   bool            // the binary may start a process (commands) and the test log names a program (startedProcess): one not waited for is in no K
+	kids      bool            // the binary started a process, waited for or not (the host's K): which of its tests did, or read what it wrote, is not known
+	started   bool            // the binary may start a process (commands) and the test log names a program (startedProcess): where the system does not tell the host of the processes
 	again     bool            // m.Run() called again, or maybe unseen (Unseen): the test log may miss a call's reads
 	unlogged  bool            // no test log to read (TestMain removed it)
 }
@@ -326,13 +327,14 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		return nil, err
 	}
 	// Records and a test log left from an earlier run would be read as
-	// this run's.
+	// this run's; and the file the binary makes as it starts (rt.go, Live)
+	// would have it take itself for a program that replaced another.
 	old, err := childRecords(out)
 	if err != nil {
 		return nil, err
 	}
 	testLog := strings.TrimSuffix(out, ".txt") + ".log"
-	for _, f := range append(old, out, testLog) {
+	for _, f := range append(old, out, out+".live", testLog) {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
@@ -443,7 +445,7 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
-	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}, kids: map[string]bool{}}
+	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
 	// The runtime counts a site's evaluations at its first mutant (C), and
@@ -528,8 +530,10 @@ func (e *engine) parseDry(path string) (*dryResult, error) {
 			} else {
 				dr.durations[p[2]] = secs
 			}
-		case 'K': // "K <test>": a process the binary started ended while the test ran; all of them without a name
-			dr.kids[strings.TrimPrefix(strings.TrimPrefix(line, "K"), " ")] = true
+		case 'K': // the binary started a process
+			dr.kids = true
+		case 'M': // what the program before this one reached and read is not known: every test runs for the mutants its binary links
+			dr.replaced, dr.partial, dr.again = true, true, true
 		case 'P':
 			dr.partial = true
 		case 'R':
@@ -646,9 +650,18 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 			}
 			cur = append(cur, dt)
 		case "F":
-			_, rel, _ := strings.Cut(rest, " ")
-			ks, ss := e.localKeys(rel)
-			keys, scopes = append(keys, ks), append(scopes, ss)
+			// By its index, not by its place: a program that took the
+			// process over (syscall.Exec) appends its own files, numbered
+			// from 0 again, and the lines that follow are its.
+			idx, rel, _ := strings.Cut(rest, " ")
+			i, err := strconv.Atoi(idx)
+			if err != nil || i < 0 || i > len(keys) {
+				continue
+			}
+			if i == len(keys) {
+				keys, scopes = append(keys, nil), append(scopes, nil)
+			}
+			keys[i], scopes[i] = e.localKeys(rel)
 		case "H", "I", "S":
 			p := strings.Fields(rest)
 			if len(p) != 3 {
@@ -705,7 +718,7 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 	var total float64
 	for _, n := range names {
 		t := byName[n]
-		ts := &TestState{Pkg: ip, Name: n, File: t.File, Line: t.Line, Hash: t.Hash, Duration: dr.durations[n], Kids: dr.started || dr.kids[""] || dr.kids[n]}
+		ts := &TestState{Pkg: ip, Name: n, File: t.File, Line: t.Line, Hash: t.Hash, Duration: dr.durations[n]}
 		total += ts.Duration
 		if dt := dr.tests[n]; dt != nil {
 			ts.Reached, ts.Infected, ts.Scopes = keysOf(dt.reached), keysOf(dt.infected), keysOf(dt.scopes)
@@ -714,6 +727,17 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 			ts.Subs, ts.Body = subtests(n, dr)
 		}
 		e.next.Tests[testID(ip, n)] = ts
+	}
+	if dr.started || dr.kids {
+		// Every test of the binary, the ones that did not run again too:
+		// the test that waits for a process (where the system tells of it)
+		// is not always the one that started it, nor the one that read what
+		// it wrote.
+		for _, t := range d.tests {
+			if ts := e.next.Tests[testID(ip, t.Name)]; ts != nil {
+				ts.Kids = true
+			}
+		}
 	}
 	st := dr.tests[""]
 	startup := dr.wall - total
@@ -734,7 +758,10 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		// Of the tests that did not run again too (one that has Kids makes
 		// them all run).
 		Kids: slices.ContainsFunc(d.tests, func(t *TestState) bool { ts := e.next.Tests[testID(ip, t.Name)]; return ts != nil && ts.Kids })}
-	if dr.partial {
+	switch {
+	case dr.replaced:
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: the test binary's process was taken over by another program (syscall.Exec, of the binary itself or of another): what the program before it reached and read is not known, so every test of the package runs for every mutant its binary links, and the package's verdicts are not reused", ip))
+	case dr.partial:
 		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: TestMain ended neither by returning nor by an os.Exit of the test files: what its code after m.Run() reached is not known, and the package's verdicts are not reused", ip))
 	}
 	for k, c := range dr.counts {

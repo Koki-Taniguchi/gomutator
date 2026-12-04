@@ -15,7 +15,8 @@ import (
 
 // TestChildUsage: what the system tells of the processes this one started
 // is other each time one of them ended and was waited for, and the same
-// until then: what lookKids goes by.
+// until then: startedKids needs more than it for the ones not waited for
+// (TestHasChildren).
 func TestChildUsage(t *testing.T) {
 	seen := realChildUsage()
 	for i := range 3 {
@@ -58,68 +59,76 @@ func TestChildUsage(t *testing.T) {
 	}
 }
 
-// TestKids: the dry run's records name the tests that ran when a process
-// this one started ended (K): the ones hits were credited to since the last
-// look, subtests and parallel tests by their top-level test, and all of
-// them ("") when none ran.
+// kidsCases are the ways the system tells that the process started
+// another: by what the ones waited for used, or by one that is still its
+// child.
+var kidsCases = []struct {
+	name string
+	set  func()
+	want bool
+}{
+	{"no process", func() {}, false},
+	{"one waited for", func() { fakeUsage.Minflt++ }, true},
+	{"one not waited for", func() { fakeChildren = true }, true},
+	{"both", func() { fakeUsage.Minflt++; fakeChildren = true }, true},
+}
+
+// TestKids: the dry run's records say that the binary started a process
+// (K), whether it waited for it or not, and not which test ran then: the
+// test that waits for a process need not be the one that started it, nor
+// the one that read what it wrote (Codex review 24, 8: K named the test
+// that waited, and the one that read ran for no mutant). The provisional
+// records and the final ones say the same.
 func TestKids(t *testing.T) {
-	dry(t, "")
-	a := newT("TestA")
-	Enter(a)
-	fakeUsage.Minflt++
-	a.finish()
-	b := newT("TestB") // no process ended as it ran
-	Enter(b)
-	b.finish()
-	c, d, sub := newT("TestC"), newT("TestD"), newT("TestE/sub/deep")
-	Enter(c)
-	Enter(d)
-	Enter(sub)
-	fakeUsage.Minflt++
-	sub.finish()
-	fakeUsage.Minflt++ // TestC and TestD still run
-	out := filepath.Join(t.TempDir(), "out.txt")
-	if err := flush(out, true); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := kLines(read(t, out)), "K TestA\nK TestC\nK TestD\nK TestE\n"; got != want {
-		t.Errorf("records:\n%s\nwant:\n%s", got, want)
-	}
-	c.finish()
-	d.finish()
-	fakeUsage.Minflt++ // between the tests: TestMain's, a leaked goroutine's
-	Enter(newT("TestF"))
-	if err := flush(out, true); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := kLines(read(t, out)), "K \nK TestA\nK TestC\nK TestD\nK TestE\n"; got != want {
-		t.Errorf("records after a process ended between tests:\n%s\nwant:\n%s", got, want)
+	for _, c := range kidsCases {
+		dry(t, "")
+		a := newT("TestA")
+		Enter(a)
+		c.set()
+		a.finish()
+		Enter(newT("TestB"))
+		want := ""
+		if c.want {
+			want = "K\n"
+		}
+		for _, provisional := range []bool{true, false} {
+			out := filepath.Join(t.TempDir(), "out.txt")
+			if err := flush(out, provisional); err != nil {
+				t.Fatal(err)
+			}
+			if got := kLines(read(t, out)); got != want {
+				t.Errorf("%s, provisional %v: records %q, want %q", c.name, provisional, got, want)
+			}
+		}
 	}
 }
 
 func kLines(recs string) string {
 	var b strings.Builder
 	for line := range strings.Lines(recs) {
-		if strings.HasPrefix(line, "K ") {
+		if strings.HasPrefix(line, "K") {
 			b.WriteString(line)
 		}
 	}
 	return b.String()
 }
 
-// TestKidsMark: a mutant's run notes, before its end, that a process this
-// one started ended (KidsMark); nothing if none did.
+// TestKidsMark: a mutant's run notes, before its end, that the binary
+// started a process (KidsMark), waited for or not; nothing if it started
+// none.
 func TestKidsMark(t *testing.T) {
-	for name, want := range map[string]string{"none": "end 0\n", "one": rt.KidsMark + "\nend 1\n"} {
+	for _, c := range kidsCases {
+		want := "end 0\n"
+		if c.want {
+			want = rt.KidsMark + "\nend 1\n"
+		}
 		path := filepath.Join(t.TempDir(), "entered")
 		start(t, "GOMUTATOR_ENTERED="+path)
 		exit = func(int) {}
-		if name == "one" {
-			fakeUsage.Minflt++
-		}
+		c.set()
 		Exiting(0)
 		if got := read(t, path); got != want {
-			t.Errorf("%s: entered %q, want %q", name, got, want)
+			t.Errorf("%s: entered %q, want %q", c.name, got, want)
 		}
 	}
 }

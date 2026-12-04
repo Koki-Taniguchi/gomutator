@@ -95,12 +95,14 @@ type TestState struct {
 	Scopes      []string `json:"scopes,omitempty"`
 	Reached     []string `json:"reached,omitempty"`
 	Infected    []string `json:"infected,omitempty"`
-	// Kids is set when a process the test binary started ended, and was
-	// waited for, while the test ran (the host's records, where the system
-	// tells: rt/host, usage), or, for all the tests of a binary that may
-	// start one (commands), when its test log names a program
-	// (startedProcess). What the process read is in no test log; and it may
-	// have linked instrumented packages without being able to say what it
+	// Kids is set, for all the tests of a binary, when the binary started a
+	// process, waited for or not (the host's records, where the system
+	// tells: rt/host, startedKids), or, where it may start one (commands),
+	// when its test log names a program (startedProcess). Of all of them:
+	// the system tells of a process as it is waited for, by a test that
+	// need not be the one that started it, nor the one that read what it
+	// wrote. What the process read is in no test log; and it may have
+	// linked instrumented packages without being able to say what it
 	// reached (no call of Sys), so the test is run for every mutant of the
 	// packages that cannot give the call (partialTests).
 	Kids bool `json:"kids,omitempty"`

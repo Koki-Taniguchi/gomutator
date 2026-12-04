@@ -204,9 +204,9 @@ func (e *engine) testLogReads(path, dir string, worker int) (reads map[string]bo
 //
 // What it cannot see: a program whose mode changed since, or one started
 // in another directory that os did not look at (a ProcAttr with Sys). The
-// host's records have those processes where the system tells of the ones
-// that ended (rt/host, usage); this is for the others, and the other
-// systems.
+// host's records have those processes where the system tells of them, the
+// ones waited for and the others (rt/host, startedKids: Linux, Darwin);
+// this is for the other systems.
 func (e *engine) startedProcess(path, dir string, worker int) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {

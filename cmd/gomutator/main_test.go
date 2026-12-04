@@ -384,3 +384,24 @@ func TestMainExits(t *testing.T) {
 		t.Errorf("exit %v, output %q", err, out)
 	}
 }
+
+func TestNeedReaperChild(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		pid          int
+		subreaper    bool
+		alreadyChild bool
+		want         bool
+	}{
+		{"normal", 1234, false, false, false},
+		{"pid1", 1, false, false, true},
+		{"subreaper", 1234, true, false, true},
+		{"pid1_and_subreaper", 1, true, false, true},
+		{"already_child_pid1", 1, false, true, false},
+		{"already_child_subreaper", 1234, true, true, false},
+	} {
+		if got := needReaperChild(tc.pid, tc.subreaper, tc.alreadyChild); got != tc.want {
+			t.Errorf("%s: needReaperChild(%d, %v, %v) = %v, want %v", tc.name, tc.pid, tc.subreaper, tc.alreadyChild, got, tc.want)
+		}
+	}
+}

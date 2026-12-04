@@ -22,6 +22,10 @@ import (
 // runtime the system calls, and then in the test log alone, which names
 // the program relative to the directory of the process, and whose files'
 // modes can change after: a Killed was reported with the file saying pass.
+// And (Codex review 24, 1) a process that is not waited for was in no
+// record at all, the system telling of the ones waited for: one read to
+// the end of its output and released, one left as it is, one that still
+// runs as the tests end.
 func TestProcessInputs(t *testing.T) {
 	endToEnd(t)
 	if runtime.GOOS == "windows" {
@@ -33,7 +37,24 @@ func TestProcessInputs(t *testing.T) {
 	}
 	const fn = "func F(x int) bool { return x == 0 }\n"
 	const runTool = "\tif exec.Command(\"./tool\").Run() == nil {\n\t\tt.Fatal(\"changed\")\n\t}\n"
+	// The processes that are not waited for say what they read on their
+	// output, which the test reads to its end.
+	const printing = "#!/bin/sh\ncat state\n"
+	readTool := func(set, after string) string {
+		return "\tc := exec.Command(\"./tool\")\n" + set + "\tout, err := c.StdoutPipe()\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := c.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n" +
+			"\tb, err := io.ReadAll(out)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n" + after + "\tif string(b) == \"kill\\n\" {\n\t\tt.Fatal(\"changed\")\n\t}\n"
+	}
 	files := map[string]string{
+		// Released, in another directory and with a ProcAttr.Sys (os does
+		// not look at the directory then), a file of its name here.
+		"release/p.go": "package p\n\n" + fn, "release/tool": "not a program\n", "release/sub/tool": printing,
+		"release/p_test.go": test("\t\"io\"\n\t\"os/exec\"\n\t\"syscall\"\n", readTool("\tc.Dir, c.SysProcAttr = \"sub\", &syscall.SysProcAttr{}\n", "\tif err := c.Process.Release(); err != nil {\n\t\tt.Fatal(err)\n\t}\n")),
+		// Neither waited for nor released.
+		"nowait/p.go": "package p\n\n" + fn, "nowait/tool": printing,
+		"nowait/p_test.go": test("\t\"io\"\n\t\"os/exec\"\n", readTool("", "")),
+		// Still running as the test binary ends.
+		"running/p.go": "package p\n\n" + fn, "running/tool": printing + "exec >/dev/null\nsleep 2\n",
+		"running/p_test.go": test("\t\"io\"\n\t\"os/exec\"\n", readTool("", "")),
 		// os.StartProcess, without os/exec.
 		"direct/p.go": "package p\n\n" + fn, "direct/tool": script,
 		"direct/p_test.go": test("\t\"os\"\n", "\tp, err := os.StartProcess(\"./tool\", []string{\"tool\"}, &os.ProcAttr{})\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n"+
@@ -56,7 +77,8 @@ func TestProcessInputs(t *testing.T) {
 		"gorun/p_test.go": test("\t\"os\"\n\t\"path/filepath\"\n\t\"runtime\"\n", "\tp, err := os.StartProcess(filepath.Join(runtime.GOROOT(), \"bin\", \"go\"), []string{\"go\", \"run\", \"./testdata/app\"}, &os.ProcAttr{Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}})\n"+
 			"\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif s, err := p.Wait(); err != nil || !s.Success() {\n\t\tt.Fatal(\"changed\", err)\n\t}\n"),
 	}
-	states := map[string]string{"direct": "direct/state", "dir": "dir/sub/state", "chmod": "chmod/state", "plain": "plain/state", "gorun": "gorun/state"}
+	states := map[string]string{"direct": "direct/state", "dir": "dir/sub/state", "chmod": "chmod/state", "plain": "plain/state", "gorun": "gorun/state",
+		"release": "release/sub/state", "nowait": "nowait/state", "running": "running/state"}
 	for _, state := range states {
 		files[state] = "kill\n"
 	}
@@ -71,7 +93,7 @@ func TestProcessInputs(t *testing.T) {
 	if err := os.Chmod(filepath.Join(withSys, "withsys", "tool"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"direct/tool", "dir/sub/tool", "plain/tool"} {
+	for _, tool := range []string{"direct/tool", "dir/sub/tool", "plain/tool", "release/sub/tool", "nowait/tool", "running/tool"} {
 		if err := os.Chmod(filepath.Join(dir, tool), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +121,59 @@ func TestProcessInputs(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("%s: no mutant x != 0", pkg)
+			}
+		}
+	}
+}
+
+// TestQuietProcessNotWaitedFor: a mutant that only a command of testdata
+// reaches, which records nothing (no call of Sys in what it links), is
+// killed by the test that reads what the command prints, whoever waits for
+// the command: the test itself, nobody (released), or another test of the
+// binary, a parallel one that waits for any process.
+//
+// As found (Codex review 24, 1 and 8): the system tells of a process as it
+// is waited for. One never waited for was in no record, and the mutant
+// was NoCoverage; one another test waited for marked that test alone,
+// which ran for the mutant and passed: Survived, where go test fails.
+func TestQuietProcessNotWaitedFor(t *testing.T) {
+	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("syscall.Wait4")
+	}
+	reader := func(after, more string) string {
+		return "package p\n\nimport (\n\t\"io\"\n\t\"os/exec\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nvar _ syscall.WaitStatus\n\n" +
+			"func TestReader(t *testing.T) {\n\tc := exec.Command(\"go\", \"run\", \"./testdata/app\")\n\tout, err := c.StdoutPipe()\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n" +
+			"\tif err := c.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tb, err := io.ReadAll(out)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n" + after +
+			"\tif string(b) != \"false\\n\" {\n\t\tt.Fatalf(\"printed %q\", b)\n\t}\n}\n" + more
+	}
+	kinds := map[string]string{
+		"waited":   reader("\tif err := c.Wait(); err != nil {\n\t\tt.Fatal(err)\n\t}\n", ""),
+		"released": reader("\tif err := c.Process.Release(); err != nil {\n\t\tt.Fatal(err)\n\t}\n", ""),
+		"reaped":   reader("", "\nfunc TestReap(t *testing.T) {\n\tt.Parallel()\n\tvar s syscall.WaitStatus\n\t_, _ = syscall.Wait4(-1, &s, 0, nil)\n}\n"),
+	}
+	files := map[string]string{}
+	for kind, test := range kinds {
+		files[kind+"/lib/lib.go"] = "package lib\n\nfunc F(x int) bool { return x == 0 }\n"
+		files[kind+"/p/p.go"] = "package p\n"
+		files[kind+"/p/p_test.go"] = test
+		files[kind+"/p/testdata/app/main.go"] = "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/" + kind + "/lib\"\n)\n\nfunc main() { fmt.Println(lib.F(1)) }\n"
+	}
+	dir := module(t, files)
+	for _, step := range []string{"first run", "with the cache"} {
+		res := run(t, dir, nil)
+		for kind := range kinds {
+			found := false
+			for _, m := range res.Mutants {
+				if m.File == kind+"/lib/lib.go" && m.Mutator == "EqualityOperator" && m.Replacement == "x != 0" {
+					found = true
+					if want := "example.com/m/" + kind + "/p#TestReader"; m.Status != Killed || !slices.Equal(m.KilledBy, []string{want}) {
+						t.Errorf("%s, %s: %s/%s, killed by %v, want %s", step, kind, m.Status, m.Reason, m.KilledBy, want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s, %s: no mutant x != 0", step, kind)
 			}
 		}
 	}
@@ -322,5 +397,105 @@ func TestTestFilesDeclareUniverseNames(t *testing.T) {
 		if empty != c.empty || len(res.Warnings) != c.warnings {
 			t.Errorf("the test file with cap (%v): Empty mutated %v; warnings %q", !c.empty, empty, res.Warnings)
 		}
+	}
+}
+
+// TestSamePIDExec covers Review 24 #9: when a test replaces its own process
+// image via syscall.Exec (keeping the same PID and PPID), the second image
+// sees the existing .live marker and marks the dry run replaced/partial (and
+// mutant runs ImageMark/Blind) so the first image's coverage is never lost.
+func TestSamePIDExec(t *testing.T) {
+	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("syscall.Exec is Unix-only")
+	}
+	dir := module(t, map[string]string{
+		"p/p.go": "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+		"p/p_test.go": `package p
+
+import (
+	"os"
+	"syscall"
+	"testing"
+)
+
+func TestExecSelf(t *testing.T) {
+	if os.Getenv("R24_SECOND") == "1" {
+		return
+	}
+	if F(1) {
+		t.Fatal("detected before exec")
+	}
+	env := append(os.Environ(), "R24_SECOND=1")
+	if err := syscall.Exec(os.Args[0], os.Args, env); err != nil {
+		t.Fatal(err)
+	}
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	for _, step := range []string{"first", "repeat"} {
+		r := run(t, dir, func(c *Config) { c.CacheDir = cacheDir })
+		m := find(t, r, "F", "EqualityOperator", "x != 0")
+		if m.Status != Killed {
+			t.Errorf("%s: status=%s, want Killed", step, m.Status)
+		}
+		if m.Reused {
+			t.Errorf("%s: unexpectedly Reused=true after syscall.Exec", step)
+		}
+		if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "syscall.Exec") }) {
+			t.Errorf("%s: missing syscall.Exec warning in %q", step, r.Warnings)
+		}
+	}
+}
+
+// TestChildWithoutEnvStops covers Review 24 #10: when a test builds a command
+// that links an instrumented package calling Sys and runs it with cmd.Env
+// stripped of GOMUTATOR_* variables, the engine stops with a clear error
+// instead of silently letting the mutant survive.
+func TestChildWithoutEnvStops(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"lib/f.go": "package lib\n\nimport _ \"os\"\n\nfunc F(x int) bool { return x == 0 }\n",
+		"app/main.go": `package main
+
+import (
+	"fmt"
+	"os"
+
+	"example.com/m/lib"
+)
+
+func main() {
+	if lib.F(1) {
+		fmt.Fprintln(os.Stderr, "mutated")
+		os.Exit(1)
+	}
+}
+`,
+		"p/p_test.go": `package p
+
+import (
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestCleanEnv(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "app")
+	if out, err := exec.Command("go", "build", "-o", bin, "../app").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin)
+	cmd.Env = []string{}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+}
+`,
+	})
+	_, err := Run(t.Context(), Config{Dir: dir, CacheDir: t.TempDir(), Jobs: 1})
+	if err == nil || !strings.Contains(err.Error(), "GOMUTATOR_*") {
+		t.Fatalf("err=%v, want error explaining missing GOMUTATOR_* environment variables", err)
 	}
 }

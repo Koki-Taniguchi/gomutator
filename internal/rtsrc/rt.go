@@ -55,6 +55,20 @@
 // (-test.testlogfile). A process that links no package with a call of Sys
 // (none of its instrumented packages imports syscall, and it is no test
 // binary) writes nothing.
+//
+// A process can be replaced by another program, its number and its parent
+// kept (syscall.Exec): what the first program recorded in memory is gone
+// with it, and the second looks like the one the engine started. A test
+// binary the engine started makes a file as it starts (Live), and one that
+// finds it there says so: in the dry run's records (the host's M), or
+// with ImageMark. A process the tests started appends to its records,
+// which another program of its number wrote to before.
+//
+// A process built from the instrumented sources that starts without
+// GOMUTATOR_ENGINE was given another environment than its parent's (a
+// test's cmd.Env): the mutant of the run is not active in it, and nothing
+// tells it where to record. It says so in the file the engine named in its
+// copy of this source (complaints), and the engine stops.
 package rtsrc
 
 import (
@@ -117,10 +131,21 @@ const ForeignMark = "foreign"
 const NoLogMark = "nolog"
 
 // KidsMark is the line a test binary writes to GOMUTATOR_ENTERED as it ends
-// when processes it started, and waited for, have ended: one that links
+// when it started a process, waited for or not: one that links
 // instrumented packages but none that calls Sys writes no ChildMark, and
 // what it read is in no test log.
 const KidsMark = "kids"
+
+// ImageMark is the line a test binary the engine started writes to
+// GOMUTATOR_ENTERED as it starts when another program was this process
+// before it (Live): what that one read is in no test log.
+const ImageMark = "image"
+
+// complaints is the file a process that starts without GOMUTATOR_ENGINE
+// appends its number and its program's name to (SysWith): none here, the
+// engine's in the copy it writes for a run (SourceFor). Its value needs no
+// code to initialize.
+var complaints = ""
 
 // CreditSep separates the tests of GOMUTATOR_CREDIT.
 const CreditSep = "\x1f"
@@ -246,6 +271,23 @@ func DryChild() bool { return conf().dry && child.Load() }
 // the tests started the process.
 func IsChild() bool { return conf().entered != "" && child.Load() }
 
+// Live returns, after Sys, the file a test binary the engine started makes
+// as it starts, beside what it records (the dry run's records, or
+// GOMUTATOR_ENTERED): one that finds it there is not the first program of
+// its process. None in a process the tests started, nor where nothing is
+// recorded.
+func Live() string {
+	c := conf()
+	switch {
+	case child.Load():
+	case c.dry && c.out != "":
+		return c.out + ".live"
+	case c.entered != "":
+		return c.entered + ".live"
+	}
+	return ""
+}
+
 // TestLog returns GOMUTATOR_TESTLOG as the process started, after Sys: none
 // in a process the tests started, which has the variable of its parent.
 func TestLog() string {
@@ -357,6 +399,18 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 		return true
 	}
 	c := conf()
+	if c.engine == 0 && complaints != "" {
+		// No process of a run, which all have the variable: started with
+		// another environment than its parent's. If the file cannot be
+		// written (another system's, a container's), nothing tells.
+		if w, ok := open(complaints, false); ok {
+			name := ""
+			if a := args(); len(a) > 0 {
+				name = a[0]
+			}
+			w([]byte(itoa(int64(getpid())) + " " + name + "\n"))
+		}
+	}
 	// The tests started the process unless the engine did: the variables
 	// for the test binary alone (the hit limit, the test log) are not its.
 	started := c.engine != 0 && int64(getppid()) != c.engine
@@ -365,8 +419,11 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 	switch {
 	case c.dry && started:
 		// If the file cannot be opened, or a write to it fails, the records
-		// are lost: what only the process reaches looks not reached.
-		if w, ok := open(c.out+".child."+itoa(int64(getpid())), true); ok {
+		// are lost: what only the process reaches looks not reached. Not
+		// emptied first: another program of this process may have written
+		// there (syscall.Exec), and the engine removes the files of earlier
+		// runs.
+		if w, ok := open(c.out+".child."+itoa(int64(getpid())), false); ok {
 			for _, name := range split(c.credit, CreditSep) { // one empty name if none: all the tests
 				w([]byte("T " + name + "\n"))
 			}

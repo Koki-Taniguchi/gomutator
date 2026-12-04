@@ -63,11 +63,6 @@ var (
 	// would hold, in the dry run only).
 	durs         = map[string]time.Duration{}
 	exampleSince time.Time
-	// The tests that ran as a process this one started ended (lookKids),
-	// "" for all of them: such a process says nothing itself if it links
-	// instrumented packages but none that calls the runtime's Sys.
-	kids     = map[string]bool{}
-	kidsSeen usage // what the processes this one started had used when last looked at
 	// clocks times the top-level tests and the first-level subtests that
 	// run: one runs while a test of its tree does, itself or a subtest of
 	// it at any depth (timed). Not while paused in t.Parallel, and not from
@@ -99,6 +94,7 @@ var (
 	postBuf        buffer
 	postActive     bool
 	postLogFailed  atomic.Bool
+	replaced       bool // another program was this process before this one (install)
 
 	exit = os.Exit // a variable for the tests
 )
@@ -129,6 +125,17 @@ func install() {
 		testLogPath = p
 	} else if a := rt.Args(); len(a) > 0 { // a process can be started with none
 		testLogPath = testLogFromArgs(a[1:])
+	}
+	// The first program of a process the engine started makes the file;
+	// one that finds it there took the place of another (syscall.Exec, of
+	// this binary too), whose records and test log went with it.
+	if p := rt.Live(); p != "" {
+		if f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+			_ = f.Close() // made: nothing is written to it
+		} else if os.IsExist(err) {
+			replaced = true
+			rt.Note(rt.ImageMark + "\n") // outside the dry run, whose records say it (flush)
+		}
 	}
 	if rt.Dry() {
 		order = append(order, "")
@@ -339,7 +346,7 @@ func noteEnd() {
 			rt.Note(rt.NoLogMark + "\n")
 		}
 		rt.NoteUnseen()
-		if childUsage() != (usage{}) {
+		if startedKids() {
 			rt.Note(rt.KidsMark + "\n")
 		}
 		rt.Note(rt.EndMark + " " + strconv.FormatInt(rt.Notes(), 10) + "\n")
@@ -625,27 +632,17 @@ func subName(name string) string {
 	return name
 }
 
-// lookKids notes the tests that ran since the last look, if a process this
-// one started ended meanwhile: the ones hits were credited to, or all of
-// them if none ran (TestMain's processes, a package's initialization's).
-// Called with mu held, before the tests that run change.
-func lookKids() {
-	u := childUsage()
-	if u == kidsSeen {
-		return
-	}
-	kidsSeen = u
-	if len(credit) == 0 {
-		kids[""] = true
-	}
-	for _, name := range credit {
-		kids[topName(name)] = true
-	}
-}
+// startedKids reports whether this process started another: one that ended
+// and was waited for (childUsage), or one that was not, ended or still
+// running (hasChildren). Such a process says nothing itself if it links
+// instrumented packages but none that calls the runtime's Sys, and what it
+// read is in no test log. Which test started it is not told: the system
+// tells of a process as it is waited for, by a test that need not be the
+// one that started it, nor the one that read what it wrote.
+func startedKids() bool { return childUsage() != (usage{}) || hasChildren() }
 
 // recompute sets the tests that hits are credited to; called with mu held.
 func recompute() {
-	lookKids()
 	var c []string
 	inSub := map[string]bool{}
 	for name, n := range running {
@@ -1102,6 +1099,11 @@ func flush(path string, provisional bool) error {
 		// test log may miss reads.
 		w = append(w, "R\n"...)
 	}
+	if replaced {
+		// The records of the program before this one are gone, and its
+		// test log with them.
+		w = append(w, "M\n"...)
+	}
 	for _, name := range order {
 		if n := len(name); n > 0 && name[n-1] == '/' && !hadSub[name[:n-1]] {
 			continue
@@ -1119,14 +1121,8 @@ func flush(path string, provisional bool) error {
 			}
 		}
 	}
-	lookKids()
-	var started []string
-	for name := range kids {
-		started = append(started, name)
-	}
-	slices.Sort(started)
-	for _, name := range started {
-		w = append(w, "K "+name+"\n"...)
+	if startedKids() {
+		w = append(w, "K\n"...)
 	}
 	var timed []string
 	for name := range durs {

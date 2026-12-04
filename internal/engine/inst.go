@@ -1294,7 +1294,7 @@ func (e *engine) writeOverlay() error {
 		}
 	}
 	rt := filepath.Join(e.cache, "overlay", rtsrc.PackageName, "rt.go")
-	if err := writeIfChanged(rt, []byte(rtsrc.Source())); err != nil {
+	if err := writeIfChanged(rt, []byte(rtsrc.SourceFor(e.noenvPath()))); err != nil {
 		return err
 	}
 	e.overlay[filepath.Join(e.root, rtsrc.PackageName, "rt.go")] = rt

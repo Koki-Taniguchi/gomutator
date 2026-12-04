@@ -8,3 +8,7 @@ package host
 type usage struct{}
 
 var childUsage = func() usage { return usage{} }
+
+// hasChildren is, on the systems that tell (kids_waitid.go), whether a
+// process this one started is still its child.
+var hasChildren = func() bool { return false }

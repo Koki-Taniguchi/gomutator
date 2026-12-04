@@ -391,20 +391,26 @@ func TestPartialRecords(t *testing.T) {
 	}
 }
 
-// TestKidsRecords: the tests that ran as a process their binary started
-// ended (the host's K records), all the binary's tests when none ran then
-// or when its test log names a program, are marked (Kids): the binary
-// collects coverage again at every run, and the tests run for every mutant
-// of the packages that cannot give the runtime the system calls, another
-// binary's too; not for those of a package that gives it.
+// TestKidsRecords: all the tests of a binary that started a process (the
+// host's K record), or whose test log names a program, are marked (Kids),
+// the ones that did not run again too: the binary collects coverage again
+// at every run, and the tests run for every mutant of the packages that
+// cannot give the runtime the system calls, another binary's too; not for
+// those of a package that gives it.
+//
+// As found (Codex review 24, 8): the record named the test that ran as the
+// process was waited for, and that test alone was marked; the one that
+// had started it and read what it wrote ran for no mutant, which survived.
 func TestKidsRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dry.txt")
-	if err := os.WriteFile(path, []byte("T TestA\nT TestB\nK TestB\nK \nE\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dr, err := (&engine{fileByRel: map[string]*FileState{}}).parseDry(path)
-	if err != nil || len(dr.kids) != 2 || !dr.kids["TestB"] || !dr.kids[""] {
-		t.Fatalf("kids %v, %v", dr.kids, err)
+	for recs, want := range map[string]bool{"T TestA\nT TestB\nK\nE\n": true, "T TestA\nT TestB\nE\n": false} {
+		if err := os.WriteFile(path, []byte(recs), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dr, err := (&engine{fileByRel: map[string]*FileState{}}).parseDry(path)
+		if err != nil || dr.kids != want {
+			t.Fatalf("%q: kids %v, %v", recs, dr.kids, err)
+		}
 	}
 
 	sys, pure := &listPkg{Deps: []string{"syscall"}, TestGoFiles: []string{"p_test.go"}}, &listPkg{TestGoFiles: []string{"q_test.go"}}
@@ -418,19 +424,24 @@ func TestKidsRecords(t *testing.T) {
 	}
 	empty := newDryTest()
 	tests := map[string]*dryTest{"": empty, "TestA": empty, "TestB": empty}
+	both := []string{"TestA", "TestB"}
 	for _, c := range []struct {
-		name    string
-		kids    map[string]bool
-		started bool
-		want    []string // the tests that run for the mutants of m/q
+		name          string
+		ran           []string // the tests of m/p that ran in the dry run; the others' records are the last run's
+		kids, started bool
+		want          []string // the tests that run for the mutants of m/q
 	}{
-		{"no process", nil, false, nil},
-		{"one test's", map[string]bool{"TestB": true}, false, []string{"m/p#TestB"}},
-		{"outside the tests", map[string]bool{"": true}, false, []string{"m/p#TestA", "m/p#TestB"}},
-		{"a program in the test log", nil, true, []string{"m/p#TestA", "m/p#TestB"}},
+		{"no process", both, false, false, nil},
+		{"a process", both, true, false, []string{"m/p#TestA", "m/p#TestB"}},
+		{"a program in the test log", both, false, true, []string{"m/p#TestA", "m/p#TestB"}},
+		{"a process, as one test ran again", []string{"TestB"}, true, false, []string{"m/p#TestA", "m/p#TestB"}},
+		{"no process, as one test ran again", []string{"TestB"}, false, false, nil},
 	} {
 		e := newEngine()
-		e.mergeDry("m/p", []string{"TestA", "TestB"}, &dryResult{tests: tests, kids: c.kids, started: c.started})
+		if len(c.ran) < len(both) {
+			e.next.Tests["m/p#TestA"] = &TestState{Pkg: "m/p", Name: "TestA"} // kept (keepCoverage)
+		}
+		e.mergeDry("m/p", c.ran, &dryResult{tests: tests, kids: c.kids, started: c.started})
 		e.mergeDry("m/q", []string{"TestQ"}, &dryResult{tests: map[string]*dryTest{"": empty, "TestQ": empty}})
 		if bin := e.next.Binaries["m/p"]; bin.Kids != (c.want != nil) || collectsAgain(bin) != (c.want != nil) {
 			t.Errorf("%s: the binary's Kids %v, collects again %v", c.name, bin.Kids, collectsAgain(bin))

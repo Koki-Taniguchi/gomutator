@@ -1062,15 +1062,16 @@ func (e *engine) runMutant(ctx context.Context, j *job, pkg string, names []stri
 		// m.Run() does: what is there from an earlier run, or process, must
 		// not pass for this one's.
 		r = e.runOn(ctx, worker, pkg, append(runArgsFor(ff), "-test.testlogfile="+testLog), env, timeout, func() {
-			cleared = removeStale(entered) && removeStale(testLog)
+			cleared = removeStale(entered) && removeStale(entered+".live") && removeStale(testLog)
 		})
 		reads, logged := e.testLogReads(testLog, e.pkgs[pkg].list.Dir, worker)
 		maps.Copy(j.reads, reads)
 		rec = e.readEntered(entered, j.entered)
-		// A process the tests started read what no test log has: one that
-		// ended and was waited for (KidsMark), or, where the binary may
-		// start one (commands), a program its test log names.
-		if rec.kids || d != nil && d.commands && e.startedProcess(testLog, d.list.Dir, worker) {
+		// A process the tests started read what no test log has: one
+		// the binary started, waited for or not (KidsMark), or, where it may
+		// start one (commands), a program its test log names; or another
+		// program replaced this process (ImageMark).
+		if rec.kids || rec.image || d != nil && d.commands && e.startedProcess(testLog, d.list.Dir, worker) {
 			j.blind = true
 		}
 		return r, rec, cleared, logged
@@ -1334,7 +1335,8 @@ type record struct {
 	ran     int      // the code m.Run() returned, the last RanMark
 	returns int      // how many times m.Run() returned
 	child   bool     // a process the tests started wrote there (ChildMark)
-	kids    bool     // processes the binary started ended (KidsMark): one may have had nothing to write with
+	kids    bool     // the binary started a process (KidsMark): one may have had nothing to write with
+	image   bool     // another program was this process before this one (ImageMark)
 	unseen  bool     // m.Run() may be called unseen (UnseenMark)
 	foreign bool     // a test not launched by m.Run() panicked (ForeignMark)
 	nolog   bool     // flushing post-m.Run() test log failed (NoLogMark)
@@ -1353,7 +1355,7 @@ type record struct {
 // and the records are whole (a write that failed, or was cut short, leaves
 // them not).
 func (r record) complete() bool {
-	return r.returns == 1 && !r.child && !r.unseen && !r.nolog && r.whole
+	return r.returns == 1 && !r.child && !r.image && !r.unseen && !r.nolog && r.whole
 }
 
 // diedAt returns the test whose panic ended the run (go test ends at it,
@@ -1408,6 +1410,8 @@ func (e *engine) readEntered(path string, entered map[string]bool) record {
 			rec.child = true
 		case rtsrc.KidsMark:
 			rec.kids = true
+		case rtsrc.ImageMark:
+			rec.image = true
 		case rtsrc.UnseenMark:
 			rec.unseen = true
 		case rtsrc.ForeignMark:
@@ -1508,9 +1512,10 @@ func (e *engine) linkingTests(rel string, reached []string) []string {
 // not say whether they reach its mutants, and so run for them: the tests of
 // this run's binaries that link it and whose records stop at m.Run()
 // (Partial); and, for a file of a package that cannot give the runtime the
-// system calls (givesSys), the tests whose process started another (Kids),
-// of any binary: a command a test builds and runs links what it likes, and
-// one that links such packages alone records nothing.
+// system calls (givesSys), the tests of the binaries that started a process
+// (Kids), all of them, of any binary: a command a test builds and runs
+// links what it likes, and one that links such packages alone records
+// nothing.
 func (e *engine) partialTests() map[string][]string {
 	out := map[string][]string{}
 	var kids []string

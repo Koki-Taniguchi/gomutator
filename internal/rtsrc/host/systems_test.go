@@ -15,7 +15,7 @@ import (
 
 // TestHostOnEverySystem: the host's files type-check for every system Go
 // builds for: what tells of the processes that ended is package syscall's,
-// which differs by system (kids_unix.go, kids_other.go).
+// which differs by system (the kids_ files).
 func TestHostOnEverySystem(t *testing.T) {
 	out, err := exec.Command("go", "tool", "dist", "list").Output()
 	if err != nil {
@@ -80,7 +80,7 @@ func TestHostOnEverySystem(t *testing.T) {
 		if _, err := conf.Check("host", fset, files, nil); err != nil {
 			t.Errorf("%s (%d files): %v", port, len(files), err)
 		}
-		if len(files) != 2 {
+		if len(files) != 2 && len(files) != 3 { // host.go and the files of the system: one where none tells of the processes, two on Unix
 			t.Errorf("%s: %d files", port, len(files))
 		}
 	}

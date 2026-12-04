@@ -203,8 +203,8 @@ type engine struct {
 	// (givesSys), so a process the tests start that links instrumented
 	// packages, but none that can, records nothing and does not say that it
 	// ran. The module's commands are given the call (sysCommands); for the
-	// others, the tests whose process started one run for the mutants of
-	// those packages (TestState.Kids, partialTests).
+	// others, the tests of a binary that started a process run for the
+	// mutants of those packages (TestState.Kids, partialTests).
 	quiet          bool
 	listed         map[string]*listPkg // the packages go list named, as built for themselves (not for a test), by import path
 	sysChain       map[string]bool     // import path -> the package depends on syscall in every build (alwaysSys)
@@ -416,7 +416,13 @@ func (e *engine) decide(ctx context.Context) (*Result, error) {
 			}
 		}
 	}
+	if err := os.Remove(e.noenvPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	if err := e.dryRun(ctx, affected); err != nil {
+		return nil, err
+	}
+	if err := e.checkNoEnv(); err != nil {
 		return nil, err
 	}
 	e.carryOver()
@@ -427,9 +433,41 @@ func (e *engine) decide(ctx context.Context) (*Result, error) {
 		}
 		return nil, err
 	}
+	if err := e.checkNoEnv(); err != nil {
+		return nil, err
+	}
 	e.saveSnapshot()
 	e.result.Processes = int(e.processes.Load())
 	return e.result, nil
+}
+
+// noenvPath is the file where an instrumented child process started without
+// GOMUTATOR_ENGINE appends a line (rt.go, complaints). Stable across runs of
+// the same cache so rt.go does not rebuild.
+func (e *engine) noenvPath() string {
+	return filepath.Join(e.cache, "noenv")
+}
+
+// checkNoEnv stops the run if a child process built from the instrumented
+// sources ran without gomutator's environment variables (e.g. a test set
+// cmd.Env without inheriting GOMUTATOR_*).
+func (e *engine) checkNoEnv() error {
+	b, err := os.ReadFile(e.noenvPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(e.noenvPath())
+	first := strings.TrimSpace(string(b))
+	if i := strings.IndexByte(first, '\n'); i >= 0 {
+		first = strings.TrimSpace(first[:i])
+	}
+	if first == "" {
+		return nil
+	}
+	return fmt.Errorf("a process built from the instrumented sources ran without GOMUTATOR_* environment variables (%s): pass the GOMUTATOR_* variables through (e.g. keep them in cmd.Env) so the active mutant and coverage reach child processes", first)
 }
 
 // sinceBinaries returns the test binaries that link a mutated package with a

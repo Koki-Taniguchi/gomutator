@@ -2,6 +2,7 @@ package rtsrc
 
 import (
 	_ "embed"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +14,12 @@ var hostSource string
 
 //go:embed host/kids_unix.go
 var hostKidsUnix string
+
+//go:embed host/kids_waitid.go
+var hostKidsWaitid string
+
+//go:embed host/kids_nowaitid.go
+var hostKidsNoWaitid string
 
 //go:embed host/kids_other.go
 var hostKidsOther string
@@ -32,6 +39,13 @@ func Source() string {
 	return strings.Replace(source, "\npackage rtsrc\n", "\npackage "+PackageName+"\n", 1)
 }
 
+// SourceFor returns Source with the file a process started without the
+// run's variables complains to (rt.go, complaints): the same for every run
+// of a cache, so that the packages are not built again.
+func SourceFor(complaints string) string {
+	return strings.Replace(Source(), "\nvar complaints = \"\"\n", "\nvar complaints = "+strconv.Quote(complaints)+"\n", 1)
+}
+
 // HostSource returns the host's source, renamed to HostName, importing the
 // runtime at rtImport, with the init that connects it to the runtime. Only
 // that copy does as it starts: the host package of this module, which the
@@ -48,10 +62,11 @@ func HostFiles(rtImport string) map[string]string {
 	rename := func(s string) string {
 		return strings.Replace(s, "\npackage host\n", "\npackage "+HostName+"\n", 1)
 	}
-	return map[string]string{"host.go": HostSource(rtImport), "kids_unix.go": rename(hostKidsUnix), "kids_other.go": rename(hostKidsOther)}
+	return map[string]string{"host.go": HostSource(rtImport), "kids_unix.go": rename(hostKidsUnix), "kids_waitid.go": rename(hostKidsWaitid),
+		"kids_nowaitid.go": rename(hostKidsNoWaitid), "kids_other.go": rename(hostKidsOther)}
 }
 
 // HostImports are the packages the host imports besides the runtime: what a
 // package that imports the host must import already, directly or not, for
 // the import to change nothing in the order of the initialization.
-var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "syscall", "time"}
+var HostImports = []string{"errors", "io", "os", "reflect", "runtime", "slices", "strconv", "sync", "sync/atomic", "syscall", "time", "unsafe"}

@@ -332,12 +332,21 @@ what `golang.org/x/tools/go/packages` does internally.
   alone. Set `GOFLAGS=-vet=off` for `go test` and for gomutator alike when
   the tests run `go test` on the module.
 - Such a command records what it reaches when it links a mutated package
-  that depends on `syscall` (one that imports `os`, `fmt`, `time`, ...), or
-  when it is one of the module's commands (`go list ./...`) without tests.
-  A command in `testdata`, or one a test writes, that links only mutated
-  packages without `syscall` records nothing: the tests that started a
-  process then run for every mutant of those packages, so the mutants are
-  decided as `go test` would, by more runs than the coverage would ask for.
+  that depends unconditionally on `syscall` across build configurations (a
+  chain of non-test, non-cgo files with no build constraint reaching
+  `syscall`), or when it is one of the module's commands (`go list ./...`)
+  without tests. A command in `testdata`, or one a test writes, that links
+  only mutated packages without an unconditional `syscall` chain records
+  nothing: every test of a binary that starts a process then runs for every
+  mutant of those packages, and that binary collects its coverage again at
+  every run.
+- A command built from the instrumented sources must inherit the
+  `GOMUTATOR_*` environment variables when it runs so the active mutant and
+  coverage reach it (for example, keep `GOMUTATOR_*` when setting `cmd.Env`).
+  When a command that links a `Sys` call runs without `GOMUTATOR_ENGINE`
+  (and can write to the cache directory), gomutator stops with an error; a
+  child that links no `Sys` call or runs in a read-only/isolated filesystem
+  cannot report the missing environment.
 - A `go build`, `go run` or `go test` the tests start with other build tags
   or for another system (`-tags`, `GOOS`) compiles the files as they are
   instrumented for the build gomutator runs. The files only that build has
@@ -347,20 +356,25 @@ what `golang.org/x/tools/go/packages` does internally.
   the run stops.
 - What a process the tests start reads is not known (a script, a command):
   the verdict of a mutant whose runs started one is not reused, and a test
-  binary with such a test collects its coverage again at every run. On
-  Unix the processes are the ones that ended and were waited for, by test;
-  one that was not, and every process on Windows, is taken from the test
-  log, where any file that can be executed (on Windows, any file) the tests
-  opened counts, in a binary whose code can start a process (it imports
-  `os/exec`, or the module's code in it names `os.StartProcess`; a
-  dependency of another module that starts one without `os/exec` is not
-  seen).
-- Where the test files of a package declare, for the package, a predeclared
-  name that its code uses (a helper `min` or `len` in a `_test.go` file of
-  `package p`), the functions that use the name are not mutated, with a
-  warning: the name means another thing in the test binary. Where the name
-  is one gomutator's code may use (a type, `true`, `false`, `nil`, `new`),
-  the package is not mutated.
+  binary that starts a process collects its coverage again at every run (its
+  tests are marked binary-wide because the test that reaps a child need not
+  be the test that observed its output). On Linux and macOS the host checks
+  both `RUSAGE_CHILDREN` and `waitid(P_ALL, ..., WNOHANG|WNOWAIT)` so
+  un-waited (`Process.Release`) or still-running children are detected as
+  well (children auto-reaped while `SIGCHLD` is ignored on Linux leave no
+  rusage or zombie and remain outside the model); on other Unix systems and
+  Windows, un-waited processes fall back to the test log. If a test replaces
+  its own process image with `syscall.Exec`, the new image detects the
+  `.live` marker, marks the dry run partial/replaced with a warning, and
+  marks mutant runs blind.
+- Where the test files of a package (or files left out of the current build
+  for another tag/OS) declare, for the package, a predeclared name that its
+  code uses (a helper `min` or `len`), or where an internal test file
+  changes how a package declaration type-checks (for example a method
+  shadowing an embedded field or method), those declarations are not
+  mutated, with a warning. Where a predeclared name used by gomutator's own
+  code (a type, `true`, `false`, `nil`, `new`) or a package type declaration
+  itself changes, the package is not mutated.
 - What gomutator adds to a package's tests may not change the order in which
   the packages are initialized: where it cannot tell that the order is kept,
   the run stops before any mutant is scored. A package with no external test

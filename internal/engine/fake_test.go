@@ -67,9 +67,8 @@ type fakeModule struct {
 	dryFails  []string // tests that fail in the dry run
 	dryHangs  bool     // the dry run does not end
 	dryOpens  []string // files the dry run's test log says the tests opened
-	dryKids   []string // tests the dry run's records say a process the binary started ended in ("": in none)
-	// kids reports whether a process mutant m's runs started ended
-	// (KidsMark).
+	dryKids   []string // tests that start a process in the dry run ("": the binary does, outside them): its records say that it started one
+	// kids reports whether mutant m's runs started a process (KidsMark).
 	kids func(m instrument.Mutant) bool
 	// exits returns the code mutant m's runs exit with in their first test,
 	// before m.Run() returns and writes the test log out (2: a panic, 1:
@@ -848,10 +847,8 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 			}
 		}
 	}
-	for _, t := range f.dryKids {
-		if t == "" || slices.Contains(run, t) {
-			fmt.Fprintf(&b, "K %s\n", t)
-		}
+	if slices.ContainsFunc(f.dryKids, func(t string) bool { return t == "" || slices.Contains(run, t) }) {
+		b.WriteString("K\n")
 	}
 	// How long they ran, as the host times them.
 	for _, t := range run {

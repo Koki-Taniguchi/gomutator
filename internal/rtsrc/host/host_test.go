@@ -45,12 +45,15 @@ func credited(local int) []string {
 	return names
 }
 
-// fakeUsage is what the host is told the processes this one started used:
-// the tests' own, as the processes the tests of this package start (and the
-// ones of the tests that ran before) must not count.
+// fakeUsage is what the host is told the processes this one started used,
+// and fakeChildren whether one of them is still its child: the tests' own,
+// as the processes the tests of this package start (and the ones of the
+// tests that ran before) must not count.
 var (
-	fakeUsage      usage
-	realChildUsage = childUsage
+	fakeUsage       usage
+	fakeChildren    bool
+	realChildUsage  = childUsage
+	realHasChildren = hasChildren
 )
 
 // forget empties the host's state.
@@ -59,8 +62,8 @@ func forget() {
 	order, recs = nil, map[string][]entry{}
 	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
 	durs, clocks, fails = map[string]time.Duration{}, map[string]*clock{}, nil
-	kids, kidsSeen, fakeUsage = map[string]bool{}, usage{}, usage{}
-	childUsage = func() usage { return fakeUsage }
+	fakeUsage, fakeChildren = usage{}, false
+	childUsage, hasChildren = func() usage { return fakeUsage }, func() bool { return fakeChildren }
 	mu.Unlock()
 	watching.Clear()
 	panicked.Clear()
@@ -71,6 +74,7 @@ func forget() {
 	seenFuzzRoot.Store(0)
 	postBuf.b, postActive = nil, false
 	postLogFailed.Store(false)
+	replaced = false
 	flushed, flushErr = false, nil
 	exit = os.Exit
 }
@@ -81,8 +85,21 @@ func startArgs(t *testing.T, args []string, env ...string) {
 	t.Helper()
 	rt.Reset(env, args)
 	forget()
+	if p := rt.Live(); p != "" {
+		_ = os.Remove(p) // as the engine does before it starts a process
+	}
 	install()
 	t.Cleanup(func() { rt.Reset(nil, nil); forget() })
+}
+
+// again sets the runtime and the host up anew as in a program that takes
+// the place of the one started last (syscall.Exec): the same process, its
+// files left as they are.
+func again(t *testing.T, env ...string) {
+	t.Helper()
+	rt.Reset(env, []string{"p.test"})
+	forget()
+	install()
 }
 
 func start(t *testing.T, env ...string) {

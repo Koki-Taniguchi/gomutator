@@ -36,7 +36,12 @@ const (
 	exitBaseline = 4
 )
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() {
+	if needReaperChild(os.Getpid(), isSubreaper(), os.Getenv(reaperChildEnv) != "") {
+		os.Exit(runAsReaperChild(os.Args[1:]))
+	}
+	os.Exit(run(os.Args[1:]))
+}
 
 // runEngine is engine.Run; the tests replace it.
 var runEngine = engine.Run
