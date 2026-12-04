@@ -181,6 +181,10 @@ type pkgData struct {
 	opaqueMain bool
 	// noFailfast: tests or TestMain may inspect failfast, or opaqueMain is set.
 	noFailfast bool
+	// readsFlags: a test file of the binary, or a file of the module it
+	// links, may read the test flags (instrument.ObservesTestFlags): the dry
+	// run does not set -test.parallel=1 for it.
+	readsFlags bool
 	// sharedState: package or test files declare a package-level var or import
 	// os/io/fs/syscall, so incremental dry runs run the whole binary to avoid
 	// missing state set by earlier tests.

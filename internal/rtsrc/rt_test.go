@@ -386,6 +386,29 @@ func TestWithoutHost(t *testing.T) {
 	}
 }
 
+// TestParWrappers: ParFunc and ParMethod pause and enter the test around the
+// t.Parallel they wrap, as the instrumentation does around the statement
+// t.Parallel(); a value that is no func() comes back as it is.
+func TestParWrappers(t *testing.T) {
+	start(t)
+	var got []string
+	note := func(what string) func(any) {
+		return func(x any) { got = append(got, fmt.Sprint(what, " ", x)) }
+	}
+	SetHost(&Host{Pause: note("pause"), Enter: note("enter")})
+	ParFunc(func() { got = append(got, "parallel") }, "t1")()
+	ParMethod(func(x string) { got = append(got, "parallel "+x) })("t2")
+	type named func()
+	n := ParFunc(named(func() { got = append(got, "named") }), "t3")
+	n()
+	if v := ParFunc(true, "t4"); !v {
+		t.Error("a bool came back changed")
+	}
+	if want := []string{"pause t1", "parallel", "enter t1", "pause t2", "parallel t2", "enter t2", "named"}; !slices.Equal(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
 // TestRecover: Recover recovers the panic the host says is to be noted,
 // gives it its value and raises it again; any other goes on untouched.
 func TestRecover(t *testing.T) {

@@ -13,21 +13,29 @@ import (
 // testing had as failed, which the host records as they end, not the ones
 // lines of the output name (Codex review 23): a test that prints
 // "--- FAIL: TestQuiet (0.00s)" and fails had TestQuiet, which passes, named
-// beside it. Where the records name none (the binary ended at a panic
-// before writing them; an example, which testing decides after it), the
-// output's names stay.
+// beside it. Where there are no whole records (the binary ended at a panic
+// before writing them), the output's names stay; with whole records, only
+// the output's names of examples, which testing decides after they
+// returned, are added to the records' (Codex review 24: with a test and an
+// example failing, the example was not named; with an example failing
+// alone, a line TestMain printed named a test that passes).
 func TestDryRunFailureNames(t *testing.T) {
 	endToEnd(t)
-	const quiet = "package p\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nvar _ = fmt.Sprint\n\nfunc TestQuiet(t *testing.T) { _ = F(1) }\n\n"
+	const quiet = "package p\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nvar _, _ = fmt.Sprint, os.Exit\n\nfunc TestQuiet(t *testing.T) { _ = F(1) }\n\n"
 	const fake = "\tfmt.Println(\"--- FAIL: TestQuiet (0.00s)\")\n"
+	const bad = "func ExampleBad() {\n\tfmt.Println(\"one\")\n\t// Output: two\n}\n"
 	for _, tc := range []struct{ name, tests, want string }{
 		{"a line a test printed", quiet + "func TestReal(t *testing.T) {\n" + fake + "\tt.Fatal(\"real baseline failure\")\n}\n", "TestReal"},
 		{"a subtest fails", quiet + "func TestReal(t *testing.T) {\n" + fake + "\tt.Run(\"sub\", func(t *testing.T) { t.Error(\"no\") })\n}\n", "TestReal"},
 		{"a cleanup fails", quiet + "func TestReal(t *testing.T) {\n" + fake + "\tt.Cleanup(func() { t.Error(\"late\") })\n}\n", "TestReal"},
 		{"two fail", quiet + "func TestA(t *testing.T) {\n" + fake + "\tt.Fail()\n}\n\nfunc TestB(t *testing.T) { t.Fail() }\n", "TestA, TestB"},
 		// No records name it: the output does.
-		{"an example fails", quiet + "func ExampleBad() {\n\tfmt.Println(\"one\")\n\t// Output: two\n}\n", "ExampleBad"},
+		{"an example fails", quiet + bad, "ExampleBad"},
 		{"a test panics", quiet + "func TestBoom(t *testing.T) { panic(\"boom\") }\n", "TestBoom"},
+		{"a test and an example fail", quiet + "func TestReal(t *testing.T) {\n" + fake + "\tt.Fatal(\"real baseline failure\")\n}\n\n" + bad, "TestReal, ExampleBad"},
+		{"an example fails and TestMain prints a line", quiet + bad + "\nfunc TestMain(m *testing.M) {\n" + fake + "\tos.Exit(m.Run())\n}\n", "ExampleBad"},
+		{"an example fails and a test prints an example's line", quiet + bad + "\nfunc ExampleGood() {\n\tfmt.Println(\"one\")\n\t// Output: one\n}\n\n" +
+			"func TestPrints(t *testing.T) { fmt.Println(\"--- FAIL: ExampleNone (0.00s)\") }\n", "ExampleBad"},
 	} {
 		dir := module(t, map[string]string{
 			"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
@@ -46,23 +54,24 @@ func TestFailedInDry(t *testing.T) {
 	for i, c := range []struct {
 		records string
 		want    []string
+		whole   bool
 	}{
-		{"F 0 p/p.go\nT \nT TestA\nH 0 1 2\nD 12 TestA\nX TestA\nX TestB\nE\n", []string{"TestA", "TestB"}},
-		{"T \nT TestX\nD 12 TestX\nE\n", nil},                        // none failed, as the host has it
-		{"T \nX TestA\nP\nE\n", nil},                                 // provisional: tests may run still
-		{"T \nX TestA\n", nil},                                       // not written to the end
-		{"T \nT X TestA\nT P\nT E\nX TestB\nE\n", []string{"TestB"}}, // lines of other kinds
-		{"", nil},
+		{"F 0 p/p.go\nT \nT TestA\nH 0 1 2\nD 12 TestA\nX TestA\nX TestB\nE\n", []string{"TestA", "TestB"}, true},
+		{"T \nT TestX\nD 12 TestX\nE\n", nil, true},                        // none failed, as the host has it
+		{"T \nX TestA\nP\nE\n", nil, false},                                // provisional: tests may run still
+		{"T \nX TestA\n", nil, false},                                      // not written to the end
+		{"T \nT X TestA\nT P\nT E\nX TestB\nE\n", []string{"TestB"}, true}, // lines of other kinds
+		{"", nil, false},
 	} {
 		path := filepath.Join(dir, "out")
 		if err := os.WriteFile(path, []byte(c.records), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := failedInDry(path); !slices.Equal(got, c.want) {
-			t.Errorf("%d: failedInDry(%q) = %q, want %q", i, c.records, got, c.want)
+		if got, whole := failedInDry(path); !slices.Equal(got, c.want) || whole != c.whole {
+			t.Errorf("%d: failedInDry(%q) = %q, %v, want %q, %v", i, c.records, got, whole, c.want, c.whole)
 		}
 	}
-	if got := failedInDry(filepath.Join(dir, "none")); got != nil {
-		t.Errorf("no records: %q", got)
+	if got, whole := failedInDry(filepath.Join(dir, "none")); got != nil || whole {
+		t.Errorf("no records: %q, %v", got, whole)
 	}
 }

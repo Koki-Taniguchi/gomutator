@@ -309,20 +309,20 @@ func TestWorkerEnv(t *testing.T) {
 	// The overlay is added to GOFLAGS, after what the user set; the last
 	// names the engine's process to the runtime.
 	engine := " GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getpid())
-	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
+	if got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-mod=mod -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("env = %s", got)
 	}
 	// GOFLAGS as go env has it, from the configuration file (GOENV) too:
 	// the variable set for the overlay hides the file's.
 	e.env, e.goFlags = []string{"A=1"}, "-tags=blue"
-	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
+	if got := strings.Join(e.workerEnv(3), " "); got != "A=1 TEST_DB_SUFFIX=_w3 PLAIN=x GOFLAGS=-tags=blue -overlay=/c/overlay.json GOMUTATOR_WORKER=3"+engine {
 		t.Errorf("GOFLAGS of the configuration file: env = %s", got)
 	}
 	// GOFLAGS overridden via --worker-env still keeps -overlay appended last,
 	// and a cache directory with spaces is quoted as Go's GOFLAGS parser expects.
 	e.cache = "/tmp/my cache"
 	e.cfg.WorkerEnv = []string{"GOFLAGS=-p=1", "PLAIN=x"}
-	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 -vet=off '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2"+engine {
+	if got := strings.Join(e.workerEnv(2), " "); got != "A=1 PLAIN=x GOFLAGS=-p=1 '-overlay=/tmp/my cache/overlay.json' GOMUTATOR_WORKER=2"+engine {
 		t.Errorf("worker GOFLAGS with spaces: env = %s", got)
 	}
 	// Case-insensitive Windows env matching: reserved GOMUTATOR_* rejected and
@@ -331,7 +331,7 @@ func TestWorkerEnv(t *testing.T) {
 		t.Error("isReservedWorkerEnv case sensitivity mismatch")
 	}
 	winEnv := mergeWorkerEnv([]string{"A=1", "goflags=-mod=readonly"}, "-mod=readonly", []string{"GoFlags=-p=1", "X=2"}, "/c/overlay.json", 1, true)
-	if got := strings.Join(winEnv, " "); got != "A=1 X=2 GOFLAGS=-p=1 -vet=off -overlay=/c/overlay.json GOMUTATOR_WORKER=1" {
+	if got := strings.Join(winEnv, " "); got != "A=1 X=2 GOFLAGS=-p=1 -overlay=/c/overlay.json GOMUTATOR_WORKER=1" {
 		t.Errorf("Windows case-insensitive GOFLAGS merge: env = %s", got)
 	}
 	if _, ok := quoteGoFlag(`-overlay=/tmp/cache 'with' "all"/overlay.json`); ok {
@@ -2358,10 +2358,13 @@ func TestChildBuildsForAnotherSystem(t *testing.T) {
 // the overlay with the test files of that build: one of them can have the
 // TestMain, which the build here lacks. The TestMain gomutator adds for
 // the build here is in no such build: with both, the child's build failed
-// ("multiple definitions of TestMain"), and the test before any mutant. So
-// it did at the go vet of go test, in the directories of the overlay alone.
+// ("multiple definitions of TestMain"), and the test before any mutant. The
+// go vet of such a go test cannot enter the directories of the overlay
+// alone: the user turns it off, for go test and the runs alike
+// (TestChildVet).
 func TestChildTestsWithOtherTags(t *testing.T) {
 	endToEnd(t)
+	t.Setenv("GOFLAGS", "-vet=off")
 	other := "linux"
 	if runtime.GOOS == other {
 		other = "darwin"
@@ -2376,8 +2379,6 @@ func TestChildTestsWithOtherTags(t *testing.T) {
 		"q/q.go":                       "package q\n\nfunc G(x int) bool { return x == 0 }\n",
 		"q/q_test.go": "package q\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
 			"func TestChild(t *testing.T) {\n\tif G(1) {\n\t\tt.Fatal(\"changed\")\n\t}\n" +
-			// go test runs go vet first, which cannot enter the directories
-			// that are in the overlay alone: the tests have -vet=off.
 			"\tif out, err := exec.Command(\"go\", \"test\", \"-count=1\", \"../p\").CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"as it is: %v\\n%s\", err, out)\n\t}\n" +
 			"\tif out, err := exec.Command(\"go\", \"test\", \"-count=1\", \"-tags\", \"custom\", \"../p\").CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"with the tag: %v\\n%s\", err, out)\n\t}\n" +
 			"\tcmd := exec.Command(\"go\", \"test\", \"-c\", \"-o\", os.DevNull, \"../p\")\n\tcmd.Env = append(os.Environ(), \"GOOS=" + other + "\", \"CGO_ENABLED=0\")\n" +
@@ -2388,6 +2389,35 @@ func TestChildTestsWithOtherTags(t *testing.T) {
 		if m := find(t, res, fn, "EqualityOperator", "x != 0"); m.Status != Killed {
 			t.Errorf("%s, x == 0 -> x != 0: %s/%s, want Killed", fn, m.Status, m.Reason)
 		}
+	}
+}
+
+// TestChildVet: the go vet of a go test that a test starts decides as it
+// does under go test. The runs add no -vet=off to the GOFLAGS of the tests:
+// a package whose tests pass but whose vet fails would pass in the runs
+// alone, and a test that looks at that would kill a mutant go test leaves
+// alive (so it was while the flag came with the overlay). With the flag in
+// the user's GOFLAGS, which go test has too, the child passes in both.
+func TestChildVet(t *testing.T) {
+	endToEnd(t)
+	files := func() map[string]string {
+		return map[string]string{
+			"p/p.go": "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+			"p/p_test.go": "package p\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\n" +
+				"func TestF(t *testing.T) {\n\tif !F(1) {\n\t\treturn\n\t}\n" +
+				"\tif out, err := exec.Command(\"go\", \"test\", \"-count=1\", \"../testdata/app\").CombinedOutput(); err == nil {\n\t\tt.Fatalf(\"the child passed:\\n%s\", out)\n\t}\n}\n",
+			"testdata/app/app.go":      "package app\n\nimport \"fmt\"\n\nfunc Show() { fmt.Printf(\"%d\\n\", \"text\") }\n",
+			"testdata/app/app_test.go": "package app\n\nimport \"testing\"\n\nfunc TestShow(t *testing.T) { Show() }\n",
+		}
+	}
+	res := run(t, module(t, files()), func(c *Config) { c.Patterns = []string{"./p"} })
+	if m := find(t, res, "F", "EqualityOperator", "x != 0"); m.Status != Survived {
+		t.Errorf("x == 0 -> x != 0, the child's vet fails: %s/%s, want Survived", m.Status, m.Reason)
+	}
+	t.Setenv("GOFLAGS", "-vet=off")
+	res = run(t, module(t, files()), func(c *Config) { c.Patterns = []string{"./p"} })
+	if m := find(t, res, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("x == 0 -> x != 0 with GOFLAGS=-vet=off: %s/%s, want Killed", m.Status, m.Reason)
 	}
 }
 

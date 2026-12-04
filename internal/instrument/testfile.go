@@ -75,8 +75,10 @@ type insertion struct {
 
 // InstrumentTestFile makes the file's tests report to the runtime which test
 // is running: Enter(t) at the start of every function taking a *testing.T or
-// *testing.F (named if it has no name or is _), again after t.Parallel(),
-// EnterName at the start of examples.
+// *testing.F (named if it has no name or is _), again after t.Parallel()
+// (with Pause before it; t.Parallel as a value, and the method expression,
+// through the runtime's ParFunc and ParMethod), EnterName at the start of
+// examples.
 // The dry run's records are written when TestMain ends, so that they hold
 // what its code after m.Run() reached: a deferred Flush for a TestMain that
 // returns to the binary's main, and the code of every os.Exit the file
@@ -148,6 +150,7 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 	support.Write([]byte(directivesHash(f, src)))
 	res.Bodies = map[string]string{}
 	declared := map[*ast.Ident]bool{}
+	paused := map[*ast.SelectorExpr]bool{} // the t.Parallel of the statements t.Parallel(), which get Pause and Enter around them
 	var testMainDecl *ast.FuncDecl
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
@@ -226,9 +229,12 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 				if !ok || sel.Sel.Name != "Parallel" {
 					return true
 				}
-				if x, ok := sel.X.(*ast.Ident); ok {
+				// A name the file declares: an import's (par.Parallel())
+				// is no value to give the runtime.
+				if x, ok := sel.X.(*ast.Ident); ok && decls[off(x.Pos())] != nil {
 					add(off(n.Pos()), rt+".Pause("+x.Name+"); ")
 					add(off(n.End()), "; "+rt+".Enter("+x.Name+")")
+					paused[sel] = true
 				}
 			}
 			return true
@@ -261,6 +267,21 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			later[n.Call] = true
 		case *ast.GoStmt:
 			later[n.Call] = true
+		case *ast.SelectorExpr:
+			// t.Parallel anywhere else than in a statement of its own (a
+			// method value: pause := t.Parallel, defer t.Parallel()) and the
+			// method expression (*testing.T).Parallel: the runtime's
+			// wrappers pause and enter the test around the call.
+			if n.Sel.Name != "Parallel" || paused[n] {
+				break
+			}
+			if p, ok := n.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "T" {
+				add(off(n.Pos()), rt+".ParMethod(")
+				add(off(n.End()), ")")
+			} else if x, ok := n.X.(*ast.Ident); ok && isT(x, tt) {
+				add(off(n.Pos()), rt+".ParFunc(")
+				add(off(n.End()), ", "+x.Name+")")
+			}
 		case *ast.CallExpr:
 			fun := ast.Unparen(n.Fun)
 			exit, run := false, ""
@@ -641,6 +662,18 @@ func mRun(sel *ast.SelectorExpr, tt testingTypes) string {
 		return "value"
 	}
 	return ""
+}
+
+// isT reports whether the file declares x as a *testing.T: a parameter or a
+// variable of that type.
+func isT(x *ast.Ident, tt testingTypes) bool {
+	switch d := tt.decls[tt.off(x.Pos())].(type) {
+	case *ast.Field:
+		return tt.ptr(d.Type) == "T"
+	case *ast.ValueSpec:
+		return d.Type != nil && tt.ptr(d.Type) == "T"
+	}
+	return false
 }
 
 // isM reports whether the file shows x to be a *testing.M, without type

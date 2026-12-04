@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strconv"
@@ -48,7 +49,10 @@ var goTestBool = map[string]bool{"artifacts": true, "benchmem": true, "c": true,
 //     engine sets those itself for each run.
 //
 // A flag set to what it is without it (-failfast=false, -run=, -timeout=0,
-// -shuffle=off, -count=1) changes nothing.
+// -shuffle=off, -count=1) changes nothing. One build flag is refused,
+// -overlay: the engine's own, which comes after it in every go command of
+// the run, would replace the user's, and the mutants would be judged on
+// other sources than go test builds.
 func goTestFlags(goflags string) (args []string, err error) {
 	words, err := splitQuoted(goflags)
 	if err != nil {
@@ -63,6 +67,9 @@ func goTestFlags(goflags string) (args []string, err error) {
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(w[1:], "-"), "=")
 		if short, ok := strings.CutPrefix(name, "test."); ok && goTestForwarded[short] {
 			name = short
+		}
+		if name == "overlay" {
+			return nil, errors.New("-overlay: gomutator builds the packages through an overlay of its own, which takes the place of this one: the runs would not build the sources go test builds; leave it out")
 		}
 		if !goTestForwarded[name] && !goTestOwn[name] {
 			continue // a build flag, or what the go command rejects itself
@@ -95,11 +102,11 @@ func goTestFlags(goflags string) (args []string, err error) {
 		case "short":
 			args = append(args, "-test.short="+strconv.FormatBool(on))
 		case "parallel":
-			n, err := strconv.Atoi(value)
-			if err != nil || n < 1 {
+			n, ok := flagInt(value)
+			if !ok || n < 1 {
 				return nil, fmt.Errorf("invalid value %q for -parallel", value)
 			}
-			args = append(args, "-test.parallel="+strconv.Itoa(n))
+			args = append(args, "-test.parallel="+strconv.FormatInt(n, 10)) // as go test gives it on: the value, printed
 		case "vet": // of go test's own run of go vet, before the tests
 		case "cover", "covermode", "coverpkg", "coverprofile": // each of the others sets -cover
 			if name != "cover" || on {
@@ -109,7 +116,8 @@ func goTestFlags(goflags string) (args []string, err error) {
 			same := value == "" // as without the flag
 			switch name {
 			case "count":
-				same = value == "1" // every run is one run of the tests
+				n, ok := flagInt(value)
+				same = ok && n == 1 // every run is one run of the tests
 			case "timeout":
 				d, err := time.ParseDuration(value)
 				same = err == nil && d == 0
@@ -125,6 +133,13 @@ func goTestFlags(goflags string) (args []string, err error) {
 		}
 	}
 	return args, nil
+}
+
+// flagInt reads an integer flag as the go command does (package flag's Int:
+// strconv.ParseInt with base 0, so 010 is 8, 0x2 is 2 and 1_0 is 10).
+func flagInt(value string) (int64, bool) {
+	n, err := strconv.ParseInt(value, 0, strconv.IntSize)
+	return n, err == nil
 }
 
 func unfollowed(flag string) error {

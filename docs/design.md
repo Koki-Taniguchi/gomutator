@@ -105,8 +105,8 @@ printing an AST, so formatting and comments outside the sites stay.
 ## The runtime and the test hooks
 
 The runtime is two packages written into the target module through the
-`-overlay` file; the overlay can add directories, and `-vet=off` is needed
-since vet does not see them.
+`-overlay` file; the overlay can add directories, which the engine's own
+builds need `-vet=off` for, since vet does not see them.
 
 `gomutatorrt` (`internal/rtsrc/rt.go`) is what every instrumented file
 imports, so all packages of one binary share one state. Nothing of it may
@@ -206,7 +206,11 @@ declares, but where a declaration in a function hides the name, as the
 parser's resolution of the file shows: `type T = Other` in a test; a test
 or fuzz target, which go test finds by `*T` or `*x.T` alone, always),
 `Pause(t)` before and
-`Enter(t)` after `t.Parallel()`, `EnterName` in examples. The records are
+`Enter(t)` after `t.Parallel()` (a statement of its own, on a name the file
+declares; `t.Parallel` used as a value, and `(*testing.T).Parallel`, are
+wrapped in the runtime's `ParFunc` and `ParMethod`, which do the same around
+the call: `pause := t.Parallel`, `defer t.Parallel()`), `EnterName` in
+examples. The records are
 written when `TestMain` ends, so that they hold what its code after `m.Run()`
 reaches (a teardown that checks a result): `defer Flush(Driver())` at the
 start of `TestMain`, for one that returns to the binary's `main.main`
@@ -279,10 +283,14 @@ package with mutants. Every test run gets the overlay in `GOFLAGS`, after
 the `GOFLAGS` of `go env` (the variable would hide one of go's configuration
 file), so a command a test builds with `go build` or `go run` contains the
 mutants, is built as the test binaries are, and inherits `GOMUTATOR_ACTIVE`.
-With it comes `-vet=off`, which only `go test` reads: under the overlay
-`go vet` looks at the instrumented code, and cannot enter the directories
-that the overlay alone has (the runtime's, the host's), so a `go test` that
-a test starts would fail before its tests (the engine builds with it too).
+Nothing else is added: with `-vet=off` there, which only `go test` reads, a
+`go test` that a test starts would pass where its vet fails it under
+`go test`, and a test that looks at that would decide a mutant otherwise
+(`TestChildVet`). Without it, the vet of such a `go test` on the packages of
+the run fails: it looks at the instrumented code and cannot enter the
+directories that the overlay alone has (the runtime's, the host's). The
+test fails before any mutant, and the user sets `GOFLAGS=-vet=off` for
+`go test` and the runs alike.
 The engine gives its own process id in `GOMUTATOR_ENGINE`: a process whose
 parent is another was started by the tests (the binary run again, a command,
 whatever started it and when: a variable set by the test binary as it
@@ -339,7 +347,12 @@ not paused, cleanup not run) and the tests that left goroutines behind
 (goroutine count above the count when they started). A hit is credited to all
 of them; a hit while none runs (initialization, `TestMain`) is credited to all
 tests of the binary. The dry run uses `-test.parallel=1` so that the set is
-usually one test. It runs without `-test.v`, as the mutant runs and a plain
+usually one test; not for a binary whose test files, or a package it links
+outside the standard library, import `flag` or name `os.Args`
+(`ObservesTestFlags`, `readsFlags`): a test that goes on only with the
+parallelism of the other runs would reach nothing in the dry run, so there
+the tests run as many at a time as in the mutant runs, and a hit counts for
+all that run. It runs without `-test.v`, as the mutant runs and a plain
 `go test` do (`testing.Verbose()` must not hold in the dry run only: a test
 that returns when it does would reach nothing there), so how long each test
 ran, which the timeouts and the order of the tests need, is what the host
@@ -350,11 +363,15 @@ subtests that run in parallel after it (testing runs other tests meanwhile).
 The host knows that a function returned from the `Recover` deferred in the
 tests and in the literals given to `t.Run`; a subtest whose function is
 declared elsewhere counts as waiting from the resumption of its first
-subtest. The tests that fail without mutants are named from the records too
-(`X` lines: the top-level tests testing had as failed when they ended), where
-the records are whole and name one; a test can print a line that looks like
-testing's `--- FAIL`, so the output's names only stand in otherwise (a
-binary that ended at a panic, an example).
+subtest; so does the wait of a `t.Parallel` called outside the test files (a
+helper in another package), which nothing pauses. The tests that fail
+without mutants are named from the records too (`X` lines: the top-level
+tests testing had as failed when they ended), where the records are whole;
+a test, or `TestMain`, can print a line that looks like testing's
+`--- FAIL`, so of the output's names only the examples' are added then
+(testing decides an example after it returned, where the host does not
+see), and the output's names stand alone only without whole records (a
+binary that ended at a panic).
 
 A mutant in the initializer of a package-level variable is reached once,
 before any test, but a test only observes it by reading the variable. For an

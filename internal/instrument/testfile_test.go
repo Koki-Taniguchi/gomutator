@@ -123,6 +123,72 @@ func instrumentTest(t *testing.T, src string) *TestFileResult {
 	return InstrumentTestFile(fset, "p/p_test.go", []byte(src), f, rtImport)
 }
 
+// TestParallelForms: t.Parallel is paused around however the file spells
+// it: the statement gets Pause and Enter beside it; the method value
+// (assigned, given, deferred) and the method expression go through the
+// runtime's wrappers, which no statement can stand beside (Codex review 24:
+// "pause := t.Parallel; pause()" had the time the test waits counted as
+// its own). A Parallel that is not a test's stays: a package's function
+// (the statement form gave the runtime the package's name, which is no
+// value), a field, another type's method.
+func TestParallelForms(t *testing.T) {
+	res := instrumentTest(t, `package p
+
+import (
+	"testing"
+
+	"example.com/m/par"
+)
+
+type cfg struct{ Parallel bool }
+
+type other struct{}
+
+func (other) Parallel() {}
+
+func TestStatement(t *testing.T) { t.Parallel() }
+
+func TestValue(t *testing.T) { pause := t.Parallel; pause() }
+
+func TestArgument(t *testing.T) { call(t.Parallel) }
+
+func TestDeferred(t *testing.T) { defer t.Parallel() }
+
+func TestExpression(t *testing.T) { (*testing.T).Parallel(t) }
+
+func TestExpressionValue(t *testing.T) { f := (*testing.T).Parallel; f(t) }
+
+func TestVariable(t *testing.T) { var u *testing.T = t; g := u.Parallel; g() }
+
+func TestOthers(t *testing.T) {
+	par.Parallel()
+	c := cfg{}
+	c.Parallel = true
+	func(t cfg) { t.Parallel = !t.Parallel }(c)
+	o := other{}
+	o.Parallel()
+	h := o.Parallel
+	h()
+}
+
+func call(f func()) { f() }
+`)
+	for _, want := range []string{
+		"func TestStatement(t *testing.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner());  _gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t) }",
+		"pause := _gmrt.ParFunc(t.Parallel, t); pause() }",
+		"call(_gmrt.ParFunc(t.Parallel, t)) }",
+		"defer _gmrt.ParFunc(t.Parallel, t)() }",
+		"_gmrt.ParMethod((*testing.T).Parallel)(t) }",
+		"f := _gmrt.ParMethod((*testing.T).Parallel); f(t) }",
+		"g := _gmrt.ParFunc(u.Parallel, u); g() }",
+		"\tpar.Parallel()\n\tc := cfg{}\n\tc.Parallel = true\n\tfunc(t cfg) { t.Parallel = !t.Parallel }(c)\n\to := other{}\n\t_gmrt.Pause(o); o.Parallel(); _gmrt.Enter(o)\n\th := o.Parallel\n\th()\n",
+	} {
+		if !strings.Contains(string(res.Out), want) {
+			t.Errorf("missing %q in:\n%s", want, res.Out)
+		}
+	}
+}
+
 // TestTestFileOutput: the whole rewritten file: Enter at the start of each
 // function taking a *testing.T (one unnamed or _ named, and the other
 // parameters too, which Go has all named or none), Pause and Enter around t.Parallel(),

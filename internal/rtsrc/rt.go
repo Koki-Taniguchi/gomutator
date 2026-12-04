@@ -797,6 +797,25 @@ func RunMethod[M any](run func(M) int) func(M) int {
 	return func(m M) int { return Ran(run(m)) }
 }
 
+// ParFunc wraps the method value t.Parallel where the test files do not
+// call it in a statement of its own (pause := t.Parallel; defer
+// t.Parallel()): the wrapper pauses and enters the test around the call, as
+// the instrumentation does around t.Parallel(). A value that is no func()
+// (the name is another's in the file) is given back as it is.
+func ParFunc[F any](par F, t any) F {
+	f, ok := any(par).(func())
+	if !ok {
+		return par
+	}
+	w, _ := any(func() { Pause(t); f(); Enter(t) }).(F)
+	return w
+}
+
+// ParMethod wraps the method expression (*testing.T).Parallel.
+func ParMethod[T any](par func(T)) func(T) {
+	return func(t T) { Pause(t); par(t); Enter(t) }
+}
+
 func itoa(n int64) string {
 	if n == 0 {
 		return "0"

@@ -279,7 +279,13 @@ separate three responsibilities explicitly:
   that do not are left out as `CompileError`).
 - Attribution of hits to the running tests in the runtime (`rt.go`), which
   the dry run's coverage depends on. The model assumes the coverage of each
-  test is exact. Where the engine knows it is not, it does not decide from
+  test is exact, and that a test reaches in the dry run what it reaches in
+  a mutant run: the dry run starts the binary with `-test.parallel=1` where
+  the mutant runs have the user's value, so a binary whose tests may read
+  the flags (`readsFlags`: a test file, or a linked package outside the
+  standard library, imports `flag` or names `os.Args`) has its dry run with
+  the user's value too, and its hits count for every test running at the
+  time (a superset: `Selection`'s `hcov` holds). Where the engine knows it is not, it does not decide from
   it: the records of a binary whose `TestMain` ends without reaching the
   runtime's final write (an `os.Exit` in a test file, or its return: a
   helper elsewhere calls `os.Exit`, or a test or example recovered an

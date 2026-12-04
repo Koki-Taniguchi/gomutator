@@ -577,18 +577,17 @@ func (e *engine) goFlagsDependsOnWorker() bool {
 
 // effectiveGoFlags returns the GOFLAGS of the tests of worker w: the
 // user's, then the overlay, for the go commands the tests run to build
-// what the engine builds, and -vet=off, which only go test knows: under
-// the overlay go vet has the instrumented code to look at, not the
-// user's, and cannot enter the directories that are in the overlay alone
-// (the runtime's, the host's), so a go test of a test would fail before
-// its tests. The engine's own builds have it too (buildBinaries).
+// what the engine builds. Nothing else: a flag added here changes what a
+// go command of the tests does. With -vet=off a go test they run would
+// pass where go test's own vet fails it, and a test that looks at that
+// would decide a mutant otherwise than under go test; the user sets it,
+// for go test and for the runs alike (README, Limitations).
 func effectiveGoFlags(defaultGoFlags string, workerEnv []string, overlayPath string, w int, caseInsensitive bool) string {
 	goFlags := defaultGoFlags
 	if val, ok := lastWorkerGoFlags(workerEnv, caseInsensitive); ok {
 		goFlags = strings.ReplaceAll(val, "{worker}", strconv.Itoa(w))
 	}
 	flags, _ := quoteGoFlag("-overlay=" + overlayPath)
-	flags = "-vet=off " + flags
 	if goFlags != "" {
 		flags = goFlags + " " + flags
 	}

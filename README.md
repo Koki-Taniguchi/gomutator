@@ -322,10 +322,15 @@ what `golang.org/x/tools/go/packages` does internally.
   with mutants runs when the module's code in it imports `os/exec` or names
   `os.StartProcess`). A binary built otherwise (a Makefile,
   a container image) does not see them. Tests that run `go list` on the
-  module see the instrumented code too. A `go test` they run does not vet
-  (`-vet=off` comes with the overlay in `GOFLAGS`), and a `go vet` they run
-  on the module fails: it cannot enter the directories of gomutator's
-  packages, which only the overlay has.
+  module see the instrumented code too. A `go vet` they run on the packages
+  of the run fails, and so does the vet of a `go test` they run on them: it
+  cannot enter the directories of gomutator's packages, which only the
+  overlay has, and would look at the instrumented code. The test then fails
+  before any mutant and the run stops (a test that expects that `go test`
+  to fail is satisfied by this failure instead). gomutator does not turn
+  the vet off itself: a package whose vet fails would pass in the runs
+  alone. Set `GOFLAGS=-vet=off` for `go test` and for gomutator alike when
+  the tests run `go test` on the module.
 - Such a command records what it reaches when it links a mutated package
   that depends on `syscall` (one that imports `os`, `fmt`, `time`, ...), or
   when it is one of the module's commands (`go list ./...`) without tests.
@@ -382,18 +387,29 @@ what `golang.org/x/tools/go/packages` does internally.
   every run; so does a package or a module of the workspace that has its
   import path.
 - Tests that rely on two parallel tests running at the same time can hang in
-  the dry run, which uses `-test.parallel=1`.
+  the dry run, which uses `-test.parallel=1`. Where a test file of the
+  binary, or a package it links outside the standard library, imports `flag`
+  or names `os.Args`, the dry run keeps the parallelism of the other runs
+  instead (a test may read `-test.parallel` and go on only with that
+  value); what the tests reach then counts for every test running at the
+  time, and more tests run per mutant. A test that learns the value another
+  way (a package of the standard library that reads the flags for it) can
+  still see 1 in the dry run only.
 - Of the flags of `go test` in `GOFLAGS` (the one the tests have: `go env`'s,
   or `--worker-env GOFLAGS=...`), `-v`, `-short` and `-parallel` go to every
-  run of the test binaries, as `go test` gives them (the dry run keeps its
-  `-test.parallel=1`), and `-count=1` and `-vet` change nothing. Any other
+  run of the test binaries, as `go test` gives them (integers as the go
+  command reads them: `-parallel=010` is 8; the dry run keeps its
+  `-test.parallel=1`, see above), and `-count=1` and `-vet` change nothing.
+  Any other
   that is set (`-run`, `-skip`, `-count=2`, `-cpu`, `-timeout`, `-failfast`,
   `-json`, `-shuffle`, ...) stops the run: gomutator starts the test binaries
   itself, with its own flags, and would not run the tests as `go test` does
   there. So does a coverage flag (`-cover`, `-covermode`, `-coverpkg`,
   `-coverprofile`): with coverage the go command builds the packages from
   the files in their directories, not from the overlay, and no mutant would
-  be in the binaries.
+  be in the binaries. And so does `-overlay`: gomutator's own overlay would
+  take its place, and the mutants would be judged on other sources than
+  `go test` builds.
 - What the tests read under the temporary directory (`TMPDIR`, `GOTMPDIR`,
   `t.TempDir()`; a relative one under the package's directory) is not
   tracked, nor the values of the variables that pick it (`TMPDIR` but on

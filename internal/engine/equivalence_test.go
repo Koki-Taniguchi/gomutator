@@ -911,7 +911,7 @@ func TestExternal(t *testing.T) {
 			if !ok {
 				t.Fatalf("unexpected unquoteable Windows path %q", expectedOv)
 			}
-			wantFlagsA := "-p=2 -vet=off " + ovFlag
+			wantFlagsA := "-p=2 " + ovFlag
 			dir := module(t, map[string]string{
 				"p/p.go": "package p\n\nfunc F(x int) bool { return x == 0 }\n",
 				"p/p_test.go": fmt.Sprintf(`package p
@@ -1020,7 +1020,7 @@ const wantOverlayA = %s
 
 func parseOverlayFromGoFlags(t *testing.T, gf string) string {
 	t.Helper()
-	const prefix = "-p=2 -vet=off "
+	const prefix = "-p=2 "
 	if !strings.HasPrefix(gf, prefix) {
 		t.Fatalf("GOFLAGS=%%q missing prefix %%q", gf, prefix)
 	}
@@ -1062,7 +1062,7 @@ func TestGoFlags(t *testing.T) {
 			}
 			a := plainGoTestVerdict(t, dir, "", "p/p.go", "x == 0", "x != 0", nil, []string{
 				"TMPDIR=" + workerTmp,
-				"GOFLAGS=-p=2 -vet=off " + ovFlag,
+				"GOFLAGS=-p=2 " + ovFlag,
 			})
 			_ = os.Remove(expectedOv)
 

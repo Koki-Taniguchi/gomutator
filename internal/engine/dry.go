@@ -341,7 +341,16 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	// in the dry run only (a test that returns when it does would reach
 	// nothing here, and its mutants). How long each test ran is in the
 	// records instead of the output.
-	args := []string{"-test.count=1", "-test.paniconexit0", "-test.parallel=1", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
+	args := []string{"-test.count=1", "-test.paniconexit0", "-test.timeout=" + dryTimeout.String(), "-test.testlogfile=" + testLog}
+	if !d.readsFlags {
+		// One test at a time, for the record of who reached what. Not
+		// where the tests may read the flag: one that goes on only with
+		// the value the other runs have would reach nothing here, and its
+		// mutants would pass for not covered. There the tests run as many
+		// at a time as in the other runs, and a hit counts for every test
+		// that runs when it happens (the host's rule).
+		args = append(args, "-test.parallel=1")
+	}
 	if names != nil {
 		args = append(args, "-test.run="+runFilter(names))
 	}
@@ -364,9 +373,17 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 	}
 	r.selectedOnly(own)
 	if r.exit != 0 || r.err != nil {
-		// The names the host recorded as the tests ended, where it did:
-		// the output's can be lines a test printed.
-		if names := failedInDry(out); len(names) > 0 {
+		// The tests the host recorded as failed when they ended, where its
+		// records are whole: the output's names can be lines a test (or
+		// TestMain) printed. An example fails after it returned, by its
+		// output, which the host does not see: those names stay the
+		// output's, of the binary's examples alone.
+		if names, whole := failedInDry(out); whole {
+			for _, n := range r.failed {
+				if strings.HasPrefix(n, "Example") && !slices.Contains(names, n) {
+					names = append(names, n)
+				}
+			}
 			r.failed = names
 			r.selectedOnly(own)
 		}
@@ -391,34 +408,32 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 
 // failedInDry returns the top-level tests the dry run's records name as
 // failed ("X <test>" lines, which the host writes for the tests testing had
-// as failed when they ended), if the records are whole: written to their
-// end (E) once the tests were done, not provisional (P). None otherwise (a
-// binary that ended at a panic or an exit wrote none, or not all), and none
-// for a failure testing decides after the test's cleanups (a data race) or
-// outside the tests (an example, TestMain): the caller keeps the names of
-// the output then.
-func failedInDry(path string) []string {
+// as failed when they ended), and whether the records are whole: written to
+// their end (E) once the tests were done, not provisional (P). Records that
+// are not (a binary that ended at a panic or an exit wrote none, or not
+// all) name none: the caller keeps the names of the output then. Whole
+// records name no failure testing decides after the test's cleanups (a data
+// race) or outside the tests (an example, TestMain).
+func failedInDry(path string) (names []string, whole bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var names []string
-	whole := false
 	for line := range strings.Lines(string(b)) {
 		line = strings.TrimSuffix(line, "\n")
 		switch {
 		case strings.HasPrefix(line, "X "):
 			names = append(names, line[2:])
 		case line == "P":
-			return nil
+			return nil, false
 		case line == "E":
 			whole = true
 		}
 	}
 	if !whole {
-		return nil
+		return nil, false
 	}
-	return names
+	return names, true
 }
 
 func (e *engine) parseDry(path string) (*dryResult, error) {

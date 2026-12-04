@@ -673,6 +673,7 @@ func (e *engine) instrumentTests() error {
 		}
 		d.opaqueMain = opaqueMain || hidesRun || unseenDep || runsInner || depRunsInner || checksFailfast || depFailfast || hasLink || depLink
 		d.noFailfast = d.opaqueMain
+		d.readsFlags = checksFailfast || depFailfast
 		d.sharedState = sharedState || pkgSharedState[ip]
 		d.hasPkgVar = hasPkgVar || pkgHasVar[ip]
 		// What gomutator adds to the tests goes into the test package that

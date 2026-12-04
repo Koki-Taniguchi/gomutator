@@ -29,7 +29,9 @@ func TestGoTestFlags(t *testing.T) {
 		want  string // the arguments, or "!" and a part of the error
 	}{
 		{"", ""},
-		{"-p=2 -mod=mod -tags=a,b -race -trimpath '-ldflags=-X main.v=1 -w' -overlay=/x/o.json", ""}, // build flags
+		{"-p=2 -mod=mod -tags=a,b -race -trimpath '-ldflags=-X main.v=1 -w'", ""}, // build flags
+		{"-p=2 -overlay=/x/o.json", "!-overlay: gomutator builds the packages through an overlay of its own"},
+		{"--overlay=o.json -v", "!-overlay: gomutator builds"},
 		{"-v", "-test.v=true"},
 		{"--v -p=2", "-test.v=true"},
 		{"-v=false", "-test.v=false"},
@@ -39,6 +41,19 @@ func TestGoTestFlags(t *testing.T) {
 		{"-test.short=T -v", "-test.short=true -test.v=true"},
 		{"-parallel=3", "-test.parallel=3"},
 		{"--test.parallel=1 -short=0", "-test.parallel=1 -test.short=false"},
+		// An integer as package flag reads it, given on as go test prints it.
+		{"-parallel=010", "-test.parallel=8"},
+		{"-parallel=0x2", "-test.parallel=2"},
+		{"-parallel=0b11", "-test.parallel=3"},
+		{"-parallel=0o17", "-test.parallel=15"},
+		{"-parallel=1_0", "-test.parallel=10"},
+		{"-parallel=+4", "-test.parallel=4"},
+		{"-parallel=08", `!invalid value "08" for -parallel`},
+		{"-parallel=2.0", `!invalid value "2.0" for -parallel`},
+		{"-parallel=-0x1", `!invalid value "-0x1" for -parallel`},
+		{"-parallel=99999999999999999999", `!invalid value "99999999999999999999" for -parallel`},
+		{"-count=01 -count=0x1", ""},
+		{"-count=010", "!-count=010 is a flag"},
 		{"-count=1 -vet=off -failfast=false -run= -timeout=0 -shuffle=off -json=false -cover=false -c=false", ""},
 		{"'-v' \"-short\"", "-test.v=true -test.short=true"},
 		{"-v=test2json", "!-v=test2json is a flag of go test that gomutator"},
@@ -224,6 +239,34 @@ func TestGoTestFlagsRunAsGoTest(t *testing.T) {
 		return "package p\n\nimport (\n\t\"flag\"\n\t\"testing\"\n)\n\nvar _ = flag.Lookup\n\nfunc TestAudit(t *testing.T) {\n\tif " + cond + " {\n\t\treturn\n\t}\n\tif F(1) {\n\t\tt.Fatal(\"F(1) holds\")\n\t}\n}\n"
 	}
 	const touch = "\nfunc TestTouch(t *testing.T) { F(0) }\n"
+	// abc compares go test's verdict on the mutant of F (A, with plainEnv
+	// added to the environment) with the engine's: with no cache (B) and
+	// with one (C, twice).
+	abc := func(t *testing.T, dir string, plainEnv []string, mod func(*Config), want, plain string) {
+		t.Helper()
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		if plain != "" {
+			if a := plainGoTestVerdict(t, dir, "", "p/p.go", "x == 0", "x != 0", nil, plainEnv); a != plain {
+				t.Fatalf("go test with GOFLAGS=%s %v: %s, want %s", os.Getenv("GOFLAGS"), plainEnv, a, plain)
+			}
+		}
+		opts := func(noCache bool) func(*Config) {
+			return func(c *Config) {
+				if mod != nil {
+					mod(c)
+				}
+				if c.NoCache, c.CacheDir = noCache, cacheDir; noCache {
+					c.CacheDir = t.TempDir()
+				}
+			}
+		}
+		b := find(t, run(t, dir, opts(true)), "F", "EqualityOperator", "x != 0")
+		c := find(t, run(t, dir, opts(false)), "F", "EqualityOperator", "x != 0")
+		again := find(t, run(t, dir, opts(false)), "F", "EqualityOperator", "x != 0")
+		if b.Status != want || c.Status != want || again.Status != want {
+			t.Errorf("B=%s/%s C=%s/%s C again=%s/%s, want all %s (go test: %s)", b.Status, b.Reason, c.Status, c.Reason, again.Status, again.Reason, want, plain)
+		}
+	}
 	for _, tc := range []struct {
 		name, goFlags, tests string
 		short                bool   // --short
@@ -242,6 +285,15 @@ func TestGoTestFlagsRunAsGoTest(t *testing.T) {
 		// the record of who reached what); the mutant runs have GOFLAGS'.
 		{"parallel", "-parallel=61", test(`p := flag.Lookup("test.parallel").Value.String(); p != "61" && p != "1"`), false, Killed, Killed},
 		{"parallel_other", "-parallel=61", test(`flag.Lookup("test.parallel").Value.String() == "61"`) + touch, false, Survived, Survived},
+		// A test that goes on only with the value of the other runs: the
+		// dry run of a binary whose tests may read the flags has that value
+		// too (it found the mutant not covered while it had its own 1).
+		{"parallel_only", "-parallel=61", test(`flag.Lookup("test.parallel").Value.String() != "61"`), false, Killed, Killed},
+		// The value as package flag reads it: 010 is 8, 0x2 is 2.
+		{"parallel_octal", "-parallel=010", test(`flag.Lookup("test.parallel").Value.String() != "8"`), false, Killed, Killed},
+		{"parallel_octal_as_decimal", "-parallel=010", test(`flag.Lookup("test.parallel").Value.String() != "10"`), false, NoCoverage, Survived},
+		{"parallel_octal_as_decimal_and_touch", "-parallel=010", test(`flag.Lookup("test.parallel").Value.String() != "10"`) + touch, false, Survived, Survived},
+		{"parallel_hex", "-parallel=0x2", test(`flag.Lookup("test.parallel").Value.String() != "2"`), false, Killed, Killed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := module(t, map[string]string{
@@ -249,28 +301,38 @@ func TestGoTestFlagsRunAsGoTest(t *testing.T) {
 				"p/p_test.go": tc.tests,
 			})
 			t.Setenv("GOFLAGS", tc.goFlags)
-			cacheDir := filepath.Join(t.TempDir(), "cache")
-			if tc.plain != "" {
-				if a := plainGoTestVerdict(t, dir, "", "p/p.go", "x == 0", "x != 0", nil, nil); a != tc.plain {
-					t.Fatalf("go test with GOFLAGS=%s: %s, want %s", tc.goFlags, a, tc.plain)
-				}
-			}
-			opts := func(noCache bool) func(*Config) {
-				return func(c *Config) {
-					c.Short = tc.short
-					if c.NoCache, c.CacheDir = noCache, cacheDir; noCache {
-						c.CacheDir = t.TempDir()
-					}
-				}
-			}
-			b := find(t, run(t, dir, opts(true)), "F", "EqualityOperator", "x != 0")
-			c := find(t, run(t, dir, opts(false)), "F", "EqualityOperator", "x != 0")
-			again := find(t, run(t, dir, opts(false)), "F", "EqualityOperator", "x != 0")
-			if b.Status != tc.want || c.Status != tc.want || again.Status != tc.want {
-				t.Errorf("B=%s/%s C=%s/%s C again=%s/%s, want all %s (go test: %s)", b.Status, b.Reason, c.Status, c.Reason, again.Status, again.Reason, tc.want, tc.plain)
-			}
+			abc(t, dir, nil, func(c *Config) { c.Short = tc.short }, tc.want, tc.plain)
 		})
 	}
+	// The value the tests see without the flag (GOMAXPROCS), the one of
+	// --worker-env, and a flag read by a package the tests link.
+	t.Run("parallel_default", func(t *testing.T) {
+		dir := module(t, map[string]string{
+			"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+			"p/p_test.go": test(`flag.Lookup("test.parallel").Value.String() != "2"`),
+		})
+		t.Setenv("GOFLAGS", "")
+		t.Setenv("GOMAXPROCS", "2")
+		abc(t, dir, nil, nil, Killed, Killed)
+	})
+	t.Run("parallel_worker_env", func(t *testing.T) {
+		dir := module(t, map[string]string{
+			"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+			"p/p_test.go": test(`flag.Lookup("test.parallel").Value.String() != "61"`),
+		})
+		t.Setenv("GOFLAGS", "")
+		abc(t, dir, []string{"GOFLAGS=-parallel=61"}, func(c *Config) { c.WorkerEnv = []string{"GOFLAGS=-parallel=61"} }, Killed, Killed)
+	})
+	t.Run("parallel_read_by_a_dependency", func(t *testing.T) {
+		dir := module(t, map[string]string{
+			"p/p.go": "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+			"h/h.go": "package h\n\nimport \"flag\"\n\nfunc Par() string { return flag.Lookup(\"test.parallel\").Value.String() }\n",
+			"p/p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/h\"\n)\n\n" +
+				"func TestAudit(t *testing.T) {\n\tif h.Par() != \"61\" {\n\t\treturn\n\t}\n\tif F(1) {\n\t\tt.Fatal(\"F(1) holds\")\n\t}\n}\n",
+		})
+		t.Setenv("GOFLAGS", "-parallel=61")
+		abc(t, dir, nil, func(c *Config) { c.Patterns = []string{"./p"} }, Killed, Killed)
+	})
 	// The key holds GOFLAGS: a cache made without -v is not one for a run
 	// with it.
 	t.Run("cache_apart", func(t *testing.T) {
@@ -290,6 +352,7 @@ func TestGoTestFlagsRunAsGoTest(t *testing.T) {
 		dir := module(t, map[string]string{
 			"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
 			"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(1) {\n\t\tt.Fatal(\"F(1) holds\")\n\t}\n}\n",
+			"user.json":   "{\"Replace\": {}}\n",
 		})
 		for _, c := range []struct {
 			goFlags string
@@ -301,6 +364,11 @@ func TestGoTestFlagsRunAsGoTest(t *testing.T) {
 			{"-covermode=count", nil, "GOFLAGS: -covermode: with coverage"},
 			{"", []string{"GOFLAGS=-cover"}, "--worker-env GOFLAGS: -cover: with coverage"},
 			{"-run=TestF", nil, "GOFLAGS: -run=TestF is a flag of go test that gomutator, which starts the test binaries itself, does not follow"},
+			// The user's overlay would be replaced by the engine's: the
+			// runs would judge the mutants on the files as they are on
+			// disk, not on the ones go test builds.
+			{"-overlay=" + filepath.Join(dir, "user.json"), nil, "GOFLAGS: -overlay: gomutator builds the packages through an overlay of its own"},
+			{"", []string{"GOFLAGS=-overlay=" + filepath.Join(dir, "user.json")}, "--worker-env GOFLAGS: -overlay: gomutator builds"},
 		} {
 			t.Setenv("GOFLAGS", c.goFlags)
 			cache := t.TempDir()
