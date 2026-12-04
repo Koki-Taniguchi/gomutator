@@ -535,3 +535,51 @@ func TestRuntimeCollisionWithReplacedModule(t *testing.T) {
 		t.Errorf("after restore: status=%s, want Killed", m.Status)
 	}
 }
+
+// TestWorkspaceVendorModeMismatch covers Review 26 #2: when a single-module
+// vendor/modules.txt sits beside go.work (or a workspace vendor/modules.txt
+// sits with GOWORK=off), reserved-path collision checks must match cmd/go and
+// fall back to -mod=readonly rather than failing with inconsistent vendoring.
+func TestWorkspaceVendorModeMismatch(t *testing.T) {
+	endToEnd(t)
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/main\n\ngo 1.27\n")
+	write("p/p.go", "package p\n\nfunc F(x int) bool { return x == 0 }\n")
+	write("p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) { t.Fatal(\"bad\") } }\n")
+	write("dep/go.mod", "module example.com/dep\n\ngo 1.27\n")
+	write("dep/dep.go", "package dep\n\nconst V = 1\n")
+	write("member/go.mod", "module example.com/member\n\ngo 1.27\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n")
+	write("member/m.go", "package member\n\nimport \"example.com/dep\"\n\nvar X = dep.V\n")
+	write("go.work", "go 1.27\n\nuse (\n\t.\n\t./member\n)\n")
+
+	// Case 1: single-module vendor/modules.txt (no "## workspace") with go.work active.
+	write("vendor/modules.txt", "# explicit\n")
+	t.Setenv("GOWORK", filepath.Join(root, "go.work"))
+	res, err := Run(t.Context(), Config{Dir: root, CacheDir: t.TempDir(), Jobs: 1, Patterns: []string{"./p"}})
+	if err != nil {
+		t.Fatalf("workspace with single-module vendor failed: %v", err)
+	}
+	if m := find(t, res, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("workspace+single-vendor status=%s, want Killed", m.Status)
+	}
+
+	// Case 2: workspace vendor/modules.txt ("## workspace") with GOWORK=off.
+	write("vendor/modules.txt", "## workspace\n# example.com/dep v0.0.0 => ./dep\n## explicit; go 1.27\nexample.com/dep\n")
+	t.Setenv("GOWORK", "off")
+	res2, err := Run(t.Context(), Config{Dir: root, CacheDir: t.TempDir(), Jobs: 1, Patterns: []string{"./p"}})
+	if err != nil {
+		t.Fatalf("single module with workspace vendor failed: %v", err)
+	}
+	if m := find(t, res2, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("single+workspace-vendor status=%s, want Killed", m.Status)
+	}
+}

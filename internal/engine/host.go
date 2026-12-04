@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -189,14 +190,40 @@ func (e *engine) readonlyModFlag() string {
 	if mode == "vendor" {
 		return "-mod=vendor"
 	}
+	inWork := e.goWork != ""
 	vendorRoot := e.root
-	if e.goWork != "" {
+	if inWork {
 		vendorRoot = filepath.Dir(e.goWork)
 	}
-	if mode == "" && vendorRoot != "" && fileExists(filepath.Join(vendorRoot, "vendor", "modules.txt")) {
-		return "-mod=vendor"
+	if mode == "" && vendorRoot != "" {
+		modTxt := filepath.Join(vendorRoot, "vendor", "modules.txt")
+		if fileExists(modTxt) && modulesTextIsForWorkspace(modTxt) == inWork {
+			return "-mod=vendor"
+		}
 	}
 	return "-mod=readonly"
+}
+
+// modulesTextIsForWorkspace reports whether vendor/modules.txt was generated
+// by `go work vendor` (a leading "## ...; workspace" annotation), matching
+// cmd/go/internal/modload/init.go (Codex review 26, 2).
+func modulesTextIsForWorkspace(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var buf [512]byte
+	n, _ := f.Read(buf[:])
+	line, _, _ := strings.Cut(string(buf[:n]), "\n")
+	if annotations, ok := strings.CutPrefix(line, "## "); ok {
+		for entry := range strings.SplitSeq(annotations, ";") {
+			if strings.TrimSpace(entry) == "workspace" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // workModules returns the modules of the workspace.

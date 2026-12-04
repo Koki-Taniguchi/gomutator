@@ -230,14 +230,18 @@ func evalPlainGoTest(workDir, modSubDir, mutFile, oldSub, newSub string, pattern
 	if !failed {
 		return Survived, nil
 	}
-	list, listFailed, err := goCmd(append([]string{"list"}, patterns...)...)
+	listCmd := exec.Command("go", append([]string{"list"}, patterns...)...)
+	listCmd.Dir = runDir
+	listCmd.Env = withPWD(append(os.Environ(), extraEnv...), runDir)
+	listOut, err := listCmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return "", fmt.Errorf("%w: go list:\n%s%s", errPlainBuild, listOut, exit.Stderr)
+		}
 		return "", err
 	}
-	if listFailed {
-		return "", fmt.Errorf("%w: go list:\n%s", errPlainBuild, list)
-	}
-	for i, pkg := range strings.Fields(list) {
+	for i, pkg := range strings.Fields(string(listOut)) {
 		// One at a time: go test -c refuses two packages whose paths end
 		// alike (one test binary name).
 		if cout, cfailed, err := goCmd("test", "-c", "-o", filepath.Join(binDir, strconv.Itoa(i)+".test"), pkg); err != nil {
