@@ -327,24 +327,26 @@ func dryName(ip string) string {
 	return s + "-" + hashStrings(ip)
 }
 
-// makeChildDryDir creates a sticky world-writable temporary directory for
+// makeChildDryDir creates a sticky world-writable directory under /tmp for
 // dry-run child processes whose credentials cannot write into the engine's
 // cache directory (e.g. a dropped-UID service child on Linux; Codex review 28, 2).
+// It always uses /tmp rather than os.TempDir() ($TMPDIR) so a test inspecting a
+// dedicated TMPDIR never observes an extra directory during dry runs (Codex
+// review 29, 1) and a private-ancestor TMPDIR cannot block dropped-UID children
+// (Codex review 29, 4).
 func makeChildDryDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", nil
 	}
-	base := os.TempDir()
-	if st, err := os.Stat(base); err != nil || st.Mode().Perm()&0o001 == 0 {
-		if st2, err2 := os.Stat("/tmp"); err2 == nil && st2.IsDir() {
-			base = "/tmp"
-		}
+	st, err := os.Stat("/tmp")
+	if err != nil || !st.IsDir() {
+		return "", err
 	}
-	dir, err := os.MkdirTemp(base, "gomutator-dry-*")
+	dir, err := os.MkdirTemp("/tmp", "gomutator-dry-*")
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dir, 0o1777); err != nil {
+	if err := os.Chmod(dir, os.ModeSticky|0o777); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
@@ -394,9 +396,11 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		args = append(args, "-test.run="+runFilter(names))
 	}
 	var childOutPrefix string
-	if childDir, err := makeChildDryDir(); err == nil && childDir != "" {
-		defer func() { _ = os.RemoveAll(childDir) }()
-		childOutPrefix = filepath.Join(childDir, "c")
+	if d.commands {
+		if childDir, err := makeChildDryDir(); err == nil && childDir != "" {
+			defer func() { _ = os.RemoveAll(childDir) }()
+			childOutPrefix = filepath.Join(childDir, "c")
+		}
 	}
 	env := append(e.workerEnv(worker), "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, "GOMUTATOR_TESTLOG="+testLog)
 	if childOutPrefix != "" {
@@ -656,7 +660,7 @@ func childRecords(out string) ([]string, error) {
 	}
 	var paths []string
 	for _, de := range ents {
-		if strings.HasPrefix(de.Name(), filepath.Base(out)+".child.") {
+		if de.Type().IsRegular() && strings.HasPrefix(de.Name(), filepath.Base(out)+".child.") {
 			paths = append(paths, filepath.Join(filepath.Dir(out), de.Name()))
 		}
 	}
@@ -692,6 +696,13 @@ func (e *engine) localKeys(rel string) (keys, scopes []string) {
 // mergeChild adds the records of a process the tests started (see rt.go) to
 // the tests that were running when it started.
 func (e *engine) mergeChild(path string, dr *dryResult) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err

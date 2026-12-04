@@ -499,3 +499,36 @@ func TestDryNameLength(t *testing.T) {
 		t.Errorf("distinct long import paths collided: %q", a)
 	}
 }
+
+// TestMakeChildDryDir verifies that the Unix fallback directory for dropped-UID
+// dry-run children is created under /tmp (never inside a custom TMPDIR) with
+// the sticky bit and 0777 permissions set (Codex review 29, 1 & 3 & 4).
+func TestMakeChildDryDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		dir, err := makeChildDryDir()
+		if err != nil || dir != "" {
+			t.Fatalf("windows: dir=%q err=%v, want empty", dir, err)
+		}
+		return
+	}
+	customTmp := t.TempDir()
+	t.Setenv("TMPDIR", customTmp)
+	dir, err := makeChildDryDir()
+	if err != nil {
+		t.Fatalf("makeChildDryDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if filepath.Dir(dir) != "/tmp" {
+		t.Errorf("dir = %q, want under /tmp (not custom TMPDIR %q)", dir, customTmp)
+	}
+	if ents, err := os.ReadDir(customTmp); err != nil || len(ents) != 0 {
+		t.Errorf("custom TMPDIR polluted: ents=%v err=%v", ents, err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode()&os.ModeSticky == 0 || st.Mode().Perm() != 0o777 {
+		t.Errorf("mode = %v (sticky=%v perm=%#o), want sticky=true perm=0777", st.Mode(), st.Mode()&os.ModeSticky != 0, st.Mode().Perm())
+	}
+}

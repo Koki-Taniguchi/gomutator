@@ -2151,10 +2151,10 @@ func TestExternal(t *testing.T) {
 	}
 }
 
-// TestMainHelperNotExcludedBySoloDiffers covers Codex review 28, 1: in a
-// multi-file package main, a helper file without func main() cannot be built
-// standalone (`go run helper.go`), so a shadowing method declared in main.go
-// must not cause helper.go's declarations to be excluded as differing.
+// TestMainHelperNotExcludedBySoloDiffers covers Codex review 28, 1 (and review
+// 29's negative-check requirement): in a multi-file package main, a helper file
+// without func main() that type-checks standalone (holding base and box) must
+// NOT be excluded when main.go adds a shadowing method on box.
 func TestMainHelperNotExcludedBySoloDiffers(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
@@ -2162,13 +2162,7 @@ func TestMainHelperNotExcludedBySoloDiffers(t *testing.T) {
 
 import "fmt"
 
-type base struct{}
-
-func (base) M(x int) bool { return x == 0 }
-
-type box struct{ base }
-
-func (box) M(x int) bool { return x > 0 }
+func (box) M() bool { return true }
 
 func main() {
 	fmt.Println(Check(0))
@@ -2176,9 +2170,18 @@ func main() {
 `,
 		"cmd/tool/check.go": `package main
 
+type base struct{}
+
+func (base) M() bool { return true }
+
+type box struct{ base }
+
 func Check(x int) bool {
 	var b box
-	return b.M(x) && x == 0
+	if b.M() {
+		return x == 0
+	}
+	return false
 }
 `,
 		"cmd/tool/tool_test.go": `package main
@@ -2202,13 +2205,91 @@ func TestTool(t *testing.T) {
 			"ErrorReturn", "NamedConstant", "CompositeLiteral",
 		}
 	})
-	var inCheck int
-	for _, m := range r.Mutants {
-		if m.File == "cmd/tool/check.go" {
-			inCheck++
+	m := find(t, r, "Check", "EqualityOperator", "x != 0")
+	if m.Status != Killed {
+		t.Fatalf("Check(x != 0): status=%s, want Killed; warnings=%v", m.Status, r.Warnings)
+	}
+}
+
+// TestDryRunDoesNotPolluteCustomTMPDIR covers Codex review 29, 1: a test that
+// inspects a dedicated empty TMPDIR must observe the same empty directory in
+// the dry run as in plain `go test` and mutant runs, rather than seeing an
+// engine-created child-record directory and misclassifying a Killed mutant as
+// NoCoverage.
+func TestDryRunDoesNotPolluteCustomTMPDIR(t *testing.T) {
+	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("TMPDIR is Unix-specific")
+	}
+	scratch := t.TempDir()
+	buildTmp := t.TempDir()
+	if err := os.Chmod(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", scratch)
+	t.Setenv("GOTMPDIR", buildTmp)
+	dir := module(t, map[string]string{
+		"p/p.go": `package p
+
+import "os"
+
+func Idle(x int) string {
+	if x == 0 {
+		return "idle"
+	}
+	return "pending"
+}
+
+func Mode(dir string) string {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "err"
+	}
+	for _, e := range ents {
+		if e.IsDir() {
+			return "busy"
 		}
 	}
-	if inCheck == 0 {
-		t.Fatalf("cmd/tool/check.go had 0 mutants (wrongly excluded by standalone main check); warnings=%v", r.Warnings)
+	return Idle(0)
+}
+`,
+		"p/p_test.go": `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMode(t *testing.T) {
+	dir := os.TempDir()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "idle"
+	for _, e := range ents {
+		if e.IsDir() {
+			want = "busy"
+			break
+		}
+	}
+	if got := Mode(dir); got != want {
+		t.Fatalf("Mode(%q) = %q, want %q", dir, got, want)
+	}
+}
+`,
+	})
+	r := run(t, dir, func(c *Config) {
+		c.NoCache = true
+		c.ExcludeMutators = []string{
+			"FnValue", "NumberLiteral", "ConditionalExpression", "StringLiteral",
+			"CallStatement", "ArithmeticOperator", "BitwiseOperator", "LogicalOperator",
+			"UnaryOperator", "BooleanLiteral", "MethodExpression", "AssignmentOperator",
+			"UpdateOperator", "AssignmentStatement", "BlockStatement", "LoopControl",
+			"ErrorReturn", "NamedConstant", "CompositeLiteral",
+		}
+	})
+	if m := find(t, r, "Idle", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("Idle(x != 0): status=%s, want Killed (TMPDIR polluted during dry run)", m.Status)
 	}
 }

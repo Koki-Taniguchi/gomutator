@@ -63,6 +63,13 @@ func TestReadHash(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "locked"), 0); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(dir, "locked"), 0o644)
+		_ = os.Chmod(filepath.Join(dir, "f.txt"), 0o644)
+		_ = os.Chmod(filepath.Join(dir, "e"), 0o755)
+		_ = os.Chmod(filepath.Join(dir, ".data"), 0o755)
+	})
+	_, lockErr := os.ReadFile(filepath.Join(dir, "locked"))
 	hash := func(env []string, key string) string {
 		e := &engine{root: dir, env: env, snap: newSnapshot(), next: newSnapshot()}
 		return e.readHash(key)
@@ -74,8 +81,11 @@ func TestReadHash(t *testing.T) {
 	if hash(env, "env:B") == hash(env, "env:A") || hash(env, "env:C") != "unset" {
 		t.Errorf("env:B %s, env:C %s", hash(env, "env:B"), hash(env, "env:C"))
 	}
-	if hash(nil, "file:missing") != "missing" || !strings.HasPrefix(hash(nil, "file:locked"), "unreadable ") {
-		t.Errorf("missing %s, locked %s", hash(nil, "file:missing"), hash(nil, "file:locked"))
+	if hash(nil, "file:missing") != "missing" {
+		t.Errorf("missing %s", hash(nil, "file:missing"))
+	}
+	if lockErr != nil && !strings.HasPrefix(hash(nil, "file:locked"), "unreadable ") {
+		t.Errorf("locked %s", hash(nil, "file:locked"))
 	}
 	if hash(nil, "file:f.txt") != hash(nil, "file:"+filepath.Join(dir, "f.txt")) {
 		t.Error("a path relative to the module root hashes as the absolute one")
@@ -96,12 +106,13 @@ func TestReadHash(t *testing.T) {
 			}
 		}
 	}
-	if changes("stat:d", func() { write("d/c", "") }) || !changes("stat:d", chmod("d", 0o700)) {
+	if changes("stat:d", func() { write("d/c", "") }) || (runtime.GOOS != "windows" && !changes("stat:d", chmod("d", 0o700))) {
 		t.Error("stat of a directory: its entries count, or its permissions do not")
 	}
-	if !changes("stat:f.txt", func() { write("f.txt", "y") }) || !changes("stat:f.txt", chmod("f.txt", 0o600)) || hash(nil, "stat:none") != "missing" {
+	if !changes("stat:f.txt", func() { write("f.txt", "y") }) || !changes("stat:f.txt", chmod("f.txt", 0o444)) || hash(nil, "stat:none") != "missing" {
 		t.Error("stat of a file: its content or permissions do not count")
 	}
+	chmod("f.txt", 0o644)()
 	// An open of a directory (os.ReadDir) sees its entries' kinds, and
 	// whether it can be read.
 	if !changes("file:e", func() {
@@ -111,13 +122,13 @@ func TestReadHash(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(dir, "e/a"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-	}) || !changes("file:e", chmod("e", 0o311)) {
+	}) || (lockErr != nil && !changes("file:e", chmod("e", 0o311))) {
 		t.Error("open of a directory: its entries' kinds, or whether it can be read, do not count")
 	}
 	chmod("e", 0o755)()
 	// Why a path cannot be looked at: missing, or a directory on the way
 	// that cannot be searched (os.ReadDir's error is ENOENT, then EACCES).
-	if !changes("file:e/none", chmod("e", 0)) || !changes("stat:e/none", chmod("e", 0o755)) {
+	if lockErr != nil && (!changes("file:e/none", chmod("e", 0)) || !changes("stat:e/none", chmod("e", 0o755))) {
 		t.Error("the kind of a failure does not count")
 	}
 	write("g.txt", "y")
@@ -142,7 +153,7 @@ func TestReadHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	loop := hash(nil, "stat:alias")
-	if missing == denied || missing == loop || denied == loop {
+	if missing == loop || (lockErr != nil && (missing == denied || denied == loop)) {
 		t.Errorf("stat through a link: missing %s, denied %s, loop %s", missing, denied, loop)
 	}
 

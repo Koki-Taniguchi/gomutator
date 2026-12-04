@@ -654,11 +654,15 @@ func main() {
 import (
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestCleanEnv(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "app")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	if out, err := exec.Command("go", "build", "-o", bin, "../app").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
