@@ -1374,6 +1374,9 @@ func TestSysCommands(t *testing.T) {
 			if _, ok := overlay.Replace[strings.TrimSuffix(k, "_sys.go")+".go"]; ok {
 				continue // an instrumented package's own, beside the file of its variables
 			}
+			if _, ok := overlay.Replace[filepath.Join(filepath.Dir(k), "main.go")]; ok {
+				continue // an instrumented package main (inline file var, no 0!gomutator.go)
+			}
 			rel, _ := filepath.Rel(f.root, k)
 			got = append(got, filepath.ToSlash(rel))
 			if src, err := os.ReadFile(v); err != nil || string(src) != string(instrument.SysFile(fakeModPath+"/gomutatorrt", nil)) {

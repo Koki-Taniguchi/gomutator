@@ -581,13 +581,35 @@ func (f *File) state() *fileState {
 	return f.start()
 }
 
+// Bind configures f with key, mutants, and scopes if not yet initialized and
+// returns f. Used by zero-initialized package main file variables so
+// single-file builds like `go run cmd/tool/main.go` compile without a separate
+// declarations file (Codex review 26, 1) and without affecting InitOrder.
+func (f *File) Bind(key string, mutants, scopes int) *File {
+	if f.st.Load() == nil {
+		mu.Lock()
+		if f.st.Load() == nil {
+			f.Key = key
+			f.Mutants = mutants
+			f.Scopes = scopes
+			f.startLocked()
+		}
+		mu.Unlock()
+	}
+	return f
+}
+
 func (f *File) start() *fileState {
-	c := conf()
 	mu.Lock()
 	defer mu.Unlock()
 	if s := f.st.Load(); s != nil {
 		return s
 	}
+	return f.startLocked()
+}
+
+func (f *File) startLocked() *fileState {
+	c := conf()
 	s := &fileState{active: -1, dry: c.dry, twin: !c.dry && !c.noTwin}
 	if f.Key == c.activeFile {
 		s.active = c.activeLocal

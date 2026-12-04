@@ -256,9 +256,10 @@ func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls, sys []
 			}
 		}
 	}
+	inlineDecl := pkg.Types.Name() == "main"
 	var out []*FileResult
 	for i, f := range pkg.Files {
-		out = append(out, instrumentFile(f, opts, cs[i]))
+		out = append(out, instrumentFile(f, opts, cs[i], inlineDecl))
 	}
 	if len(out) == 0 {
 		return nil, nil, nil
@@ -267,18 +268,25 @@ func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls, sys []
 	// that it is the package's first in every build (one for another system
 	// leaves out some of the package's files, never this one), and its
 	// variables, which wait for nothing, are declared before all the others.
+	// For package main, each file declares its own zero-initialized File var
+	// and Bind helper inline instead, so single-file builds (`go run main.go`)
+	// compile without a sibling decls file while keeping InitOrder untouched
+	// (Codex review 26, 1).
 	// The call that gives the runtime the system calls is in a second one,
 	// which a build for Plan 9 leaves out.
 	rt := cs[0].pfx + "rt" // no name of the package: its first file imports the runtime by it
-	var d strings.Builder
-	d.WriteString("package " + pkg.Types.Name() + "\n\nimport " + rt + " " + strconv.Quote(opts.RTImport) + "\n\n")
-	for i, r := range out {
-		d.WriteString("var " + cs[i].pfx + "F_" + cs[i].tag + " = " + rt + "." + r.decl + "\n")
+	if !inlineDecl {
+		var d strings.Builder
+		d.WriteString("package " + pkg.Types.Name() + "\n\nimport " + rt + " " + strconv.Quote(opts.RTImport) + "\n\n")
+		for i, r := range out {
+			d.WriteString("var " + cs[i].pfx + "F_" + cs[i].tag + " = " + rt + "." + r.decl + "\n")
+		}
+		decls = []byte(d.String())
 	}
 	if opts.Sys {
 		sys = sysFile(pkg.Types.Name(), rt, cs[0].pfx+"sys", opts.RTImport)
 	}
-	return out, []byte(d.String()), sys
+	return out, decls, sys
 }
 
 // sysCall is the call that gives the runtime the system calls, with the
@@ -345,7 +353,7 @@ func hashKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
+func instrumentFile(f *SourceFile, opts *Options, c *collector, inlineDecl bool) *FileResult {
 	res := &FileResult{Rel: f.Rel, Tag: c.tag, DeclHash: c.declHash()}
 	res.Scopes = c.scopes
 
@@ -403,7 +411,11 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 		return a.Key < b.Key
 	})
 
-	r := &renderer{c: c, src: f.Src, sites: live, p: c.pfx, file: c.pfx + "F_" + c.tag, rt: c.pfx + "rt", usedAliases: map[string]bool{}}
+	fileRef := c.pfx + "F_" + c.tag
+	if inlineDecl {
+		fileRef += "()"
+	}
+	r := &renderer{c: c, src: f.Src, sites: live, p: c.pfx, file: fileRef, rt: c.pfx + "rt", usedAliases: map[string]bool{}}
 	r.emit(0, len(f.Src), -1)
 	body := r.buf.Bytes()
 
@@ -424,7 +436,12 @@ func instrumentFile(f *SourceFile, opts *Options, c *collector) *FileResult {
 	if out[len(out)-1] != '\n' { // out has the imports at least
 		out = append(out, '\n')
 	}
-	out = append(out, "var _ *"+r.rt+".File\n"...) // the import is used, whatever the file has
+	if inlineDecl {
+		svar := c.pfx + "S_" + c.tag
+		out = append(out, "var "+svar+" "+r.rt+".File\nfunc "+c.pfx+"F_"+c.tag+"() *"+r.rt+".File { return "+svar+".Bind("+strconv.Quote(f.Rel)+", "+itoa(n)+", "+itoa(c.probes)+") }\n"...)
+	} else {
+		out = append(out, "var _ *"+r.rt+".File\n"...) // the import is used, whatever the file has
+	}
 	out = append(out, twins...)
 	res.Out = out
 	res.shift = hdr.Len()

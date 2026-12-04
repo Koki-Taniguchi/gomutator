@@ -107,7 +107,7 @@ func TestProcessInputs(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(withSys, "withsys", "state"), []byte(step.state+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		res := run(t, dir, nil)
+		res := run(t, dir, func(c *Config) { c.Serial = []string{"./chmod"} })
 		res.Mutants = append(res.Mutants, run(t, withSys, nil).Mutants...)
 		for _, pkg := range append(slices.Collect(maps.Keys(states)), "withsys") {
 			found := false
@@ -492,6 +492,79 @@ func init() {
 		})
 		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
 			t.Errorf("%s: status=%s, want Killed", step, m.Status)
+		}
+	}
+}
+
+// TestGoRunSingleMainFile covers Review 26 #1: when a test invokes an
+// instrumented package main via `go run ../cmd/tool/main.go` (file-list mode,
+// omitting sibling files), main.go must compile and run cleanly instead of
+// failing with an undefined file-var symbol and falsely reporting Killed.
+func TestGoRunSingleMainFile(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"cmd/tool/main.go": `package main
+
+import "fmt"
+
+func F(x int) bool { return x == 0 }
+
+func main() {
+	if F(1) {
+		fmt.Println("changed")
+		return
+	}
+	fmt.Println("ok")
+}
+`,
+		"p/p.go": "package p\n\nfunc G(x int) bool { return x == 0 }\n",
+		"p/p_test.go": `package p
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestSingleFileRun(t *testing.T) {
+	if G(1) {
+		out, err := exec.Command("go", "run", "../cmd/tool/main.go").CombinedOutput()
+		if err != nil {
+			t.Fatalf("go run main.go failed: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestMainMutantKilled(t *testing.T) {
+	out, err := exec.Command("go", "run", "../cmd/tool/main.go").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("go run main.go: %v\n%s", err, out)
+	}
+}
+`,
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	for _, tc := range []struct {
+		name    string
+		noCache bool
+		cache   string
+	}{
+		{"no_cache", true, t.TempDir()},
+		{"cache_1", false, cacheDir},
+		{"cache_2", false, cacheDir},
+	} {
+		r := run(t, dir, func(c *Config) {
+			c.NoCache = tc.noCache
+			c.CacheDir = tc.cache
+			c.Patterns = []string{"./cmd/tool", "./p"}
+		})
+		// G(1) triggers `go run ../cmd/tool/main.go` which succeeds -> Survived!
+		if m := find(t, r, "G", "EqualityOperator", "x != 0"); m.Status != Survived {
+			t.Errorf("%s: G status=%s, want Survived", tc.name, m.Status)
+		}
+		// F(1) in cmd/tool/main.go changes stdout from "ok" to "changed" -> Killed!
+		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+			t.Errorf("%s: F status=%s, want Killed", tc.name, m.Status)
 		}
 	}
 }
