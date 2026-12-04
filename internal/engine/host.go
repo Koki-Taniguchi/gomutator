@@ -99,8 +99,12 @@ type hostPlace struct {
 // the host's name that was added since the last run stops this one too.
 func (e *engine) placeHosts(ctx context.Context) error {
 	var mods []*listModule
-	var hostPaths []string
+	var checkPaths []string
 	seenPath := map[string]bool{}
+	if e.rtImport != "" {
+		seenPath[e.rtImport] = true
+		checkPaths = append(checkPaths, e.rtImport)
+	}
 	for _, ip := range e.order {
 		d := e.pkgs[ip]
 		if !d.tested() {
@@ -134,20 +138,21 @@ func (e *engine) placeHosts(ctx context.Context) error {
 		d.host = h
 		if !seenPath[h.path] {
 			seenPath[h.path] = true
-			hostPaths = append(hostPaths, h.path)
+			checkPaths = append(checkPaths, h.path)
 		}
 	}
 	// Another module in the build list (a required or replaced module, or a
-	// vendored dependency) can also own a host's import path even when no
-	// package of the run imports it yet: the overlay's host would then cause
-	// an ambiguous import. Check all host paths in one batched go list -find
-	// before any verdict is reused (Codex review 24, 12).
-	if len(hostPaths) > 0 && e.goRun != nil {
-		args := []string{"-find", "-json=ImportPath,Dir,Module,Error"}
+	// vendored dependency) can also own the runtime's or a host's import path
+	// even when no package of the run imports it yet: the overlay would then
+	// cause an ambiguous import. Check all reserved paths in one read-only
+	// batched go list -find before any verdict is reused (Codex review 24, 12;
+	// review 25, 3 & 8).
+	if len(checkPaths) > 0 && e.goRun != nil {
+		args := []string{e.readonlyModFlag(), "-find", "-json=ImportPath,Dir,Module,Error"}
 		if e.cfg.Tags != "" {
 			args = append(args, "-tags", e.cfg.Tags)
 		}
-		list, err := e.goList(ctx, append(args, hostPaths...)...)
+		list, err := e.goList(ctx, append(args, checkPaths...)...)
 		if err != nil {
 			return err
 		}
@@ -163,6 +168,35 @@ func (e *engine) placeHosts(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// readonlyModFlag returns the -mod flag for reserved-path collision queries so
+// GOFLAGS=-mod=mod cannot download unused modules or rewrite go.mod/go.sum
+// (Codex review 25, 3), while preserving vendor mode when active.
+func (e *engine) readonlyModFlag() string {
+	mode := ""
+	if words, err := splitQuoted(e.goFlags); err == nil {
+		for _, w := range words {
+			if !strings.HasPrefix(w, "-") {
+				continue
+			}
+			name, val, hasVal := strings.Cut(strings.TrimPrefix(w[1:], "-"), "=")
+			if name == "mod" && hasVal {
+				mode = val
+			}
+		}
+	}
+	if mode == "vendor" {
+		return "-mod=vendor"
+	}
+	vendorRoot := e.root
+	if e.goWork != "" {
+		vendorRoot = filepath.Dir(e.goWork)
+	}
+	if mode == "" && vendorRoot != "" && fileExists(filepath.Join(vendorRoot, "vendor", "modules.txt")) {
+		return "-mod=vendor"
+	}
+	return "-mod=readonly"
 }
 
 // workModules returns the modules of the workspace.

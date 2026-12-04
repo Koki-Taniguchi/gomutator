@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"archive/zip"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -411,5 +412,126 @@ func TestHostCollisionWithReplacedModule(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), hostPath+" already exists") {
 			t.Errorf("%s: err=%v, want host path collision error for %s", tc.name, err, hostPath)
 		}
+	}
+}
+
+// TestHostCollisionReadOnlyProxy covers Review 25 #3: with GOFLAGS=-mod=mod and
+// a GOPROXY serving an unused module at <mod>/p/_gomutatorhost, the collision
+// check must stay read-only and never download the module or modify go.mod/go.sum.
+func TestHostCollisionReadOnlyProxy(t *testing.T) {
+	endToEnd(t)
+	dir := module(t, map[string]string{
+		"p/p.go":      "package p\n\nfunc F(x int) bool { return x == 0 }\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) { t.Fatal(\"bad\") } }\n",
+	})
+	hostPath := "example.com/m/p/" + hostDirName
+	proxy := t.TempDir()
+	vdir := filepath.Join(proxy, filepath.FromSlash(hostPath), "@v")
+	if err := os.MkdirAll(vdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gm := "module " + hostPath + "\n\ngo 1.27\n"
+	if err := os.WriteFile(filepath.Join(vdir, "list"), []byte("v0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vdir, "v0.1.0.info"), []byte(`{"Version":"v0.1.0","Time":"2025-01-02T00:00:00Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vdir, "v0.1.0.mod"), []byte(gm), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zf, err := os.Create(filepath.Join(vdir, "v0.1.0.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	for name, body := range map[string]string{
+		hostPath + "@v0.1.0/go.mod": gm,
+		hostPath + "@v0.1.0/h.go":   "package original\n",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	origMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPROXY", "file:///"+strings.TrimPrefix(filepath.ToSlash(proxy), "/"))
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GONOSUMDB", "*")
+	t.Setenv("GOMODCACHE", t.TempDir())
+	res, err := Run(t.Context(), Config{Dir: dir, CacheDir: t.TempDir(), Jobs: 1})
+	if err != nil {
+		t.Fatalf("Run failed under GOFLAGS=-mod=mod: %v", err)
+	}
+	if m := find(t, res, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("status=%s, want Killed", m.Status)
+	}
+	afterMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterMod) != string(origMod) {
+		t.Errorf("go.mod modified:\n%s\nwant:\n%s", afterMod, origMod)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.sum")); err == nil {
+		t.Error("go.sum was created")
+	}
+}
+
+// TestRuntimeCollisionWithReplacedModule covers Review 25 #8: a replaced module
+// at <main>/gomutatorrt that gains a root Go file after caching must stop both
+// warm and cold runs before reusing cached verdicts.
+func TestRuntimeCollisionWithReplacedModule(t *testing.T) {
+	endToEnd(t)
+	rtPath := "example.com/m/gomutatorrt"
+	dir := module(t, map[string]string{
+		"other/go.mod":     "module " + rtPath + "\n\ngo 1.27\n",
+		"other/sub/sub.go": "package sub\n",
+		"p/p.go":           "package p\n\nimport _ \"" + rtPath + "/sub\"\n\nfunc F(x int) bool { return x == 0 }\n",
+		"p/p_test.go":      "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) { t.Fatal(\"bad\") } }\n",
+	})
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n\ngo 1.27\n\nrequire "+rtPath+" v0.0.0\n\nreplace "+rtPath+" => ./other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	r1 := run(t, dir, func(c *Config) { c.CacheDir = cacheDir })
+	if m := find(t, r1, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Fatalf("r1 status=%s, want Killed", m.Status)
+	}
+	rootGo := filepath.Join(dir, "other", "root.go")
+	if err := os.WriteFile(rootGo, []byte("package different\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		noCache bool
+		cache   string
+	}{
+		{"warm_cache", false, cacheDir},
+		{"no_cache", true, t.TempDir()},
+	} {
+		_, err := Run(t.Context(), Config{Dir: dir, CacheDir: tc.cache, NoCache: tc.noCache, Jobs: 1})
+		if err == nil || !strings.Contains(err.Error(), rtPath+" already exists") {
+			t.Errorf("%s: err=%v, want runtime path collision error for %s", tc.name, err, rtPath)
+		}
+	}
+	if err := os.Remove(rootGo); err != nil {
+		t.Fatal(err)
+	}
+	r2 := run(t, dir, func(c *Config) { c.CacheDir = cacheDir })
+	if m := find(t, r2, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+		t.Errorf("after restore: status=%s, want Killed", m.Status)
 	}
 }
