@@ -186,7 +186,10 @@ func TestReadHash(t *testing.T) {
 // cache, GOROOT, the module cache, temporary files, the runtime's and the
 // workers' variables).
 func TestTestLogReads(t *testing.T) {
-	base := t.TempDir()
+	base := "/work-test"
+	if runtime.GOOS == "windows" {
+		base = `Z:\work-test`
+	}
 	root := filepath.Join(base, "work", "m")
 	gotmp := filepath.Join(base, "gotmp")
 	goroot := filepath.Join(base, "goroot")
