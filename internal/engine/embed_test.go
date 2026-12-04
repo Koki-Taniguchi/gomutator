@@ -110,6 +110,40 @@ func TestChild(t *testing.T) {
 }
 `,
 		}, []string{"./lib", "./p"}, "example.com/m/app: the //go:embed pattern *.go takes in app/0!gomutator_sys.go, which gomutator adds for the runs: a process the tests start that builds it would not find embedded what go test embeds;"},
+		// Review 25 #6: tag-gated //go:embed in a file excluded from the parent build.
+		{"tag_gated_child_command_embeds_go", map[string]string{
+			"lib/f.go": lib,
+			"app/main.go": `package main
+
+import "example.com/m/lib"
+
+func main() {
+	_ = lib.F(1)
+}
+`,
+			"app/alt.go": `//go:build alt
+
+package main
+
+import "embed"
+
+//go:embed *.go
+var src embed.FS
+`,
+			"p/p_test.go": `package p
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestChild(t *testing.T) {
+	if out, err := exec.Command("go", "run", "-tags=alt", "../app").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+`,
+		}, []string{"./lib", "./p"}, "app/alt.go: the //go:embed pattern *.go takes in app/0!gomutator_sys.go, which gomutator adds for the runs: a process the tests start with other build tags would not find embedded what go test embeds;"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := module(t, tc.files)
@@ -237,6 +271,26 @@ func TestEmbedPattern(t *testing.T) {
 	} {
 		if got := embedPattern(strings.Fields(c.patterns), c.file); got != c.want {
 			t.Errorf("embedPattern(%q, %q) = %q, want %q", c.patterns, c.file, got, c.want)
+		}
+	}
+}
+
+func TestEmbedMatches(t *testing.T) {
+	for _, c := range []struct {
+		pat, file string
+		want      bool
+	}{
+		{"*.go", "0!gomutator_sys.go", true},
+		{"main.go", "0!gomutator_sys.go", false},
+		{".", "0!gomutator_sys.go", true},
+		{".", "_gomutatorhost/host.go", false},
+		{"all:.", "_gomutatorhost/host.go", true},
+		{"sub", "sub/0!gomutator_sys.go", true},
+		{"sub", "sub/_gomutatorhost/host.go", false},
+		{"all:sub", "sub/_gomutatorhost/host.go", true},
+	} {
+		if got := embedMatches(c.pat, c.file); got != c.want {
+			t.Errorf("embedMatches(%q, %q) = %v, want %v", c.pat, c.file, got, c.want)
 		}
 	}
 }

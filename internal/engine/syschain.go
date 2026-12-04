@@ -62,7 +62,10 @@ func (e *engine) alwaysSys(ip string) bool {
 }
 
 // chained reports whether a file of p that every build has imports a
-// package that depends on syscall in every build (alwaysSys).
+// package that depends on syscall in every build (alwaysSys). Only imports of
+// syscall, standard-library packages, or packages in the same module as p are
+// followed: a child running with -modfile can redirect an external module's
+// import path to a different directory without syscall (Codex review 25, 5).
 func (e *engine) chained(p *listPkg) bool {
 	fset := token.NewFileSet()
 	for _, n := range p.GoFiles {
@@ -84,6 +87,16 @@ func (e *engine) chained(p *listPkg) bool {
 			}
 			if m, ok := p.ImportMap[path]; ok { // a vendored package
 				path = m
+			}
+			if path != "syscall" {
+				q := e.listed[path]
+				if q == nil {
+					continue
+				}
+				sameMod := p.Module != nil && q.Module != nil && q.Module.Path == p.Module.Path
+				if !q.Standard && !sameMod {
+					continue
+				}
 			}
 			if e.alwaysSys(path) {
 				return true

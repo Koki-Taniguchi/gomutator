@@ -70,6 +70,10 @@ func TestFileConstraint(t *testing.T) {
 		{"a_linux_x_test.go", "", ""},
 		{"a_amd64_linux_test.go", "", "linux"},
 		{"a_test_linux.go", "", "linux"},
+		// Leading UTF-8 BOM at offset 0 is stripped once, matching go/build (Codex review 25, 4).
+		{"a_test.go", "\xEF\xBB\xBF//go:build custom\n\n", "custom"},
+		{"a_test.go", "\xEF\xBB\xBF// +build custom\n\n", "custom"},
+		{"a_test.go", "\xEF\xBB\xBF\xEF\xBB\xBF//go:build custom\n\n", ""},
 	} {
 		x, err := fileConstraint(c.name, []byte(c.head+"package p\n\n//go:build after\n"))
 		if err != nil {
@@ -96,7 +100,7 @@ func TestFileConstraint(t *testing.T) {
 // review 24, 14: a // +build line counts only before a blank line that
 // comes before the package clause.
 func TestFileConstraintAsGoBuild(t *testing.T) {
-	starts := []string{"", "// Copyright.\n", "// Copyright.\n\n", "\n\n", "/* a block */\n", "/*\na block\n// +build never\n//go:build never\n*/\n", "/* a */ // b\n\n"}
+	starts := []string{"", "\xEF\xBB\xBF", "\xEF\xBB\xBF\xEF\xBB\xBF", "// Copyright.\n", "// Copyright.\n\n", "\n\n", "/* a block */\n", "/*\na block\n// +build never\n//go:build never\n*/\n", "/* a */ // b\n\n"}
 	lines := []string{
 		"", "//go:build a", "// +build a", "//+build a", "// +build a b\n// +build linux", "// +build a,b !linux", "//go:build a\n// +build b", "// +build b\n//go:build a",
 		"//go:build a && !b || windows", "//  go:build a", "//go:buildx a", "//go:build", "// +build", "// +build a\n\n// +build b", "  // +build a", "\t//go:build b",

@@ -381,6 +381,8 @@ func TestGivesSys(t *testing.T) {
 		"nearTagged/a.go":   "//go:build custom\n\n" + imp("m/direct"),
 		"vendored/a.go":     imp("x/sys"),
 		"vendor/x/sys/a.go": imp("syscall"),
+		"ext/a.go":          imp("other/sys"),
+		"other/sys/a.go":    imp("syscall"),
 		"pure/a.go":         imp("errors"),
 		"broken/a.go":       "package p\n\nimport _ \"syscall\n",
 		"twice/a.go":        "//go:build a\n//go:build b\n\n" + imp("syscall"), // the go command refuses the file
@@ -393,15 +395,21 @@ func TestGivesSys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	mod := &listModule{Path: "m", Dir: dir, Main: true}
+	otherMod := &listModule{Path: "other", Dir: filepath.Join(dir, "other")}
 	row := func(ip string, goFiles ...string) *listPkg {
-		return &listPkg{ImportPath: ip, Name: "p", Dir: filepath.Join(dir, strings.TrimPrefix(ip, "m/")), GoFiles: goFiles, Deps: []string{"errors", "syscall"}}
+		return &listPkg{ImportPath: ip, Name: "p", Dir: filepath.Join(dir, strings.TrimPrefix(ip, "m/")), GoFiles: goFiles, Deps: []string{"errors", "syscall"}, Module: mod}
 	}
 	rows := []*listPkg{
 		row("m/direct", "a.go", "b.go"), row("m/tagged", "a.go"), row("m/plus", "a.go"), row("m/doc", "a.go"), row("m/named", "a_linux.go", "a_arm64.go"),
-		{ImportPath: "m/cgo", Name: "p", Dir: filepath.Join(dir, "cgo"), CgoFiles: []string{"a.go"}, Deps: []string{"syscall"}},
+		{ImportPath: "m/cgo", Name: "p", Dir: filepath.Join(dir, "cgo"), CgoFiles: []string{"a.go"}, Deps: []string{"syscall"}, Module: mod},
 		row("m/mixed", "a.go", "b.go"), row("m/far", "a.go"), row("m/near", "a.go"), row("m/farTagged", "a.go"), row("m/nearTagged", "a.go"),
-		row("m/vendored", "a.go"), row("m/vendor/x/sys", "a.go"), row("m/broken", "a.go"), row("m/twice", "a.go"),
-		{ImportPath: "m/pure", Name: "p", Dir: filepath.Join(dir, "pure"), GoFiles: []string{"a.go"}, Deps: []string{"errors"}},
+		row("m/vendored", "a.go"),
+		{ImportPath: "m/vendor/x/sys", Name: "p", Dir: filepath.Join(dir, "vendor/x/sys"), GoFiles: []string{"a.go"}, Deps: []string{"syscall"}},
+		row("m/ext", "a.go"),
+		{ImportPath: "other/sys", Name: "p", Dir: filepath.Join(dir, "other/sys"), GoFiles: []string{"a.go"}, Deps: []string{"syscall"}, Module: otherMod},
+		row("m/broken", "a.go"), row("m/twice", "a.go"),
+		{ImportPath: "m/pure", Name: "p", Dir: filepath.Join(dir, "pure"), GoFiles: []string{"a.go"}, Deps: []string{"errors"}, Module: mod},
 	}
 	e := &engine{listed: map[string]*listPkg{}}
 	for _, p := range rows {
@@ -410,7 +418,7 @@ func TestGivesSys(t *testing.T) {
 	e.listed["m/vendored"].ImportMap = map[string]string{"x/sys": "m/vendor/x/sys"}
 	for ip, want := range map[string]bool{
 		"m/direct": true, "m/tagged": false, "m/plus": false, "m/doc": true, "m/named": false, "m/cgo": false, "m/mixed": true,
-		"m/far": true, "m/near": true, "m/farTagged": false, "m/nearTagged": false, "m/vendored": true, "m/pure": false, "m/broken": false, "m/twice": false,
+		"m/far": true, "m/near": true, "m/farTagged": false, "m/nearTagged": false, "m/vendored": false, "m/ext": false, "m/pure": false, "m/broken": false, "m/twice": false,
 		"m/unlisted": false,
 	} {
 		p := e.listed[ip]
@@ -452,7 +460,7 @@ func TestStandardLibraryGivesSys(t *testing.T) {
 	e.root = t.TempDir()
 	want := map[string]bool{"fmt": true, "os": true, "os/exec": true, "time": true, "net/http": true, "io/fs": true, "log": true, "testing": true, "flag": true,
 		"strings": false, "errors": false, "sync": false, "bytes": false, "strconv": false, "sort": false, "math": false, "unicode/utf8": false}
-	list, err := e.goList(t.Context(), append([]string{"-deps", "-json=ImportPath,Dir,GoFiles,ImportMap,Deps"}, slices.Sorted(maps.Keys(want))...)...)
+	list, err := e.goList(t.Context(), append([]string{"-deps", "-json=ImportPath,Dir,GoFiles,ImportMap,Deps,Standard,Module"}, slices.Sorted(maps.Keys(want))...)...)
 	if err != nil {
 		t.Skip(err)
 	}

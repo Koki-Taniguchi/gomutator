@@ -37,6 +37,9 @@ func set(names ...string) map[string]bool {
 // the //go:build line, anywhere before the first text that is no comment
 // and outside a /* */ comment. Two such lines are an error.
 func fileHeader(content []byte) (plus []byte, goBuild string, err error) {
+	// Match go/build/read.go: strip a single UTF-8 BOM at offset 0 so a
+	// leading //go:build or // +build line is recognized as a comment.
+	content = bytes.TrimPrefix(content, []byte{0xEF, 0xBB, 0xBF})
 	end := 0
 	p := content
 	ended := false       // a line that is neither blank nor a // comment was seen

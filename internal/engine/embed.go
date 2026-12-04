@@ -1,11 +1,17 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -50,12 +56,13 @@ func (e *engine) ownEmbedded(ctx context.Context) error {
 		}
 	}
 	wide := slices.ContainsFunc(e.order, func(ip string) bool { return e.pkgs[ip].commands })
+	var wideDirs []string
 	if wide {
-		dirs := e.overlayDirs()
-		if len(dirs) > 0 {
+		wideDirs = e.overlayDirs()
+		if len(wideDirs) > 0 {
 			// Without the overlay, whose directories need not all be there;
 			// -find: the patterns are read from the files, no import is.
-			list, err := e.goList(ctx, append(tags("-find", "-json=ImportPath,Dir,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns"), dirs...)...)
+			list, err := e.goList(ctx, append(tags("-find", "-json=ImportPath,Dir,EmbedPatterns,TestEmbedPatterns,XTestEmbedPatterns"), wideDirs...)...)
 			if err != nil {
 				return err
 			}
@@ -66,65 +73,228 @@ func (e *engine) ownEmbedded(ctx context.Context) error {
 			}
 		}
 	}
-	if len(ask) == 0 {
-		return nil
-	}
-	dirs := make([]string, 0, len(ask))
-	for d := range ask {
-		dirs = append(dirs, d)
-	}
-	slices.Sort(dirs)
-	list, err := e.goList(ctx, append(tags("-overlay="+filepath.Join(e.cache, "overlay.json"), "-test", "-json=ImportPath,Dir,GoFiles,ForTest,"+embedFields), dirs...)...)
-	if err != nil {
-		return err
-	}
-	for _, p := range list {
-		if p.ForTest != "" || p.testMain() { // the rows of the test binaries
-			continue
+	if len(ask) > 0 {
+		dirs := make([]string, 0, len(ask))
+		for d := range ask {
+			dirs = append(dirs, d)
 		}
-		d := e.pkgs[p.ImportPath]
-		if d == nil && !wide {
-			continue
+		slices.Sort(dirs)
+		list, err := e.goList(ctx, append(tags("-overlay="+filepath.Join(e.cache, "overlay.json"), "-test", "-json=ImportPath,Dir,GoFiles,ForTest,"+embedFields), dirs...)...)
+		if err != nil {
+			return err
 		}
-		before := [3][]string{}
-		if d != nil {
-			before = [3][]string{d.list.EmbedFiles, d.list.TestEmbedFiles, d.list.XTestEmbedFiles}
-		}
-		for i, k := range []struct{ patterns, files []string }{
-			{p.EmbedPatterns, p.EmbedFiles},
-			{p.TestEmbedPatterns, p.TestEmbedFiles},
-			{p.XTestEmbedPatterns, p.XTestEmbedFiles},
-		} {
-			if !wide && len(before[i]) == 0 {
-				continue // the tests of a package that is only a dependency are not built
-			}
-			var ours []string
-			for _, f := range k.files {
-				if e.overlay[filepath.Join(p.Dir, filepath.FromSlash(f))] != "" {
-					ours = append(ours, f)
-				}
-			}
-			if len(ours) == 0 {
+		for _, p := range list {
+			if p.ForTest != "" || p.testMain() { // the rows of the test binaries
 				continue
 			}
-			file := filepath.Join(p.Dir, filepath.FromSlash(ours[0]))
-			what := "which gomutator adds for the runs"
-			if fileExists(file) {
-				what = "which the runs build from gomutator's instrumented copy"
+			d := e.pkgs[p.ImportPath]
+			if d == nil && !wide {
+				continue
 			}
-			more := ""
-			if len(ours) > 1 {
-				more = fmt.Sprintf(" (and %d more)", len(ours)-1)
+			before := [3][]string{}
+			if d != nil {
+				before = [3][]string{d.list.EmbedFiles, d.list.TestEmbedFiles, d.list.XTestEmbedFiles}
 			}
-			who, advice := "the tests", ", or leave the package out of the run"
-			if d == nil || len(before[i]) == 0 {
-				who, advice = "a process the tests start that builds it", ""
+			for i, k := range []struct{ patterns, files []string }{
+				{p.EmbedPatterns, p.EmbedFiles},
+				{p.TestEmbedPatterns, p.TestEmbedFiles},
+				{p.XTestEmbedPatterns, p.XTestEmbedFiles},
+			} {
+				if !wide && len(before[i]) == 0 {
+					continue // the tests of a package that is only a dependency are not built
+				}
+				var ours []string
+				for _, f := range k.files {
+					if e.overlay[filepath.Join(p.Dir, filepath.FromSlash(f))] != "" {
+						ours = append(ours, f)
+					}
+				}
+				if len(ours) == 0 {
+					continue
+				}
+				file := filepath.Join(p.Dir, filepath.FromSlash(ours[0]))
+				what := "which gomutator adds for the runs"
+				if fileExists(file) {
+					what = "which the runs build from gomutator's instrumented copy"
+				}
+				more := ""
+				if len(ours) > 1 {
+					more = fmt.Sprintf(" (and %d more)", len(ours)-1)
+				}
+				who, advice := "the tests", ", or leave the package out of the run"
+				if d == nil || len(before[i]) == 0 {
+					who, advice = "a process the tests start that builds it", ""
+				}
+				return fmt.Errorf("%s: the //go:embed pattern %s takes in %s, %s%s: %s would not find embedded what go test embeds; name the files to embed in the pattern%s",
+					p.ImportPath, embedPattern(k.patterns, ours[0]), e.rel(file), what, more, who, advice)
 			}
-			return fmt.Errorf("%s: the //go:embed pattern %s takes in %s, %s%s: %s would not find embedded what go test embeds; name the files to embed in the pattern%s",
-				p.ImportPath, embedPattern(k.patterns, ours[0]), e.rel(file), what, more, who, advice)
+		}
+	}
+	if wide && len(wideDirs) > 0 {
+		if err := e.checkIgnoredEmbeds(wideDirs); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// checkIgnoredEmbeds scans //go:embed directives in Go files of wideDirs
+// (including files left out of the parent build by build tags or OS/arch
+// suffixes) so a child running with other tags cannot silently embed a file
+// gomutator added or replaced in the overlay (Codex review 25, 6).
+func (e *engine) checkIgnoredEmbeds(dirs []string) error {
+	fset := token.NewFileSet()
+	for _, dir := range dirs {
+		var relOverlay []string
+		for file := range e.overlay {
+			rel, err := filepath.Rel(dir, file)
+			if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+				continue
+			}
+			// Go's //go:embed never crosses into a nested module.
+			crossed := false
+			for sub := filepath.Dir(file); sub != dir && sub != filepath.Dir(sub); sub = filepath.Dir(sub) {
+				if fileExists(filepath.Join(sub, "go.mod")) {
+					crossed = true
+					break
+				}
+			}
+			if !crossed {
+				relOverlay = append(relOverlay, filepath.ToSlash(rel))
+			}
+		}
+		if len(relOverlay) == 0 {
+			continue
+		}
+		slices.Sort(relOverlay)
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, de := range ents {
+			if de.IsDir() || !strings.HasSuffix(de.Name(), ".go") {
+				continue
+			}
+			fp := filepath.Join(dir, de.Name())
+			src, err := os.ReadFile(fp)
+			if err != nil || !bytes.Contains(src, []byte("//go:embed")) {
+				continue
+			}
+			f, err := parser.ParseFile(fset, fp, src, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil || !importsEmbed(f) {
+				continue
+			}
+			for _, cg := range f.Comments {
+				for _, cm := range cg.List {
+					rest, ok := strings.CutPrefix(cm.Text, "//go:embed")
+					if !ok || (len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t') {
+						continue
+					}
+					for _, pat := range parseEmbedLine(rest) {
+						for _, rel := range relOverlay {
+							if embedMatches(pat, rel) {
+								full := filepath.Join(dir, filepath.FromSlash(rel))
+								what := "which gomutator adds for the runs"
+								if fileExists(full) {
+									what = "which the runs build from gomutator's instrumented copy"
+								}
+								return fmt.Errorf("%s: the //go:embed pattern %s takes in %s, %s: a process the tests start with other build tags would not find embedded what go test embeds; name the files to embed in the pattern",
+									e.rel(fp), pat, e.rel(full), what)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// importsEmbed reports whether f imports the standard "embed" package.
+func importsEmbed(f *ast.File) bool {
+	for _, spec := range f.Imports {
+		if p, err := strconv.Unquote(spec.Path.Value); err == nil && p == "embed" {
+			return true
+		}
+	}
+	return false
+}
+
+// parseEmbedLine extracts the whitespace-separated (optionally quoted)
+// patterns after "//go:embed" as go/build does.
+func parseEmbedLine(s string) []string {
+	var out []string
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t\r")
+		if s == "" {
+			break
+		}
+		if s[0] == '"' || s[0] == '`' {
+			q := s[0]
+			i := 1
+			for i < len(s) {
+				if s[i] == '\\' && q == '"' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			if u, err := strconv.Unquote(s[:i]); err == nil {
+				out = append(out, u)
+			}
+			s = s[i:]
+			continue
+		}
+		i := strings.IndexAny(s, " \t\r")
+		if i < 0 {
+			out = append(out, s)
+			break
+		}
+		out = append(out, s[:i])
+		s = s[i:]
+	}
+	return out
+}
+
+// embedMatches reports whether //go:embed pattern pat matches slash-separated
+// path file, respecting the dot/underscore skip rule when "all:" is absent.
+func embedMatches(pat, file string) bool {
+	all := strings.HasPrefix(pat, "all:")
+	glob := path.Clean(strings.TrimPrefix(pat, "all:"))
+	if glob == "." {
+		if !all {
+			for seg := range strings.SplitSeq(file, "/") {
+				if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "_") {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	for p := file; p != "."; p = path.Dir(p) {
+		ok, err := path.Match(glob, p)
+		if err != nil || !ok {
+			continue
+		}
+		if !all {
+			// Without "all:", Go skips files/directories starting with '.' or
+			// '_' when walking inside a matched directory.
+			if p != file {
+				rest := strings.TrimPrefix(file, p+"/")
+				for seg := range strings.SplitSeq(rest, "/") {
+					if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "_") {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // overlayDirs returns the directories whose packages can embed a file of
