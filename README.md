@@ -298,6 +298,8 @@ what `golang.org/x/tools/go/packages` does internally.
 
 ## Limitations
 
+- Supported platforms: **Linux (Ubuntu), macOS, and Windows**. Other Unix
+  systems (such as FreeBSD/OpenBSD/NetBSD) are not supported targets.
 - The tested binary and gomutator must use the same Go toolchain version.
 - Packages with cgo files are not mutated, nor are packages with a Go file
   that is embedded (`//go:embed`): the overlay would change what is embedded.
@@ -317,11 +319,12 @@ what `golang.org/x/tools/go/packages` does internally.
   directory in the module's root. Name the files to embed in the pattern, or
   leave the package out of the run.
 - A command the tests build from the module with `go build` or `go run`
-  contains the mutants (the overlay is in `GOFLAGS`), and what it reaches
-  counts for the test that started it (a test binary that links no package
-  with mutants runs when the module's code in it imports `os/exec` or names
-  `os.StartProcess`). A binary built otherwise (a Makefile,
-  a container image) does not see them. Tests that run `go list` on the
+  (either by package path such as `go run ./cmd/tool` or by single `main`
+  file such as `go run ./cmd/tool/main.go`) contains the mutants (the
+  overlay is in `GOFLAGS`), and what it reaches counts for the test that
+  started it (a test binary that links no package with mutants runs when
+  the module's code in it imports `os/exec` or names `os.StartProcess`). A
+  binary built otherwise (a Makefile, a container image) does not see them. Tests that run `go list` on the
   module see the instrumented code too. A `go vet` they run on the packages
   of the run fails, and so does the vet of a `go test` they run on them: it
   cannot enter the directories of gomutator's packages, which only the
