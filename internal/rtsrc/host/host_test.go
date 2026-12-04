@@ -942,8 +942,9 @@ func TestFailedTestsRecorded(t *testing.T) {
 // ImageMark in mutant runs.
 func TestHostReplacedLiveFile(t *testing.T) {
 	dir := t.TempDir()
+	engine := "GOMUTATOR_ENGINE=" + strconv.Itoa(os.Getppid())
 	out := filepath.Join(dir, "dry.txt")
-	env := []string{"GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=" + out}
+	env := []string{engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=" + out}
 	start(t, env...)
 	again(t, env...)
 	if err := flush(out, false); err != nil {
@@ -954,7 +955,7 @@ func TestHostReplacedLiveFile(t *testing.T) {
 	}
 
 	entered := filepath.Join(dir, "entered.txt")
-	menv := []string{"GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_ENTERED=" + entered}
+	menv := []string{engine, "GOMUTATOR_ACTIVE=p/p.go#0", "GOMUTATOR_ENTERED=" + entered}
 	start(t, menv...)
 	again(t, menv...)
 	if got := read(t, entered); !strings.Contains(got, rt.ImageMark+"\n") {

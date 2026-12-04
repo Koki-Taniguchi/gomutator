@@ -29,10 +29,11 @@ const enginePid = 7
 
 var (
 	errInterrupted = fmt.Errorf("interrupted")
+	errExist       = fmt.Errorf("exist")
 	errFake        = fmt.Errorf("failed")
 )
 
-const fakeAppend, fakeTrunc = 0x10, 0x200
+const fakeAppend, fakeTrunc, fakeExcl = 0x10, 0x200, 0x400
 
 // give calls Sys as the instrumentation's call does, with functions of the
 // shapes of package syscall's (a file is its path).
@@ -56,7 +57,11 @@ func (s *fakeSys) give() {
 			case s.failOpen || flags&fakeAppend == 0 || perm != 0o644:
 				return "", errFake
 			}
-			if _, ok := s.files[p]; !ok || flags&fakeTrunc != 0 {
+			_, exists := s.files[p]
+			if flags&fakeExcl != 0 && exists {
+				return "", errExist
+			}
+			if !exists || flags&fakeTrunc != 0 {
 				s.files[p] = ""
 			}
 			return p, nil
@@ -71,7 +76,8 @@ func (s *fakeSys) give() {
 			s.files[p] += string(b)
 			return len(b), nil
 		},
-		fakeAppend, fakeTrunc, errInterrupted,
+		func(string) error { return nil },
+		fakeAppend, fakeTrunc, fakeExcl, errInterrupted, errExist,
 	)
 }
 
@@ -93,8 +99,14 @@ func TestConfigure(t *testing.T) {
 	}
 	s.give()
 	s.give() // once
-	if !Dry() || DryChild() || IsChild() || TestLog() != "/log" || len(s.files) != 0 {
-		t.Errorf("dry run: Dry %v, DryChild %v, IsChild %v, test log %q, files %v", Dry(), DryChild(), IsChild(), TestLog(), s.files)
+	if !Dry() || DryChild() || IsChild() || Replaced() || TestLog() != "/log" || len(s.files) != 1 || s.files["/out/dry.txt.live"] != "" {
+		t.Errorf("dry run: Dry %v, DryChild %v, IsChild %v, Replaced %v, test log %q, files %v", Dry(), DryChild(), IsChild(), Replaced(), TestLog(), s.files)
+	}
+	// A replacement image in the same PID finds Live() already present in Sys.
+	Reset([]string{engine, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT=/out/dry.txt"}, []string{"p.test"})
+	s.give()
+	if !Replaced() {
+		t.Errorf("replacement image in dry run: Replaced() = false, want true")
 	}
 
 	// A process the tests started, known by its parent, which is not the

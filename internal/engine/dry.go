@@ -379,20 +379,31 @@ func (e *engine) runDry(ctx context.Context, ip, bin string, names []string, wor
 		// The tests the host recorded as failed when they ended, where its
 		// records are whole: the output's names can be lines a test (or
 		// TestMain) printed. An example fails after it returned, by its
-		// output, which the host does not see: those names stay the
-		// output's, of the binary's examples alone.
+		// output, which the host does not see: when no normal test failed,
+		// those output Example names are reported as failing; when normal
+		// tests already failed, any Example names from stdout are listed
+		// separately as unconfirmed candidates (Codex review 25, 12).
+		var exampleCand []string
 		if names, whole := failedInDry(out); whole {
 			for _, n := range r.failed {
 				if strings.HasPrefix(n, "Example") && !slices.Contains(names, n) {
-					names = append(names, n)
+					exampleCand = append(exampleCand, n)
 				}
 			}
-			r.failed = names
+			if len(names) == 0 && len(exampleCand) > 0 {
+				r.failed = exampleCand
+				exampleCand = nil
+			} else {
+				r.failed = names
+			}
 			r.selectedOnly(own)
 		}
 		failing := ""
 		if len(r.failed) > 0 {
 			failing = "; failing tests: " + strings.Join(r.failed, ", ")
+		}
+		if len(exampleCand) > 0 {
+			failing += "\npossible failing examples (from output): " + strings.Join(exampleCand, ", ")
 		}
 		return nil, fmt.Errorf("%s: %w (exit %d)%s\n%s", ip, ErrBaseline, r.exit, failing, r.tail())
 	}

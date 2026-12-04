@@ -175,12 +175,12 @@ func call(f func()) { f() }
 `)
 	for _, want := range []string{
 		"func TestStatement(t *testing.T) {_gmrt.Enter(t); defer _gmrt.Recover(t, _gmrt.Runner());  _gmrt.Pause(t); t.Parallel(); _gmrt.Enter(t) }",
-		"pause := _gmrt.ParFunc(t.Parallel, t); pause() }",
-		"call(_gmrt.ParFunc(t.Parallel, t)) }",
+		"pause := t.Parallel; pause() }",
+		"call(t.Parallel) }",
 		"defer _gmrt.ParFunc(t.Parallel, t)() }",
 		"_gmrt.ParMethod((*testing.T).Parallel)(t) }",
-		"f := _gmrt.ParMethod((*testing.T).Parallel); f(t) }",
-		"g := _gmrt.ParFunc(u.Parallel, u); g() }",
+		"f := (*testing.T).Parallel; f(t) }",
+		"g := u.Parallel; g() }",
 		"\tpar.Parallel()\n\tc := cfg{}\n\tc.Parallel = true\n\tfunc(t cfg) { t.Parallel = !t.Parallel }(c)\n\to := other{}\n\t_gmrt.Pause(o); o.Parallel(); _gmrt.Enter(o)\n\th := o.Parallel\n\th()\n",
 	} {
 		if !strings.Contains(string(res.Out), want) {

@@ -120,23 +120,23 @@ func install() {
 			return nil, false
 		}
 		return func(b []byte) bool { _, err := f.Write(b); return err == nil }, true
+	}, func(path string) bool {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_ = f.Close() // made: nothing is written to it
+			return false
+		}
+		return os.IsExist(err)
 	})
 	if p := rt.TestLog(); p != "" {
 		testLogPath = p
 	} else if a := rt.Args(); len(a) > 0 { // a process can be started with none
 		testLogPath = testLogFromArgs(a[1:])
 	}
-	// The first program of a process the engine started makes the file;
-	// one that finds it there took the place of another (syscall.Exec, of
-	// this binary too), whose records and test log went with it.
-	if p := rt.Live(); p != "" {
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
-			_ = f.Close() // made: nothing is written to it
-		} else if os.IsExist(err) {
-			replaced = true
-			rt.Note(rt.ImageMark + "\n") // outside the dry run, whose records say it (flush)
-		}
-	}
+	// The first program of a process the engine started makes Live() in SysWith;
+	// one that finds it there took the place of another (syscall.Exec, including
+	// before host.install), whose records and test log went with it.
+	replaced = rt.Replaced()
 	if rt.Dry() {
 		order = append(order, "")
 		recs[""] = nil

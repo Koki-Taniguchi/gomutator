@@ -192,6 +192,7 @@ func Reset(env, arg []string) {
 	notes.Store(0)
 	sys.Store(nil)
 	child.Store(false)
+	replaced.Store(false)
 	host.Store(nil)
 	enteredOut.Store(nil)
 	childOut.Store(nil)
@@ -263,6 +264,13 @@ func Dry() bool { return conf().dry }
 // child is set by Sys in a process the tests started.
 var child atomic.Bool
 
+// replaced is set by Sys when the process's Live file already existed: another
+// image ran in this PID before syscall.Exec (Codex review 25, 2).
+var replaced atomic.Bool
+
+// Replaced reports whether another image already created Live() in this PID.
+func Replaced() bool { return replaced.Load() }
+
 // DryChild reports whether the process is one the tests of the dry run
 // started: its records go to a file of its own as they happen, or nowhere.
 func DryChild() bool { return conf().dry && child.Load() }
@@ -279,7 +287,7 @@ func IsChild() bool { return conf().entered != "" && child.Load() }
 func Live() string {
 	c := conf()
 	switch {
-	case child.Load():
+	case c.engine == 0 || child.Load():
 	case c.dry && c.out != "":
 		return c.out + ".live"
 	case c.entered != "":
@@ -356,7 +364,8 @@ type system struct {
 // call initializes a variable the instrumentation declares before any other
 // of the package.
 func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string) error,
-	open func(string, int, uint32) (FD, error), write func(FD, []byte) (int, error), flags, trunc int, eintr error) bool {
+	open func(string, int, uint32) (FD, error), write func(FD, []byte) (int, error), closeFd func(FD) error,
+	flags, trunc, excl int, eintr, eexist error) bool {
 	if sys.Load() != nil {
 		return true
 	}
@@ -383,13 +392,27 @@ func Sys[FD any](getpid, getppid func() int, exit func(int), unlink func(string)
 				}
 			}, true
 		}
+	}, func(path string) bool {
+		for {
+			fd, err := open(path, flags|excl, 0o644)
+			if err == eintr {
+				continue
+			}
+			if err == nil {
+				_ = closeFd(fd)
+				return false
+			}
+			return err == eexist
+		}
 	})
 }
 
 // SysWith is Sys with open as a function that returns one that appends to
 // the file at path (created, and first emptied if empty) and reports whether
-// it wrote all it was given: for the host, which has package os.
-func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) error, open func(path string, empty bool) (func([]byte) bool, bool)) bool {
+// it wrote all it was given, and excl which atomically creates path and
+// reports whether it already existed: for the host, which has package os.
+func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) error,
+	open func(path string, empty bool) (func([]byte) bool, bool), excl func(path string) bool) bool {
 	if sys.Load() != nil {
 		return true
 	}
@@ -415,6 +438,12 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 	// for the test binary alone (the hit limit, the test log) are not its.
 	started := c.engine != 0 && int64(getppid()) != c.engine
 	child.Store(started)
+	// Create or check the live marker as early as the first Sys call so an
+	// init() that calls syscall.Exec before host.install() still leaves the
+	// marker for the replacement image (Codex review 25, 2).
+	if p := Live(); p != "" && excl != nil && excl(p) {
+		replaced.Store(true)
+	}
 	sys.Store(&system{exit: exit, unlink: unlink}) // before the writers, whose users do not take mu
 	switch {
 	case c.dry && started:
@@ -448,6 +477,9 @@ func SysWith(getpid, getppid func() int, exit func(int), unlink func(string) err
 		}
 		if started {
 			pending = append([]string{ChildMark + "\n"}, pending...)
+		}
+		if replaced.Load() {
+			pending = append([]string{ImageMark + "\n"}, pending...)
 		}
 		for _, s := range pending {
 			notes.Add(1)

@@ -269,23 +269,21 @@ func InstrumentTestFile(fset *token.FileSet, rel string, src []byte, f *ast.File
 			later[n.Call] = true
 		case *ast.GoStmt:
 			later[n.Call] = true
-		case *ast.SelectorExpr:
-			// t.Parallel anywhere else than in a statement of its own (a
-			// method value: pause := t.Parallel, defer t.Parallel()) and the
-			// method expression (*testing.T).Parallel: the runtime's
-			// wrappers pause and enter the test around the call.
-			if n.Sel.Name != "Parallel" || paused[n] {
-				break
-			}
-			if p, ok := n.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "T" {
-				add(off(n.Pos()), rt+".ParMethod(")
-				add(off(n.End()), ")")
-			} else if x, ok := n.X.(*ast.Ident); ok && isT(x, tt) {
-				add(off(n.Pos()), rt+".ParFunc(")
-				add(off(n.End()), ", "+x.Name+")")
-			}
 		case *ast.CallExpr:
 			fun := ast.Unparen(n.Fun)
+			// Only wrap t.Parallel / (*testing.T).Parallel at direct call sites
+			// (e.g. defer t.Parallel(), (*testing.T).Parallel(t)) where no code
+			// can inspect the function value via reflect / runtime.FuncForPC
+			// (Codex review 25, 7).
+			if sel, ok := fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Parallel" && !paused[sel] {
+				if p, ok := sel.X.(*ast.ParenExpr); ok && tt.ptr(p.X) == "T" && len(n.Args) == 1 {
+					add(off(sel.Pos()), rt+".ParMethod(")
+					add(off(sel.End()), ")")
+				} else if x, ok := sel.X.(*ast.Ident); ok && isT(x, tt) && len(n.Args) == 0 {
+					add(off(sel.Pos()), rt+".ParFunc(")
+					add(off(sel.End()), ", "+x.Name+")")
+				}
+			}
 			exit, run := false, ""
 			switch fun := fun.(type) {
 			case *ast.Ident:

@@ -288,8 +288,8 @@ func Instrument(pkg *Package, opts *Options) (files []*FileResult, decls, sys []
 // would be the package's own if it declares one, in its test files too,
 // and the call would run the package's code.
 func sysCall(rt, sys string) string {
-	return rt + ".Sys(" + sys + ".Getpid, " + sys + ".Getppid, " + sys + ".Exit, " + sys + ".Unlink, " + sys + ".Open, " + sys + ".Write, " +
-		sys + ".O_WRONLY|" + sys + ".O_CREAT|" + sys + ".O_APPEND|" + sys + ".O_CLOEXEC, " + sys + ".O_TRUNC, " + sys + ".EINTR)"
+	return rt + ".Sys(" + sys + ".Getpid, " + sys + ".Getppid, " + sys + ".Exit, " + sys + ".Unlink, " + sys + ".Open, " + sys + ".Write, " + sys + ".Close, " +
+		sys + ".O_WRONLY|" + sys + ".O_CREAT|" + sys + ".O_APPEND|" + sys + ".O_CLOEXEC, " + sys + ".O_TRUNC, " + sys + ".O_EXCL, " + sys + ".EINTR, " + sys + ".EEXIST)"
 }
 
 // MayEmit reports whether the code the instrumentation adds to a package's

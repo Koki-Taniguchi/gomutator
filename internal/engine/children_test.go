@@ -449,6 +449,53 @@ func TestExecSelf(t *testing.T) {
 	}
 }
 
+// TestPreHostInitExec covers Review 25 #2: when a dependency package's init()
+// runs before host.install() and replaces the process image via syscall.Exec
+// after checking a mutated function, creating Live() in SysWith ensures the
+// second image still detects the image replacement and reports Killed rather
+// than NoCoverage.
+func TestPreHostInitExec(t *testing.T) {
+	endToEnd(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("syscall.Exec is Unix-only")
+	}
+	dir := module(t, map[string]string{
+		"a/p.go": `package a
+
+import (
+	"os"
+	"syscall"
+)
+
+func F(x int) bool { return x == 0 }
+
+func init() {
+	switch os.Getenv("R25_AGAIN") {
+	case "1":
+		return
+	}
+	if F(1) {
+		os.Exit(1)
+	}
+	panic(syscall.Exec(os.Args[0], os.Args, append(os.Environ(), "R25_AGAIN=1")))
+}
+`,
+		"p/p.go":      "package p\n\nimport _ \"example.com/m/a\"\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n",
+	})
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	for _, step := range []string{"seed", "repeat"} {
+		r := run(t, dir, func(c *Config) {
+			c.CacheDir = cacheDir
+			c.Patterns = []string{"./a", "./p"}
+			c.ExcludeMutators = []string{"StringLiteral", "BlockStatement", "CallStatement", "ConditionalExpression", "BooleanLiteral", "NumberLiteral"}
+		})
+		if m := find(t, r, "F", "EqualityOperator", "x != 0"); m.Status != Killed {
+			t.Errorf("%s: status=%s, want Killed", step, m.Status)
+		}
+	}
+}
+
 // TestChildWithoutEnvStops covers Review 24 #10: when a test builds a command
 // that links an instrumented package calling Sys and runs it with cmd.Env
 // stripped of GOMUTATOR_* variables, the engine stops with a clear error
