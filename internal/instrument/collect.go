@@ -1426,6 +1426,28 @@ var (
 	}
 )
 
+// emptyArg reports whether e, given for a parameter of type param, is
+// written as the empty string or as a slice of no bytes: a constant "", nil,
+// []byte{}, []byte("").
+func (c *collector) emptyArg(e ast.Expr, param types.Type) bool {
+	if v := c.info.Types[e].Value; v != nil {
+		return v.Kind() == constant.String && constant.StringVal(v) == ""
+	}
+	if _, slice := param.Underlying().(*types.Slice); !slice {
+		return false // a nil function is none: strings.TrimFunc(s, nil) panics
+	}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		_, isNil := c.info.Uses[e].(*types.Nil)
+		return isNil
+	case *ast.CompositeLit:
+		return len(e.Elts) == 0
+	case *ast.CallExpr: // a conversion
+		return len(e.Args) == 1 && c.info.Types[e.Fun].IsType() && c.emptyArg(e.Args[0], param)
+	}
+	return false
+}
+
 func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 	if len(x.Args) == 1 {
 		if _, ok := c.info.TypeOf(x.Args[0]).(*types.Tuple); ok {
@@ -1486,10 +1508,14 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		}
 		name := f.Sel.Name
 		full := pn.Imported().Path() + "." + name
-		// strings.TrimPrefix(s, ""), TrimSuffix(s, "") and s are the same.
-		empty := len(x.Args) == 2 && c.info.Types[x.Args[1]].Value != nil && c.info.Types[x.Args[1]].Value.Kind() == constant.String &&
-			constant.StringVal(c.info.Types[x.Args[1]].Value) == ""
-		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim"))
+		// strings.TrimPrefix(s, ""), TrimSuffix(s, "") and s are the same,
+		// and so with the empty slice of bytes; no element is one of none,
+		// IndexAny(s, "") (Equivalent.lean: trim_empty_affix,
+		// trim_empty_cutset, index_any_empty). TestCallTablesSameProgram
+		// asks Go, for every function of the tables.
+		sig, _ := c.info.TypeOf(f).(*types.Signature)
+		empty := len(x.Args) == 2 && sig != nil && sig.Params().Len() == 2 && c.emptyArg(x.Args[1], sig.Params().At(1).Type())
+		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim") || strings.HasSuffix(name, "IndexAny"))
 		if to, ok := callSwaps[full]; ok && !same {
 			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", repl: c.calleeRepl(x, f.Sel, to), fun: id.Name + "." + to + ctargs, weak: true})
 			// slices.Min of an empty slice panics, with its own name.

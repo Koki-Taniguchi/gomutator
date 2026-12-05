@@ -26,7 +26,7 @@ mise x github:leanprover/lean4@4.36.0 -- lake build --wfail # with mise
 | `Score` | `score_eq_reach_mul_strength`, `detected_le_reached`, `reached_le_valid`, `passes_iff`, `passes_exact` | `report.Count`, `gate`, `percent` |
 | `Diff` | `touches_iff`, `added_line_touches` | `gitdiff.Parse`, `Changes.Touches` |
 | `Logical` | `probes_complete`, `right_drops_left` | `skLogical`, `inner`, `outer` |
-| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`, `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`, `zero_then_assign_needs_no_effect` | `same`, `zeroBefore`, `zeroElements`, `callSite` |
+| `Equivalent` | `logical_same`, `and_zero_assign`, `mul_zero_assign`, `zero_then_assign`, `empty_then_concat`, `lit_zero_elements`, `trim_empty_affix`, `trim_empty_cutset`, `index_any_empty`, `float_zero_then_add`, `slice_zero_elements`, `iface_zero_element`, `zero_then_assign_effect`, `logical_same_cond`, `zero_then_assign_needs_no_effect` | `same`, `zeroBefore`, `zeroElements`, `callSite`, `emptyArg`, `TestCallTablesSameProgram` |
 | `Impossible` | `window_take`, `apply_no_overlap`, `nameableSeen_eq`, `seen_lt_three`, `errLoop_lt_three` | `take`, `runJobs`, `InstrumentTestFile`, `nameable`, `fnValue`, `add` |
 
 ## Assumptions

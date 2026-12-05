@@ -118,7 +118,15 @@ theorem slice_zero_elements : ([0] : List Nat).length ≠ ([] : List Nat).length
 `strings.TrimPrefix(s, "")`, `TrimSuffix(s, "")` and `s` are the same, as
 are `HasPrefix(s, "")` and `HasSuffix(s, "")`, and `Trim(s, "")` and `s`:
 the swap and the call left out are not made for a constant empty second
-argument. Strings are lists of bytes here. -/
+argument. Nor is the swap of `IndexAny(s, "")` and `LastIndexAny(s, "")`:
+no element is one of none. Strings are lists of bytes here.
+
+The same holds of the swaps of `bytes` for a prefix or suffix written with
+no bytes (`nil`, `[]byte{}`, `[]byte("")`). That rests on Go beyond the
+lists: `b[0:]` and `b[:len(b)]` are `b`, nil where `b` is, which a test can
+tell from an empty slice. It is not so for every function (`bytes.Trim` and
+`TrimLeft` give nil for an empty slice that is not nil), so the Go test
+`TestCallTablesSameProgram` asks Go itself for each function of the tables. -/
 
 section Strings
 
@@ -146,6 +154,17 @@ theorem dropWhile_false (s : List α) : s.dropWhile (fun _ => false) = s := by
 
 theorem trim_empty_cutset (s : List α) : trim [] s = s := by
   simp [trim, dropWhile_false]
+
+/-- `IndexAny(s, chars)`: where the first element of `s` that is one of
+`chars` is, if any. -/
+def indexAny (chars s : List α) : Option Nat := s.findIdx? (· ∈ chars)
+
+/-- `LastIndexAny(s, chars)`: where the last one is. -/
+def lastIndexAny (chars s : List α) : Option Nat :=
+  (s.reverse.findIdx? (· ∈ chars)).map (s.length - 1 - ·)
+
+theorem index_any_empty (s : List α) : indexAny [] s = none ∧ lastIndexAny [] s = none := by
+  simp [indexAny, lastIndexAny]
 
 end Strings
 

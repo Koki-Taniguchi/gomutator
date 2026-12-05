@@ -9,9 +9,11 @@ import (
 	"go/types"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -59,6 +61,143 @@ func TestCallTablesInReadme(t *testing.T) {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.md's row of MethodExpression does not have, as the tables do:\n%s", want)
 		}
+	}
+}
+
+// TestCallTablesSameProgram asks Go itself, for every function of callSwaps
+// and callDrops and every value written in place of an argument after the
+// first, whether the mutant is the same program: the same result, a nil
+// slice for a nil one, whatever the other arguments tried. Where it is, no
+// mutant is written.
+func TestCallTablesSameProgram(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	// What is written for an argument, by its type, and what the other
+	// arguments are then given: each text written, alone, before and after
+	// another one and around it, which tells a prefix from a suffix and a
+	// first place from a last.
+	tried := map[string][]string{
+		"string": {`""`, `"a"`, `" a "`, `"aba"`},
+		"[]byte": {`nil`, `[]byte("")`, `[]byte{}`, `[]byte("a")`, `[]byte(" a ")`, `[]byte("aba")`},
+		"int":    {`0`, `1`, `2`},
+		"byte":   {`'a'`},
+	}
+	given := map[string][]string{"string": {`""`, `"b"`}, "[]byte": {`nil`, `[]byte{}`, `[]byte("b")`}, "int": tried["int"], "byte": tried["byte"]}
+	for _, s := range []string{"a", " a ", "aba"} {
+		for _, v := range []string{s, s + "b", "b" + s, s + "b" + s} {
+			given["string"] = append(given["string"], strconv.Quote(v))
+			given["[]byte"] = append(given["[]byte"], "[]byte("+strconv.Quote(v)+")")
+		}
+	}
+	type call struct {
+		orig, to   string // strings.TrimLeft(p0, ""), and TrimRight where there is a swap
+		swap, drop bool
+	}
+	var calls []call
+	var src, ask strings.Builder
+	pkgs := map[string]bool{}
+	names := slices.Collect(maps.Keys(callSwaps))
+	for full := range callDrops {
+		if _, ok := callSwaps[full]; !ok {
+			names = append(names, full)
+		}
+	}
+	slices.Sort(names)
+	for _, full := range names {
+		path, name, _ := strings.Cut(full, ".")
+		pkg, err := importer.Default().Import(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := pkg.Scope().Lookup(name).Type().(*types.Signature)
+		var params []string
+		for v := range sig.Params().Variables() {
+			params = append(params, types.TypeString(v.Type(), nil))
+		}
+		known := sig.TypeParams() == nil && !sig.Variadic()
+		for _, p := range params {
+			known = known && tried[p] != nil
+		}
+		if !known || len(params) < 2 {
+			continue // no argument to write a value for, or none of a type tried
+		}
+		pkgs[path] = true
+		res := types.TypeString(sig.Results().At(0).Type(), nil)
+		for j := 1; j < len(params); j++ {
+			for _, lit := range tried[params[j]] {
+				i := len(calls)
+				var decl, args, loops []string
+				for k, p := range params {
+					arg := "p" + strconv.Itoa(k)
+					if k == j {
+						args = append(args, lit)
+						continue
+					}
+					args = append(args, arg)
+					decl = append(decl, arg+" "+p)
+					loops = append(loops, "for _, "+arg+" := range []"+p+"{"+strings.Join(given[p], ", ")+"} {")
+				}
+				c := call{orig: full + "(" + strings.Join(args, ", ") + ")", to: callSwaps[full], swap: callSwaps[full] != "", drop: callDrops[full]}
+				calls = append(calls, c)
+				fmt.Fprintf(&src, "func F%d(%s) %s { return %s }\n\n", i, strings.Join(decl, ", "), res, c.orig)
+				fmt.Fprintf(&ask, "\t{\n\t\tswap, drop := true, true\n\t\t%s\n\t\t\torig := %s\n", strings.Join(loops, " "), c.orig)
+				if c.swap {
+					fmt.Fprintf(&ask, "\t\t\tswap = swap && eq(orig, %s.%s(%s))\n", path, c.to, strings.Join(args, ", "))
+				}
+				if c.drop {
+					fmt.Fprintf(&ask, "\t\t\tdrop = drop && eq(orig, p0)\n")
+				}
+				fmt.Fprintf(&ask, "\t\t%s\n\t\tfmt.Println(swap, drop)\n\t}\n", strings.Repeat("}", len(loops)))
+			}
+		}
+	}
+	imports := "import (\n\t\"" + strings.Join(slices.Sorted(maps.Keys(pkgs)), "\"\n\t\"") + "\"\n)\n\n"
+	pkgs["bytes"], pkgs["fmt"] = true, true
+	dir := t.TempDir()
+	prog := "package main\n\nimport (\n\t\"" + strings.Join(slices.Sorted(maps.Keys(pkgs)), "\"\n\t\"") + "\"\n)\n\n" +
+		"// eq: the same result, and for slices nil for nil.\nfunc eq(a, b any) bool {\n\tx, ok := a.([]byte)\n\tif !ok {\n\t\treturn a == b\n\t}\n" +
+		"\ty := b.([]byte)\n\treturn bytes.Equal(x, y) && (x == nil) == (y == nil)\n}\n\nfunc main() {\n" + ask.String() + "}\n"
+	for name, text := range map[string]string{"go.mod": "module example.com/same\n\ngo 1.27\n", "main.go": prog} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := exec.Command("go", "run", ".")
+	run.Dir = dir
+	run.Env = append(cleanEnv(), "GOWORK=off", "GOFLAGS=")
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, prog)
+	}
+	same := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(same) != len(calls) {
+		t.Fatalf("%d answers for %d calls:\n%s", len(same), len(calls), out)
+	}
+	written := map[string][]string{} // by function
+	for _, m := range instrumentSrc(t, "package p\n\n"+imports+src.String(), nil).Mutants {
+		if m.Mutator == "MethodExpression" {
+			written[m.Func] = append(written[m.Func], m.Replacement)
+		}
+	}
+	left, made := 0, 0
+	for i, c := range calls {
+		swapSame, dropSame, _ := strings.Cut(same[i], " ")
+		for _, repl := range written["F"+strconv.Itoa(i)] {
+			isDrop := repl == "p0"
+			switch {
+			case isDrop && dropSame == "true", !isDrop && swapSame == "true":
+				t.Errorf("%s -> %s is the same program", c.orig, repl)
+			default:
+				made++
+			}
+		}
+		if (c.swap && swapSame == "true" || c.drop && dropSame == "true") && len(written["F"+strconv.Itoa(i)]) == 0 {
+			left++
+		}
+	}
+	if left == 0 || made == 0 {
+		t.Errorf("%d calls: %d left alone as the same program, %d mutants written", len(calls), left, made)
 	}
 }
 
@@ -121,14 +260,15 @@ func All(xs []int, s string, ok bool) (int, error) {
 func TestCallSwaps(t *testing.T) {
 	res := instrumentSrc(t, "package p\n\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n\n"+
 		"func Typed(xs []int) int { return slices.Min[[]int](xs) }\n\n"+
-		"func Empty(s string) (string, bool, string) { return strings.TrimPrefix(s, \"\"), strings.HasSuffix(s, \"\"), strings.Trim(s, \"\") }\n", nil)
+		"func Empty(s string) (string, bool, string) { return strings.TrimPrefix(s, \"\"), strings.HasSuffix(s, \"\"), strings.Trim(s, \"\") }\n\n"+
+		"func NilFunc(s string) string { return strings.TrimFunc(s, nil) }\n", nil)
 	var calls []string
 	for _, m := range res.Mutants {
 		if m.Mutator == "MethodExpression" {
 			calls = append(calls, m.Func+"|"+m.Replacement)
 		}
 	}
-	if fmt.Sprint(calls) != "[Typed|slices.Max[[]int](xs)]" {
+	if fmt.Sprint(calls) != "[Typed|slices.Max[[]int](xs) NilFunc|s]" {
 		t.Errorf("calls %v", calls)
 	}
 	got := mutantsOf(instrumentSrc(t, `package p
