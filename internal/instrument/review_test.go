@@ -599,7 +599,7 @@ func F(s string) bool { return (s == "a  b") && (s == "a b") }
 	}
 	// The two that show alike get their role in the key, under a part no
 	// earlier key had: neither the key they shared before numbers (plain),
-	// nor the numbered ones of 6824146 (the second "1") or of 9951b27 ("1",
+	// nor the numbered ones of c7f8081 (the second "1") or of 9951b27 ("1",
 	// "2") name either of them, so that an accepted one is told gone rather
 	// than moved to the other operand. Their texts tell them apart too.
 	key := func(display string, n ...string) string {

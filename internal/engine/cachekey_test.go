@@ -629,7 +629,7 @@ var rev27Tree = map[string]string{
 
 // TestSnapshotOfRev27: the first run of this engine on a cache of the engine
 // before (cacheRev 27) takes none of its verdicts. testdata/rev27 holds a
-// snapshot that engine (commit e1e374f) wrote: of rev27Tree run with Ready a
+// snapshot that engine (commit 6343bdf) wrote: of rev27Tree run with Ready a
 // method of T (the mutant killed), then run again with Ready moved to *T,
 // which it answered from its cache without a process, Killed still (finding
 // 1). Left alone in a cache directory (what a CI cache restores), it answers
