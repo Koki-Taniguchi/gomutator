@@ -38,12 +38,48 @@ func fixture(t *testing.T, name string) string {
 	return dir
 }
 
+// gitCommand is git run in the fixture dir, without the housekeeping a
+// command such as commit starts and leaves in the background (git
+// maintenance run --auto --detach): that one writes in .git after the
+// command returned (.git/objects/maintenance.lock comes and goes), under a
+// test that copies the tree or removes it.
+func gitCommand(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
+	cmd.Dir = dir
+	return cmd
+}
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := gitCommand(dir, args...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// TestFixtureGitStartsNoMaintenance holds gitCommand against the git in use:
+// a commit, the command of the fixtures that starts the housekeeping, does
+// not start it.
+func TestFixtureGitStartsNoMaintenance(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", "-A")
+	cmd := gitCommand(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init")
+	cmd.Env = append(os.Environ(), "GIT_TRACE=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("git commit")) {
+		t.Fatalf("no trace of the commit:\n%s", out)
+	}
+	if bytes.Contains(out, []byte("git maintenance")) {
+		t.Errorf("the commit started the housekeeping:\n%s", out)
 	}
 }
 
