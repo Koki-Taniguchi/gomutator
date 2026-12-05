@@ -41,7 +41,7 @@ def runPlan (proc : List T → Outcome) : List (List T) → Status
 which failure it reports). Not where `TestMain` exits otherwise than with
 `m.Run()`'s code (it exits 0 after a failure): there the engine runs the
 mutant's tests without `-test.failfast`, as go test does, and takes the
-process's exit; these theorems do not cover it (spec/README.md). -/
+process's exit; these theorems do not cover it. -/
 def ProcOk (res : T → Outcome) (proc : List T → Outcome) : Prop :=
   ∀ r, proc r = .pass ↔ ∀ t ∈ r, res t = .pass
 

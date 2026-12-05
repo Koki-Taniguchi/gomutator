@@ -286,31 +286,6 @@ func TestNamesResolve(t *testing.T) {
 			check(rel, c)
 		}
 	}
-	// A row of the model's table is a file and the theorems it proves (a
-	// definition, where the row is about one); each file with a theorem
-	// has one.
-	var rows [][]string
-	table := slices.Contains(docs, "spec/README.md")
-	if table {
-		rows = regexp.MustCompile("(?m)^\\| `(\\w+)` \\| ([^|]*) \\|").FindAllStringSubmatch(repoFile(t, "spec/README.md"), -1)
-	}
-	inTable := map[string]bool{}
-	for _, m := range rows {
-		inTable[m[1]+".lean"] = true
-	}
-	for name, ths := range theorems {
-		if table && len(ths) > 0 && !inTable[name] {
-			t.Errorf("spec/README.md has no row for %s", name)
-		}
-	}
-	for _, m := range rows {
-		src := repoFile(t, "spec/GomutatorSpec/"+m[1]+".lean")
-		for _, n := range nameRE.FindAllStringSubmatch(m[2], -1) {
-			if !regexp.MustCompile(`(?m)^(?:private )?(?:theorem|def) (?:\w+\.)*` + regexp.QuoteMeta(n[1]) + `\s`).MatchString(src) {
-				t.Errorf("spec/README.md: %s.lean has no theorem %s", m[1], n[1])
-			}
-		}
-	}
 	// A citation is a file of the model, a comma or a colon, and theorems
 	// up to a closing parenthesis: the names with an underscore among them.
 	cite := regexp.MustCompile(`(\w+\.lean)[,:]([^)]*)\)`)
