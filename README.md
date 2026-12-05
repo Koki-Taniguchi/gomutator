@@ -538,9 +538,6 @@ make mutate-clean               # empty the build cache those runs fill
 `make mutate` treats the engine's progress logging (`engine.logf`) as arid.
 
 `testdata/shop` is a small fictional module the engine tests run on.
-[docs/mutation-testable-go.md](docs/mutation-testable-go.md) collects what
-running gomutator on itself taught about writing Go that mutation testing
-can afford.
 
 ## License
 
