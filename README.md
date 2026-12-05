@@ -1,21 +1,24 @@
 # gomutator
 
-Fast, diff-driven mutation testing for Go, after the design of
-[mizchi/mutator](https://github.com/mizchi/mutator) (Vitest).
+Fast mutation testing for Go that reruns only what a change touches, after
+the design of [mizchi/mutator](https://github.com/mizchi/mutator) (Vitest).
 
-- **Mutation switching** – every mutant is compiled into the source once. Each
-  test binary is built once per package with `go test -c -overlay`; running a
-  mutant only starts that binary with an environment variable. Your files are
-  never written.
-- **Per-test coverage** – a dry run records which tests reach each mutant, and
-  each mutant runs only those tests.
-- **Result reuse** – a mutant's identity does not depend on its position
-  (`file + function + AST path + mutator + original tokens + replacement`), and its verdict is
-  cached with the hash of its function and the fingerprints of the tests that
-  ran it. Unchanged code is never run again.
-- **`--since <ref>`** – runs and reports only the mutants in `git diff <ref>`.
-- **Three kinds of gaps** – undetected mutants are split into *not detected*,
-  *not infected* and *not reached*, each calling for a different fix.
+- **Mutation switching** – the instrumented source holds all the mutants at
+  once. Each test binary is built once per package with `go test -c -overlay`;
+  running a mutant only starts that binary with an environment variable. Your
+  files are never written.
+- **Per-test coverage** – a dry run notes the tests that reach each mutant,
+  and a mutant is then run against those tests alone.
+- **Result reuse** – a mutant is identified by
+  `file + function + AST path + mutator + original tokens + replacement`, not
+  by line or column. Its verdict is stored under the hash of its function and
+  the fingerprints of the tests that ran it; while those hold, the mutant is
+  not run again.
+- **`--since <ref>`** – limits the run and its report to the mutants that the
+  diff against `<ref>` touches.
+- **Three kinds of gaps** – an undetected mutant is *not detected*, *not
+  infected* or *not reached*, which tells what the tests lack: an assertion,
+  an input or a test case.
 
 Requires Go 1.27.4 or later, and the same Go version for building gomutator and
 the module under test (it reads the compiler's export data).
@@ -29,13 +32,13 @@ go install github.com/Koki-Taniguchi/gomutator/cmd/gomutator@latest
 ## Usage
 
 ```sh
-gomutator                       # ./... : full run, writes .gomutator/snapshot.json
-gomutator                       # second run reuses unchanged results
-gomutator --since main          # PR mode: only the mutants in git diff main
+gomutator                       # all packages (./...); saves the verdicts in .gomutator/snapshot.json
+gomutator                       # again: verdicts that still hold are not run
+gomutator --since main          # on a branch: the mutants of the lines changed since main
 gomutator ./pkg/parser/...      # some packages
 gomutator --only 1a2b3c4d       # re-check one mutant after adding a test
 gomutator --reporter json       # mutation.json (mutation-testing-elements schema v2)
-gomutator --reporter agent      # JSON on stdout for coding agents
+gomutator --reporter agent      # a JSON report on stdout, for a coding agent
 ```
 
 | flag | |
@@ -43,7 +46,7 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `-C dir` | run in `dir` (inside the module) |
 | `-j n` | parallel mutant runs (default `GOMAXPROCS`) |
 | `--test-cpu n` | CPUs (`GOMAXPROCS`, `-test.cpu`) of each test process, the dry run's too (default all): with `-j`, at most `j × n` busy, so that the tests' own parallelism does not starve the other workers; part of the cache key |
-| `--since ref` | run and report only the mutants in `git diff ref` (untracked files included; a renamed Go file, one with a configured clean filter, and one that is a link whose target, a link on its way or the file it ends at changed, or that leads outside what git tracks, count as changed all over) |
+| `--since ref` | limit the run and its report to the mutants `git diff ref` touches (untracked files included; a renamed Go file, one with a configured clean filter, and one that is a link whose target, a link on its way or the file it ends at changed, or that leads outside what git tracks, count as changed all over) |
 | `--shard k/n` | run and report only part `k` of `n` of the mutants, split by their id: one of `n` CI jobs (give each its own cache) |
 | `--only id` | run and report only this mutant (repeatable; a unique prefix is enough), with every test of the binaries that link it and the tests that reached it (through a command they run), even when the coverage would decide it, and past the cache and the accepted file |
 | `--reporter text\|json\|agent` | repeatable; `text` is the default |
@@ -63,32 +66,36 @@ gomutator --reporter agent      # JSON on stdout for coding agents
 | `--min-score pct` | exit 2 when the score of the mutants in scope is below `pct`, a decimal such as `64.4` (unrounded; no valid mutant in scope passes) |
 | `-q` | no progress on stderr |
 
-Exit codes: `0` ok, `1` error, `2` `--fail-on-survived`/`--min-score` gate, `4` tests fail
-without mutants.
+Exit codes: `0` ok, `1` error, `2` `--fail-on-survived`/`--min-score` gate, `4` the tests
+fail with no mutant active.
 
 ### Reports
 
-The text summary lists undetected mutants by where the tests stopped short:
+The text summary groups the undetected mutants by how far the tests got:
 
-- **not detected** – tests run the mutant but none fails. Strengthen an
-  assertion, or accept it as an equivalent mutant.
-- **not infected** – tests run it but never with a value it changes (decided
-  in the dry run, without running it). Add an input, typically a boundary.
-- **not reached** – no test runs it. Add a test case.
+- **not detected** – tests are run on the mutant, and all of them still pass.
+  It needs a stronger assertion; an equivalent mutant is accepted instead
+  (see below).
+- **not infected** – tests execute the code, but only with values for which
+  the mutant gives the same result as the original (known from the dry run
+  alone; the mutant is not run). It needs another input, typically a boundary.
+- **not reached** – the code is not executed by any test. It needs a test
+  case.
 
 The score is split the same way: `score = reach × strength`, where reach is
 the share of mutants some test runs and strength the share of those detected.
 A low reach calls for more test cases, a low strength for better inputs and
 assertions.
 
-`--reporter json` writes `mutation.json` in the
+With `--reporter json`, the results go to `mutation.json` as a
 [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements)
-schema v2, the format StrykerJS emits; mutants outside `--since`/`--only` are
-`Pending`. `--reporter agent` prints each undetected mutant in scope with its
-gap, the enclosing function's source and the tests that reach it, besides the
-summary and the number of test processes started; re-check one with
-`--only <id>` after writing a test (one that no test reaches stays not
-reached, though `--only` runs it).
+report (schema v2), the report format of StrykerJS; a mutant outside
+`--since`/`--only` has the status `Pending`. With `--reporter agent`, stdout
+gets JSON made for a coding agent: for every undetected mutant in scope, which
+gap it is, the source of the function around it and the tests that reach it,
+along with the summary and the number of test processes started. After
+writing a test, `--only <id>` checks that mutant again (one that no test
+reaches stays not reached, though `--only` runs it).
 
 ## Mutators
 
@@ -205,8 +212,8 @@ mutants there are): accept the reported ones again after an upgrade.
    once with 3x the limit, and a failure right after such a kill is run
    again (the killed run can leave a database statement going). A mutant that runs 100x more often than in the dry run stops
    the binary at once (infinite loops).
-6. Verdicts are kept with the hash of the mutant's function and the
-   fingerprints of the tests that ran: a test's fingerprint hashes its own
+6. A verdict is stored together with a hash of the function that holds the
+   mutant and with the fingerprints of the tests that ran: a test's fingerprint hashes its own
    code, the test helpers and `testdata`, every function it ran, what its
    binary's tests read while they ran (other files, such as
    `../migrations/*.sql`, and environment variables, recorded with
@@ -262,7 +269,7 @@ or else the one of the main branch:
 ```yaml
 - uses: actions/checkout@v4
   with:
-    fetch-depth: 0 # --since needs the base
+    fetch-depth: 0 # all commits: --since compares with an earlier one
 - uses: actions/cache@v4
   with:
     path: .gomutator/snapshot.json
@@ -525,5 +532,5 @@ can afford.
 
 ## License
 
-[BSD 3-Clause](LICENSE). [NOTICE](NOTICE) lists what is adapted from Go and
-from mizchi/mutator, with their licenses.
+[BSD 3-Clause](LICENSE). [NOTICE](NOTICE) lists what is adapted from Go,
+with its license.
