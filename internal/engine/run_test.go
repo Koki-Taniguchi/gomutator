@@ -917,6 +917,8 @@ func TestGCImporter(t *testing.T) {
 func TestFlakyAndBrokenRuns(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.flaky = "Pos EqualityOperator a >= 0"
+	// As the workers interleave: another one's record after each run's own.
+	f.onStart = func(string) { f.record("another worker's") }
 	res := f.mustRun(nil)
 	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
 		t.Errorf("flaky: %s", s)

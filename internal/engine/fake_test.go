@@ -99,9 +99,11 @@ type fakeModule struct {
 	// command prints when it builds no binary at all ("ROOT" is the root).
 	compileError, buildFails string
 	// noStart names a mutant ("Func Mutator Replacement") whose runs do not
-	// start (a binary that cannot be executed); flaky, one that fails the
-	// first test run once, then passes.
+	// start (a binary that cannot be executed); flaky, one whose first test
+	// run fails in each run of the engine, and whose later ones pass
+	// (flaked: it failed, under mu).
 	noStart, flaky string
+	flaked         bool
 	// onRun is called before each mutant run, with how many came before;
 	// onStart as it starts, with its package (the directory).
 	onRun   func(n int)
@@ -217,7 +219,7 @@ func (f *fakeModule) run(mod func(*Config)) (*Result, error) {
 		return f.changes, nil
 	}
 	f.mu.Lock()
-	f.e, f.runs, f.mutantRuns = e, nil, 0
+	f.e, f.runs, f.mutantRuns, f.flaked = e, nil, 0, false
 	f.mu.Unlock()
 	ctx := f.ctx
 	if ctx == nil {
@@ -626,8 +628,11 @@ func (f *fakeModule) runBin(ctx context.Context, bin string, args []string, dir 
 			return &procResult{exit: -1, err: errors.New("exec format error")}
 		}
 		if id == f.flaky && len(run) > 0 {
+			// Not by the last of f.runs: another worker's run records there
+			// between this run's record and here.
 			f.mu.Lock()
-			first := !slices.Contains(f.runs[:len(f.runs)-1], f.runs[len(f.runs)-1])
+			first := !f.flaked
+			f.flaked = true
 			f.mu.Unlock()
 			if first {
 				if entered := getenv("GOMUTATOR_ENTERED"); entered != "" && !f.noRuntime {
