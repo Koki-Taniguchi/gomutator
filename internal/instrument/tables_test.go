@@ -7,6 +7,9 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +24,42 @@ func mutantsOf(res *FileResult) map[string]bool {
 		got[m.Func+"|"+m.Mutator+"|"+m.Original+"|"+m.Replacement] = true
 	}
 	return got
+}
+
+// TestCallTablesInReadme: README's row of MethodExpression lists the
+// functions of callSwaps and callDrops, as written here from the tables.
+func TestCallTablesInReadme(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(names map[string][]string) string { // by package
+		var parts []string
+		for _, pkg := range slices.Sorted(maps.Keys(names)) {
+			slices.Sort(names[pkg])
+			parts = append(parts, "`"+pkg+"`: "+strings.Join(names[pkg], ", "))
+		}
+		return strings.Join(parts, "; ")
+	}
+	swaps, drops := map[string][]string{}, map[string][]string{}
+	for full, to := range callSwaps {
+		pkg, name, _ := strings.Cut(full, ".")
+		switch back := callSwaps[pkg+"."+to]; {
+		case back != name:
+			swaps[pkg] = append(swaps[pkg], "`"+name+"`→`"+to+"`")
+		case name < to:
+			swaps[pkg] = append(swaps[pkg], "`"+name+"`↔`"+to+"`")
+		}
+	}
+	for full := range callDrops {
+		pkg, name, _ := strings.Cut(full, ".")
+		drops[pkg] = append(drops[pkg], "`"+name+"`")
+	}
+	for _, want := range []string{list(swaps), list(drops)} {
+		if !strings.Contains(string(readme), want) {
+			t.Errorf("README.md's row of MethodExpression does not have, as the tables do:\n%s", want)
+		}
+	}
 }
 
 // TestMutatorsListed: Mutators, which --exclude-mutator is checked against,

@@ -71,6 +71,9 @@ func run(args []string) int {
 	return code
 }
 
+// reporterNames are the reports -reporter takes.
+var reporterNames = []string{"text", "json", "agent"}
+
 // writeReports writes the reports the command line asks for (opts).
 func writeReports(res *engine.Result, cacheDir string, opts options) error {
 	for _, r := range opts.reporters {
@@ -182,7 +185,7 @@ func parseArgs(args []string, stderr io.Writer) (cfg engine.Config, opts options
 		opts.reporters = []string{"text"}
 	}
 	for _, r := range opts.reporters {
-		if r != "text" && r != "json" && r != "agent" {
+		if !slices.Contains(reporterNames, r) {
 			_, _ = fmt.Fprintf(stderr, "gomutator: unknown reporter %q\n", r)
 			return cfg, opts, exitError, false
 		}

@@ -6,6 +6,13 @@ test: ## Run all tests
 lint: ## Run golangci-lint with its default linters
 	golangci-lint run ./...
 
+.PHONY: check
+check: lint ## What CI checks besides the tests: gofmt, go vet for the three systems, no cgo, the Lean spec
+	test -z "$$(gofmt -l cmd internal)"
+	go vet ./... && GOOS=linux go vet ./... && GOOS=windows go vet ./... && GOOS=darwin go vet ./...
+	CGO_ENABLED=0 go build ./...
+	cd spec && lake build --wfail
+
 .PHONY: fmt
 fmt: ## Format code with gofmt
 	gofmt -w .

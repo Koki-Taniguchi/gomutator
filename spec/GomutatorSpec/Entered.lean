@@ -12,8 +12,8 @@ read), and is reused only while those are the same.
 
 A survivor is reused by any of its covering tests that are left: fewer tests
 kill no more. So an input counts as hashed by the fingerprints only if every
-covering test's fingerprint hashes it (`knownAll`, `enteredBeyond` and
-`readsBeyond` in exec.go): `survivor_reuse_sound`. An input any covering
+covering test's fingerprint hashes it (`knownAll`, `beyond` in exec.go):
+`survivor_reuse_sound`. An input any covering
 test's fingerprint hashes (`knownAny`, the union) is not enough: when that
 test is gone, nothing checks it (`union_unsound`).
 

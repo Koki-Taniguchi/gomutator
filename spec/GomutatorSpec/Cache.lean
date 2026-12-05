@@ -149,7 +149,7 @@ def step (w : World M T) (m : M) (inScope : Bool) (old : Option (MState T))
 /-- `step` breaks `Consistent`: a `NoCoverage` from an older run, out of scope
 now that a test reaches the mutant, is kept, and the next run's shortcut
 reports it. (A test added outside the diff of a `--since` run, then a full
-run with no change: `TestReviewStaleNoCoverageAfterSince`.) -/
+run with no change.) -/
 theorem step_inconsistent :
     ∃ (w : World Unit Unit) (old : MState Unit) (run : MState Unit),
       ¬ Consistent w () (step w () false (some old) run) := by

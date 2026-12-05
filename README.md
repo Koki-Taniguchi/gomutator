@@ -8,7 +8,8 @@ the design of [mizchi/mutator](https://github.com/mizchi/mutator) (Vitest).
   running a mutant only starts that binary with an environment variable. Your
   files are never written.
 - **Per-test coverage** – a dry run notes the tests that reach each mutant,
-  and a mutant is then run against those tests alone.
+  and a mutant is then run against those tests alone, or against all the
+  tests of their binary where they can share state (How it works, 5).
 - **Result reuse** – a mutant is identified by
   `file + function + AST path + mutator + original tokens + replacement`, not
   by line or column. Its verdict is stored under the hash of its function and
@@ -108,7 +109,7 @@ reaches stays not reached, though `--only` runs it).
 | ConditionalExpression | `if` condition → `true` / `false`; `for` condition → `false` |
 | UnaryOperator, BooleanLiteral | `-x`→`x`, `^x`→`x`, `!x`→`x`, `true`↔`false` |
 | StringLiteral | `"s"`→`""`, `""`→`"gomutator"` (not for `errors.New`, `fmt.Errorf`, `panic` messages, nor a flag's usage text) |
-| MethodExpression | `strings`/`bytes`: `HasPrefix`↔`HasSuffix`, `ToUpper`↔`ToLower`, `Index`↔`LastIndex`, `TrimPrefix`↔`TrimSuffix`; `strings.IndexByte`↔`LastIndexByte`, `IndexAny`↔`LastIndexAny`, `strings.Trim*(s, …)`→`s` (none with an empty prefix, suffix or cutset: the same call); `min`↔`max`, `slices.Min`↔`Max`, `math.Min`↔`Max`, `Floor`↔`Ceil` (none with a multi-value argument, `f(g())`) |
+| MethodExpression | One function for the other: `bytes`: `HasPrefix`↔`HasSuffix`, `Index`↔`LastIndex`, `ToLower`↔`ToUpper`, `TrimPrefix`↔`TrimSuffix`; `math`: `Ceil`↔`Floor`, `Max`↔`Min`; `slices`: `Max`↔`Min`; `strings`: `HasPrefix`↔`HasSuffix`, `IndexAny`↔`LastIndexAny`, `IndexByte`↔`LastIndexByte`, `Index`↔`LastIndex`, `ToLower`↔`ToUpper`, `TrimPrefix`↔`TrimSuffix`; and `min`↔`max`. The call left out for its first argument, `f(s, …)`→`s`: `bytes`: `TrimSpace`; `strings`: `TrimFunc`, `TrimLeft`, `TrimPrefix`, `TrimRight`, `TrimSpace`, `TrimSuffix`, `Trim`. None with an empty prefix, suffix or cutset (the same call), nor with a multi-value argument, `f(g())` |
 | AssignmentOperator | `+=`↔`-=`, `*=`↔`/=`, `%=`→`*=`, `&=`↔`\|=`, `^=`→`\|=`, `&^=`→`&=`, `<<=`↔`>>=`, and `x op= y`→`x = y` (not for shifts, nor where it is the same: `x &= 0`, `x *= 0`, `x += y` right after `var x int`) |
 | UpdateOperator | `x++`↔`x--` (not in `for` post statements) |
 | CallStatement | a call statement is removed (not `panic`, `os.Exit`, `Close`, `Unlock`, `Done`, `Flush`, `Sync`, `Grow`, context cancel functions) |
@@ -201,17 +202,23 @@ mutants there are): accept the reported ones again after an upgrade.
    side-effect free mutations), and the functions it runs.
 5. Each mutant runs the tests that infect it (or reach it) with
    `-test.failfast`, cheapest chance of a kill first: the previous killer,
-   the tests that killed other mutants of the same function, the tests under
-   0.1 second together, then those under a second, the cheapest test binary
-   first, then each test over a second on its own, shortest first. A test
+   the tests that killed other mutants of the same function, then the others
+   from the cheapest up, in batches that double (a batch costs at most what
+   the batches before it cost together), the tests of one binary in a batch
+   in one process, the cheapest binary first. Where the package or its tests
+   declare a package-level variable, or the binary does more than run its
+   tests one by one (a `TestMain` that is not `os.Exit(m.Run())`, code that
+   runs tests itself or reads `-test.failfast`, among others), every run
+   takes all the tests of the binary instead, without `-test.run`: one test
+   can pass or fail over what another left. A test
    runs whole, not only its subtests that reach the mutant: one can fail
    alone over what another prepares, and the whole test stops at its first
    failure anyway. The time limit comes
    from the dry run's durations, scaled by how much slower the tests have
    been running next to the other workers; a run that exceeds it is retried
    once with 3x the limit, and a failure right after such a kill is run
-   again (the killed run can leave a database statement going). A mutant that runs 100x more often than in the dry run stops
-   the binary at once (infinite loops).
+   again (the killed run can leave a database statement going). A mutant that runs 100x more often than in the dry run, and a
+   million times at least, stops the binary at once (infinite loops).
 6. A verdict is stored together with a hash of the function that holds the
    mutant and with the fingerprints of the tests that ran: a test's fingerprint hashes its own
    code, the test helpers and `testdata`, every function it ran, what its
@@ -219,8 +226,9 @@ mutants there are): accept the reported ones again after an upgrade.
    `../migrations/*.sql`, and environment variables, recorded with
    `-test.testlogfile` as `go test` does) and the versions of the modules its
    binary links. A changed function only re-runs the tests that ran it, and
-   only the mutants those tests cover; an updated dependency only the tests
-   whose binaries link it. Runs on different packages keep each other's
+   only the mutants those tests cover (a verdict of runs that took all the
+   tests of a binary holds while every one of them does); an updated
+   dependency only the tests whose binaries link it. Runs on different packages keep each other's
    verdicts: the module's packages a run is not given are probed, not
    mutated, and a survivor holds for any of the tests it survived. A
    snapshot made by a gomutator whose instrumentation or records differ is
@@ -288,8 +296,9 @@ The gates apply to each shard's mutants.
 A diff that touches no Go file of the packages given (documentation, tests
 only) ends the run at once with no mutant in scope. Otherwise `--since`
 instruments every package given, but builds and dry-runs only the test
-binaries that link a changed package, or can run a command that does (the
-module's code in them imports `os/exec`), whose tests are the only ones that
+binaries that link a changed package, or can run a command that does (code
+in them outside the standard library imports `os/exec`, or the module's
+names `os.StartProcess` or `syscall.ForkExec`), whose tests are the only ones that
 can reach a mutant in scope; the other binaries' tests that changed collect their
 coverage in a later run. Without a snapshot, giving it the packages the change
 is in (and those whose tests reach them) saves instrumenting the rest, or let
@@ -412,8 +421,8 @@ what `golang.org/x/tools/go/packages` does internally.
   package (`package p_test`) gets a new one, which changes nothing. One that
   exists must depend already, directly or not, on every package the
   runtime's part for the tests imports (`errors`, `io`, `os`, `reflect`,
-  `runtime`, `slices`, `strconv`, `sync`, `sync/atomic`, `syscall`, `time`:
-  `fmt` or `testing` bring them all), or else the package's own tests (`package p` in
+  `runtime`, `slices`, `strconv`, `sync`, `sync/atomic`, `syscall`, `time`,
+  `unsafe`: `fmt` or `testing` bring them all), or else the package's own tests (`package p` in
   its `_test.go` files) must; the same holds, with the package's own tests
   alone, where a package the tests link has the import path `p_test` already
   (a directory `p_test` beside `p`). Where the tests have no `TestMain`,
@@ -459,12 +468,15 @@ what `golang.org/x/tools/go/packages` does internally.
   `t.TempDir()`; a relative one under the package's directory) is not
   tracked, nor the values of the variables that pick it (`TMPDIR` but on
   Windows, `GOTMPDIR`; `TMP` and `TEMP` count: only the system reads them,
-  on Windows) and of those `--worker-env` sets, nor what `TestMain` reads before
+  on Windows), nor what `TestMain` reads before
   `m.Run()` (Go's test log starts in `m.Run()`; reads after `m.Run()` are
   captured before `os.Exit`), nor the times of files
   and directories (`ModTime`), nor where a link points (`os.Readlink`, which
   the test log does not name), nor the names of files read that hold a line
-  break: a test whose result depends on them needs `--cache-key`.
+  break: a test whose result depends on them needs `--cache-key`. Nor are
+  the variables `--worker-env` sets read as the tests' inputs: they are in
+  the cache key as the flag gives them (`{worker}` as written), but
+  `GOFLAGS`, which is tracked with each worker's value.
 - The environment is in the cache key as far as Go reads it outside the test
   log: `go env`'s build settings (from its configuration file too), the
   go.work it uses, `GOROOT`, and the variables the standard library reads

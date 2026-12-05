@@ -1725,7 +1725,7 @@ func (c *collector) fnValue(d *ast.FuncDecl, entry *site) {
 	pos := d.Body.Lbrace
 	// At most three variants: a type has three candidates at most, and
 	// with an error last, two are taken before the error's
-	// (spec/GomutatorSpec/Impossible.lean, fnValue_at_most_three).
+	// (spec/GomutatorSpec/Impossible.lean, seen_lt_three and errLoop_lt_three).
 	add := func(vals []string) {
 		display := "return " + strings.Join(vals, ", ")
 		if display == single || slices.ContainsFunc(taken, func(x constant.Value) bool { return sameConst(literalValue(vals[0]), x) }) {

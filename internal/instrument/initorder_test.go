@@ -112,7 +112,7 @@ func initOrder(t *testing.T, fset *token.FileSet, im types.Importer, names []str
 
 // TestInitOrderKept: the instrumented package initializes its variables in
 // the order the source does (spec/GomutatorSpec/InitOrder.lean,
-// var_order_kept): Go takes, again and again, the first variable declared
+// front_kept): Go takes, again and again, the first variable declared
 // that waits for none, and a variable waits for those the functions it
 // calls use. The files' variables wait for nothing and are declared before
 // every variable of the package, in a file of their own that is its first;
