@@ -646,6 +646,41 @@ func TestTestBinaryFlags(t *testing.T) {
 	}
 }
 
+// TestPackageVarRunsWholeBinary: where the package or one of its test files
+// declares a package-level variable, which one test can set for another, a
+// mutant's run is every test of the binary (no -test.run); a blank one is
+// no such variable.
+func TestPackageVarRunsWholeBinary(t *testing.T) {
+	for _, c := range []struct {
+		file, decl string
+		whole      bool
+	}{
+		{"calc.go", "", false},
+		{"calc.go", "var limit = 3", true},
+		{"calc_test.go", "var seen int", true},
+		{"calc.go", "var _ = Add", false},
+	} {
+		p := calc()
+		p.src[c.file] += "\n" + c.decl + "\n"
+		f := newFake(t, map[string]*fakePkg{"calc": p})
+		f.fails = killAdd
+		f.mustRun(nil)
+		runs := 0
+		for _, a := range f.flagged("test ") {
+			if !strings.Contains(a, "/entered/") {
+				continue // the dry run, a killer alone
+			}
+			runs++
+			if strings.Contains(a, "-test.run=") == c.whole {
+				t.Errorf("%s with %q: %s", c.file, c.decl, a)
+			}
+		}
+		if runs == 0 {
+			t.Errorf("%s with %q: no mutant run", c.file, c.decl)
+		}
+	}
+}
+
 // TestSerialRuns: the mutant runs of a --serial binary never overlap; the
 // others' do.
 func TestSerialRuns(t *testing.T) {
@@ -1431,8 +1466,9 @@ func TestSysCommands(t *testing.T) {
 // TestPanicRecorded: a mutant that makes a test panic is decided by runs
 // that end at the panic, as go test does (PanicMark); the runtime writes
 // the test log out first (DyingMark), so the runs' records hold what they
-// read, and the verdict is reused when nothing changed; when what the test
-// read changed, it runs again. No run is made for the records alone.
+// read. The verdict is not reused, with nothing changed either: between the
+// mark and the end of the process a timer or a finalizer may read what the
+// log does not hold (blind). No run is made for the records alone.
 func TestPanicRecorded(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.exits = func(m instrument.Mutant) int {

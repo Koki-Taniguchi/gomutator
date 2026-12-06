@@ -94,7 +94,7 @@ structure SemanticDep where
   deriving DecidableEq
 
 def semanticDepOf (src : DirSource) (p : ListPkg) : SemanticDep :=
-  let origin := if p.isMainMod then "main:" ++ p.basePath else p.modSpec
+  let origin := if p.isMainMod then "workspace:" ++ p.basePath else p.modSpec
   let source := if p.isMainMod || p.isMutable then some (src p.dir) else none
   ⟨p.importPath, origin, source⟩
 
@@ -128,7 +128,7 @@ def modOfEntry (ownNames linked : List String) (src : DirSource) (p : ListPkg) :
     | some ft =>
       if decide (p.importPath ∈ linked) && !decide (p.basePath ∈ ownNames) &&
           p.basePath != ft && p.basePath != ft ++ "_test" then
-        some (p.importPath, "main:" ++ p.basePath, some (src p.dir))
+        some (p.importPath, "workspace:" ++ p.basePath, some (src p.dir))
       else
         none
 
@@ -371,10 +371,10 @@ theorem collector_sound
         have hdir2 : q2.dir = p2.dir := hv2.same_dir_if_own q2 hq2own (hq2id.trans hbase)
         rw [hdir2] at hq2src
         simp [semanticDepOf, hm1, hm2, hid, hbase, hq2src]
-      · have hmem1 : SemanticDep.mk p1.importPath ("main:" ++ p1.basePath) (some (src1 p1.dir)) ∈
+      · have hmem1 : SemanticDep.mk p1.importPath ("workspace:" ++ p1.basePath) (some (src1 p1.dir)) ∈
             modulesKey (buildModOf src1 list1 linked) linked := by
           simp only [modulesKey, buildModOf, List.mem_filterMap]
-          refine ⟨(p1.importPath, "main:" ++ p1.basePath, some (src1 p1.dir)), ?_, ?_⟩
+          refine ⟨(p1.importPath, "workspace:" ++ p1.basePath, some (src1 p1.dir)), ?_, ?_⟩
           · refine ⟨p1, hv1.mem_list, ?_⟩
             have hns1 : (p1.basePath != ft) = true := bne_iff_ne.mpr hv1.not_self
             have hns2 : (p1.basePath != ft ++ "_test") = true := bne_iff_ne.mpr hv1.not_self_test

@@ -1527,10 +1527,10 @@ func TestF(t *testing.T) {
 	}
 }
 
-// TestPanicInATestReused: a mutant that makes a subtest panic (a division
-// by zero) kills it, and the run goes on to its end: its records and test
-// log are whole, and the verdict is reused when nothing changed.
-func TestPanicInATestReused(t *testing.T) {
+// TestPanicInATestNotReused: a mutant that makes a subtest panic (a division
+// by zero) kills it, by the test that panicked; the verdict is not reused
+// when nothing changed (a run that ended at a panic is blind).
+func TestPanicInATestNotReused(t *testing.T) {
 	endToEnd(t)
 	dir := module(t, map[string]string{
 		"calc/calc.go":      "package calc\n\nfunc Div(a, b int) int {\n\tif b == 0 {\n\t\treturn 0\n\t}\n\treturn a / b\n}\n",

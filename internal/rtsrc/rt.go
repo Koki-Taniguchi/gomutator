@@ -42,6 +42,13 @@
 //	                        RanMark with m.Run()'s code as it returns
 //
 //	GOMUTATOR_ENGINE=<pid>  the process that started the test binary
+//	GOMUTATOR_CREDIT=<tests> in a process the tests start, the tests its hits
+//	                        count for
+//	GOMUTATOR_CHILD_OUT=<prefix> where such a process writes its records when
+//	                        it cannot write beside GOMUTATOR_OUT
+//	GOMUTATOR_TESTLOG=<file> the test log (-test.testlogfile) the binary
+//	                        started with (TestLog)
+//	GOMUTATOR_NOTWIN=1      run no uninstrumented copies of the functions
 //
 // A process the tests start (a command built with go build or go run under
 // the overlay, a test binary run again) is one whose parent is not
