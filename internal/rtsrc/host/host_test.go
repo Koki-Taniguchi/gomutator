@@ -60,7 +60,7 @@ var (
 func forget() {
 	mu.Lock()
 	order, recs = nil, map[string][]entry{}
-	states, running, leakers, example, runs, credit, hadSub = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil, map[string]bool{}
+	states, running, leakers, example, runs, credit = map[any]*tstate{}, map[string]int{}, map[string]int{}, "", 0, nil
 	durs, clocks, fails = map[string]time.Duration{}, map[string]*clock{}, nil
 	fakeUsage, fakeChildren = usage{}, false
 	childUsage, hasChildren = func() usage { return fakeUsage }, func() bool { return fakeChildren }
@@ -192,7 +192,7 @@ func TestAttribution(t *testing.T) {
 	f.V(3, 1) // only A
 	a.finish()
 
-	for local, want := range map[int]string{0: "", 1: "TestB,TestB/sub", 2: "TestA,TestA/,TestB,TestB/", 3: "TestA,TestA/"} {
+	for local, want := range map[int]string{0: "", 1: "TestB", 2: "TestA,TestB", 3: "TestA"} {
 		if got := strings.Join(credited(local), ","); got != want {
 			t.Errorf("hit %d credited to %q, want %q", local, got, want)
 		}
@@ -206,16 +206,18 @@ func TestAttribution(t *testing.T) {
 	}
 	Enter(a)
 	Enter(sub)
-	if got := os.Getenv("GOMUTATOR_CREDIT"); got != "TestA"+rt.CreditSep+"TestA/"+rt.CreditSep+"TestB"+rt.CreditSep+"TestB/sub" {
+	if got := os.Getenv("GOMUTATOR_CREDIT"); got != "TestA"+rt.CreditSep+"TestB" {
 		t.Errorf("GOMUTATOR_CREDIT=%q", got)
 	}
 }
 
+// TestSubtestAttribution: a hit in a subtest, at any depth, is its
+// top-level test's, as is one while a subtest waits in t.Parallel.
 func TestSubtestAttribution(t *testing.T) {
 	f := dry(t, "")
 	top := newT("TestT")
 	Enter(top)
-	f.V(0, 1) // the parent's own code
+	f.V(0, 1) // the test's own code
 	one := newT("TestT/one")
 	Enter(one)
 	deep := newT("TestT/one/deep")
@@ -232,9 +234,9 @@ func TestSubtestAttribution(t *testing.T) {
 	two.finish()
 	top.finish()
 
-	for local, want := range map[int]string{0: "TestT,TestT/", 1: "TestT,TestT/one", 2: "TestT,TestT/", 3: "TestT,TestT/two"} {
-		if got := strings.Join(credited(local), ","); got != want {
-			t.Errorf("hit %d credited to %q, want %q", local, got, want)
+	for local := range 4 {
+		if got := strings.Join(credited(local), ","); got != "TestT" {
+			t.Errorf("hit %d credited to %q, want TestT", local, got)
 		}
 	}
 }
@@ -253,7 +255,7 @@ func TestLeakedGoroutine(t *testing.T) {
 	close(stop)
 	<-done // C's goroutine hits while D runs
 	d.finish()
-	if got := strings.Join(credited(5), ","); got != "TestC,TestD,TestD/" {
+	if got := strings.Join(credited(5), ","); got != "TestC,TestD" {
 		t.Errorf("hit of a leaked goroutine credited to %q, want both tests", got)
 	}
 	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > base && time.Now().Before(deadline); {
@@ -263,11 +265,13 @@ func TestLeakedGoroutine(t *testing.T) {
 	Enter(e)
 	f.V(6, 1)
 	e.finish()
-	if got := strings.Join(credited(6), ","); got != "TestE,TestE/" {
+	if got := strings.Join(credited(6), ","); got != "TestE" {
 		t.Errorf("after the goroutine ended, hit credited to %q", got)
 	}
 }
 
+// TestSubtestLeakedGoroutine: a goroutine a subtest left behind is its
+// top-level test's, once that has ended too.
 func TestSubtestLeakedGoroutine(t *testing.T) {
 	f := dry(t, "")
 	top := newT("TestT")
@@ -278,13 +282,13 @@ func TestSubtestLeakedGoroutine(t *testing.T) {
 	done := make(chan struct{})
 	go func() { <-stop; f.V(0, 1); close(done) }()
 	one.finish() // one leaves a goroutine behind
-	two := newT("TestT/two")
-	Enter(two)
+	top.finish()
+	u := newT("TestU")
+	Enter(u)
 	close(stop)
 	<-done
-	two.finish()
-	top.finish()
-	if got := strings.Join(credited(0), ","); got != "TestT,TestT/one,TestT/two" {
+	u.finish()
+	if got := strings.Join(credited(0), ","); got != "TestT,TestU" {
 		t.Errorf("hit of a subtest's leaked goroutine credited to %q", got)
 	}
 }
@@ -313,10 +317,10 @@ func TestFlush(t *testing.T) {
 	if err := flush(out, true); err != nil {
 		t.Fatal(err)
 	}
-	// TestA had no subtest: no records of its own code apart ("TestA/").
-	// How long it ran is there once it ended (TestDurations).
+	// A subtest's hits are its test's. How long TestA ran is there once it
+	// ended (TestDurations).
 	got := regexp.MustCompile(`(?m)^D \d+ `).ReplaceAllString(read(t, out), "D ")
-	if want := "F 0 p/q.go\nF 1 p/p.go\nT \nH 0 0 1\nT TestA\nH 1 4 2\nI 1 5 1\nS 1 0 1\nT TestB\nH 1 4 2\nT TestB/sub\nH 1 4 2\nC 0 0 1\nC 1 4 3\nD TestA\nP\nE\n"; got != want {
+	if want := "F 0 p/q.go\nF 1 p/p.go\nT \nH 0 0 1\nT TestA\nH 1 4 2\nI 1 5 1\nS 1 0 1\nT TestB\nH 1 4 2\nC 0 0 1\nC 1 4 3\nD TestA\nP\nE\n"; got != want {
 		t.Errorf("records:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -328,7 +332,7 @@ func TestFlush(t *testing.T) {
 func TestDryChild(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "dry.txt")
 	t.Setenv("GOMUTATOR_OUT", out)
-	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, notEngine, "GOMUTATOR_CREDIT=TestA"+rt.CreditSep+"TestB/")
+	start(t, "GOMUTATOR_MODE=dry", "GOMUTATOR_OUT="+out, notEngine, "GOMUTATOR_CREDIT=TestA"+rt.CreditSep+"TestB")
 	f := &rt.File{Key: "p/p.go", Mutants: 2, Scopes: 1}
 	f.V(1, 1)
 	Enter(newT("TestC")) // the parent's tests are what counts
@@ -340,7 +344,7 @@ func TestDryChild(t *testing.T) {
 	if code := Exiting(0); code != 0 {
 		t.Errorf("Exiting(0) = %d", code)
 	}
-	if got, want := read(t, out+".child."+strconv.Itoa(os.Getpid())), "T TestA\nT TestB/\nF 0 p/p.go\nH 0 1 1\nI 0 1 1\nS 0 0 1\n"; got != want {
+	if got, want := read(t, out+".child."+strconv.Itoa(os.Getpid())), "T TestA\nT TestB\nF 0 p/p.go\nH 0 1 1\nI 0 1 1\nS 0 0 1\n"; got != want {
 		t.Errorf("records of the process:\n%s\nwant:\n%s", got, want)
 	}
 	if _, err := os.Stat(out); err == nil || len(running) != 0 {
@@ -394,7 +398,7 @@ func TestExamples(t *testing.T) {
 	f.V(1, 1)
 	EnterName("ExampleB")
 	f.V(2, 1)
-	for local, want := range map[int]string{1: "ExampleA,ExampleA/", 2: "ExampleB,ExampleB/"} {
+	for local, want := range map[int]string{1: "ExampleA", 2: "ExampleB"} {
 		if got := strings.Join(credited(local), ","); got != want {
 			t.Errorf("hit %d credited to %q, want %q", local, got, want)
 		}
@@ -792,10 +796,9 @@ func TestDriver(t *testing.T) {
 }
 
 // TestDurations: the dry run has no -test.v (testing.Verbose() would hold
-// there only), so the host times the top-level tests, the first-level
-// subtests and the examples itself, and the records say how long each ran:
-// not while paused in t.Parallel, and a deeper subtest in its first-level
-// one's time.
+// there only), so the host times the top-level tests and the examples
+// itself, and the records say how long each ran: not while paused in
+// t.Parallel, and a subtest in its test's time.
 func TestDurations(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	dry(t, out)
@@ -888,15 +891,15 @@ func TestDurations(t *testing.T) {
 	}
 	// At least the time slept; at most that and what a busy machine adds,
 	// which stays under the pause of TestP.
-	want := map[string]time.Duration{"TestT": 2 * step, "TestT/one": step, "TestP": step, "ExampleA": step,
-		"TestParent": 5 * step, "TestParent/q": 2 * step, "TestOther": 3 * step, "TestG": 3 * step, "TestG/named": 3 * step}
+	want := map[string]time.Duration{"TestT": 2 * step, "TestP": step, "ExampleA": step,
+		"TestParent": 5 * step, "TestOther": 3 * step, "TestG": 3 * step}
 	for name, want := range want {
 		if d, ok := got[name]; !ok || d < want || d >= want+3*step {
 			t.Errorf("%s ran %s (recorded %v), want %s or a little more", name, d, ok, want)
 		}
 	}
-	if _, ok := got["TestT/one/deep"]; ok || len(got) != len(want) {
-		t.Errorf("durations %v, want those of the tests, the first-level subtest and the example that ended", got)
+	if len(got) != len(want) {
+		t.Errorf("durations %v, want those of the tests and the example that ended", got)
 	}
 }
 

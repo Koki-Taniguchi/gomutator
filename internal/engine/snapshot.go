@@ -106,18 +106,6 @@ type TestState struct {
 	// reached (no call of Sys), so the test is run for every mutant of the
 	// packages that cannot give the call (partialTests).
 	Kids bool `json:"kids,omitempty"`
-	// Subs are the first-level subtests of a slow test that the runtime saw,
-	// in the order they ran, and Body what the test reached outside them.
-	Subs []SubTest `json:"subs,omitempty"`
-	Body []string  `json:"body,omitempty"`
-}
-
-// SubTest is what a first-level subtest reached in the dry run.
-type SubTest struct {
-	Name     string   `json:"name"` // the part after "Test/"
-	Duration float64  `json:"duration"`
-	Reached  []string `json:"reached,omitempty"`
-	Infected []string `json:"infected,omitempty"`
 }
 
 // BinaryState is what the dry run of a test binary recorded outside tests.

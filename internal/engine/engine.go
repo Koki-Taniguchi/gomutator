@@ -44,7 +44,7 @@ const Version = "0.1.1"
 // coverage and fingerprints supported them; but changes to what a run
 // records or runs (stat reads, m.Run() again, function copies) went under it
 // too, and old verdicts were reused that the new version would not have made.
-const cacheRev = "39"
+const cacheRev = "40"
 
 // Config is the configuration of a run.
 type Config struct {

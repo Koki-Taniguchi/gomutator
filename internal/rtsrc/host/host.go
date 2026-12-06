@@ -46,26 +46,21 @@ var (
 	// Attribution: a hit is credited to every top-level test that is running
 	// (entered, not paused in t.Parallel, not finished) and to every test that
 	// left goroutines behind. With none of them, it is credited to "" (all
-	// tests of the binary). It is also credited to the running first-level
-	// subtests ("Test/sub") and to the ones that left goroutines behind, and
-	// to "Test/" while Test runs its own code (no subtest of it runs), so
-	// that a slow test can be narrowed down to the subtests that reach a
-	// mutant. "Test/" is only written for tests that have subtests.
+	// tests of the binary).
 	states  = map[any]*tstate{}
 	running = map[string]int{}
 	leakers = map[string]int{} // test -> goroutines when it started
 	example string
 	runs    int // calls of m.Run() that returned (Ran)
 	credit  []string
-	hadSub  = map[string]bool{} // top-level tests that started a subtest
-	// How long each top-level test, first-level subtest and example ran, not
+	// How long each top-level test and example ran, not
 	// paused: the dry run has no -test.v to print them (testing.Verbose()
 	// would hold, in the dry run only).
 	durs         = map[string]time.Duration{}
 	exampleSince time.Time
-	// clocks times the top-level tests and the first-level subtests that
-	// run: one runs while a test of its tree does, itself or a subtest of
-	// it at any depth (timed). Not while paused in t.Parallel, and not from
+	// clocks times the top-level tests that run: one runs while a test of
+	// its tree does, itself or a subtest of it at any depth (timed). Not
+	// while paused in t.Parallel, and not from
 	// the return of a test's function to the end of the subtests it then
 	// waits for (returned): testing runs other tests meanwhile, which have
 	// their own time.
@@ -206,11 +201,9 @@ func join(elems []string, sep string) string {
 }
 
 type tstate struct {
-	name   string
-	sub    string // the first-level subtest t belongs to, "" for a top-level test
+	name   string // t's top-level test
 	full   string // t's name
 	top    bool
-	first  bool // t is a first-level subtest
 	active bool
 	paused bool // in t.Parallel, until testing resumes it
 	timing bool // t counts in its test's time (timed)
@@ -224,29 +217,24 @@ type clock struct {
 }
 
 // timed has st count, or count no more, as running in its top-level test's
-// time and in its first-level subtest's. Called with mu held.
+// time. Called with mu held.
 func (st *tstate) timed(on bool) {
 	if st.timing == on {
 		return
 	}
 	st.timing = on
-	for _, name := range [2]string{st.name, st.sub} {
-		if name == "" {
-			continue
+	c := clocks[st.name]
+	if c == nil {
+		c = &clock{}
+		clocks[st.name] = c
+	}
+	if on {
+		if c.n++; c.n == 1 {
+			c.since = time.Now()
 		}
-		c := clocks[name]
-		if c == nil {
-			c = &clock{}
-			clocks[name] = c
-		}
-		if on {
-			if c.n++; c.n == 1 {
-				c.since = time.Now()
-			}
-		} else if c.n--; c.n == 0 {
-			durs[name] += time.Since(c.since)
-			delete(clocks, name)
-		}
+	} else if c.n--; c.n == 0 {
+		durs[st.name] += time.Since(c.since)
+		delete(clocks, st.name)
 	}
 }
 
@@ -285,13 +273,6 @@ func returned(t any) {
 	if st := states[t]; st != nil && !st.ended && waits(st) {
 		st.ended = true
 		st.timed(false)
-	}
-}
-
-func (st *tstate) run(d int) {
-	move(st.name, d)
-	if st.sub != "" {
-		move(st.sub, d)
 	}
 }
 
@@ -378,13 +359,9 @@ func Enter(t any) {
 	defer mu.Unlock()
 	st := states[t]
 	if st == nil {
-		st = &tstate{name: topName(full), sub: subName(full), full: full, top: indexByte(full, '/') < 0}
-		st.first = st.sub == full
+		st = &tstate{name: topName(full), full: full, top: indexByte(full, '/') < 0}
 		states[t] = st
-		if st.first {
-			hadSub[st.name] = true
-		}
-		if st.top || st.first {
+		if st.top {
 			st.baseG = runtime.NumGoroutine()
 			pruneLeakers(st.baseG)
 		}
@@ -394,7 +371,7 @@ func Enter(t any) {
 	}
 	if !st.active {
 		st.active = true
-		st.run(1)
+		move(st.name, 1)
 		recompute()
 	}
 	if st.paused {
@@ -543,7 +520,7 @@ func Pause(t any) {
 		st.active = false
 		st.paused = true
 		st.timed(false)
-		st.run(-1)
+		move(st.name, -1)
 		recompute()
 	}
 }
@@ -559,18 +536,14 @@ func leave(t any) {
 	}
 	if st.active {
 		st.active = false
-		st.run(-1)
+		move(st.name, -1)
 	}
 	st.timed(false)
 	if st.top && failed {
 		fails = append(fails, st.name)
 	}
-	if (st.top || st.first) && runtime.NumGoroutine() > st.baseG {
-		if st.top {
-			leakers[st.name] = st.baseG
-		} else {
-			leakers[st.sub] = st.baseG
-		}
+	if st.top && runtime.NumGoroutine() > st.baseG {
+		leakers[st.name] = st.baseG
 	}
 	delete(states, t)
 	// The parent that waited for its subtests goes on after the last of
@@ -620,18 +593,6 @@ func topName(name string) string {
 	return name
 }
 
-// subName returns "Test/sub" for a subtest at any depth below Test/sub.
-func subName(name string) string {
-	i := indexByte(name, '/')
-	if i < 0 {
-		return ""
-	}
-	if j := indexByte(name[i+1:], '/'); j >= 0 {
-		return name[:i+1+j]
-	}
-	return name
-}
-
 // startedKids reports whether this process started another: one that ended
 // and was waited for (childUsage), or one that was not, ended or still
 // running (hasChildren). Such a process says nothing itself if it links
@@ -644,18 +605,9 @@ func startedKids() bool { return childUsage() != (usage{}) || hasChildren() }
 // recompute sets the tests that hits are credited to; called with mu held.
 func recompute() {
 	var c []string
-	inSub := map[string]bool{}
 	for name, n := range running {
 		if n > 0 {
 			c = append(c, name)
-			if before, _, ok := cutSlash(name); ok {
-				inSub[before] = true
-			}
-		}
-	}
-	for name, n := range running {
-		if n > 0 && indexByte(name, '/') < 0 && !inSub[name] {
-			c = append(c, name+"/")
 		}
 	}
 	for name := range leakers {
@@ -1105,9 +1057,6 @@ func flush(path string, provisional bool) error {
 		w = append(w, "M\n"...)
 	}
 	for _, name := range order {
-		if n := len(name); n > 0 && name[n-1] == '/' && !hadSub[name[:n-1]] {
-			continue
-		}
 		w = append(w, "T "+name+"\n"...)
 		for _, e := range recs[name] {
 			w = append(w, e.kind)

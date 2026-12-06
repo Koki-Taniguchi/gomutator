@@ -126,8 +126,6 @@ type dryTest struct {
 
 type dryResult struct {
 	tests     map[string]*dryTest
-	order     []string // test names in the order of their records
-	subDurs   map[string]float64
 	counts    map[string]int64
 	durations map[string]float64
 	wall      float64
@@ -504,7 +502,7 @@ func (e *engine) parseDry(path string, extraChild ...string) (*dryResult, error)
 		return nil, fmt.Errorf("dry run wrote no records (does the test binary exit before m.Run() returns, or run the tests other than by m.Run() in a test file, such as with goleak.VerifyTestMain?): %v", err)
 	}
 	defer func() { _ = f.Close() }() // read only
-	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}, subDurs: map[string]float64{}}
+	dr := &dryResult{tests: map[string]*dryTest{}, counts: map[string]int64{}, durations: map[string]float64{}}
 	var keys [][]string   // file index -> local -> mutant key
 	var scopes [][]string // file index -> probe -> scope key
 	// The runtime counts a site's evaluations at its first mutant (C), and
@@ -535,7 +533,6 @@ func (e *engine) parseDry(path string, extraChild ...string) (*dryResult, error)
 			name := strings.TrimPrefix(strings.TrimPrefix(line, "T"), " ")
 			if dr.tests[name] == nil {
 				dr.tests[name] = newDryTest()
-				dr.order = append(dr.order, name)
 			}
 			cur = dr.tests[name]
 		case 'H', 'I', 'S', 'C':
@@ -578,17 +575,13 @@ func (e *engine) parseDry(path string, extraChild ...string) (*dryResult, error)
 					}
 				}
 			}
-		case 'D': // "D <nanoseconds> <test>": how long a test, or a first-level subtest, ran
+		case 'D': // "D <nanoseconds> <test>": how long a test ran
 			p := strings.SplitN(line, " ", 3)
 			if len(p) != 3 {
 				return nil, fmt.Errorf("dry run records: malformed record %q", line)
 			}
 			ns, _ := strconv.ParseInt(p[1], 10, 64)
-			if secs := time.Duration(ns).Seconds(); strings.Contains(p[2], "/") {
-				dr.subDurs[p[2]] = secs
-			} else {
-				dr.durations[p[2]] = secs
-			}
+			dr.durations[p[2]] = time.Duration(ns).Seconds()
 		case 'K': // the binary started a process
 			dr.kids = true
 		case 'M': // what the program before this one reached and read is not known: every test runs for the mutants its binary links
@@ -722,7 +715,6 @@ func (e *engine) mergeChild(path string, dr *dryResult) error {
 			if dt == nil {
 				dt = newDryTest()
 				dr.tests[rest] = dt
-				dr.order = append(dr.order, rest)
 			}
 			cur = append(cur, dt)
 		case "F":
@@ -799,9 +791,6 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 		if dt := dr.tests[n]; dt != nil {
 			ts.Reached, ts.Infected, ts.Scopes = keysOf(dt.reached), keysOf(dt.infected), keysOf(dt.scopes)
 		}
-		if ts.Duration >= slowTest {
-			ts.Subs, ts.Body = subtests(n, dr)
-		}
 		e.next.Tests[testID(ip, n)] = ts
 	}
 	if dr.started || dr.kids {
@@ -845,28 +834,4 @@ func (e *engine) mergeDry(ip string, names []string, dr *dryResult) {
 			e.hits[k] = c
 		}
 	}
-}
-
-// subtests returns the first-level subtests of test n that the runtime saw
-// and what n reached outside them (in one whose function is in no test file
-// too), or nothing when n has fewer than two.
-func subtests(n string, dr *dryResult) ([]SubTest, []string) {
-	prefix := n + "/"
-	var subs []SubTest
-	for _, name := range dr.order {
-		rest, ok := strings.CutPrefix(name, prefix)
-		if !ok || rest == "" || strings.Contains(rest, "/") {
-			continue
-		}
-		dt := dr.tests[name]
-		subs = append(subs, SubTest{Name: rest, Duration: dr.subDurs[name], Reached: keysOf(dt.reached), Infected: keysOf(dt.infected)})
-	}
-	if len(subs) < 2 {
-		return nil, nil
-	}
-	var body []string
-	if dt := dr.tests[prefix]; dt != nil {
-		body = keysOf(dt.reached)
-	}
-	return subs, body
 }

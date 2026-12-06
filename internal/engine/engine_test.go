@@ -514,7 +514,6 @@ func TestPlanRunsCheapTestsFirst(t *testing.T) {
 // whole.
 func TestSlowTestsWhole(t *testing.T) {
 	endToEnd(t)
-	setSlowTest(t, 0.25) // the fixture's tests sleep a quarter of a second
 	dir := fixture(t, "slow")
 	res := run(t, dir, nil)
 	for _, c := range []struct{ fn, mutator, replacement, status string }{
@@ -547,7 +546,7 @@ func endToEnd(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 }
 
-// setSlowTest lowers the duration from which a test is slow, for the test.
+// setSlowTest sets the duration from which a run is slow, for the test.
 func setSlowTest(t *testing.T, secs float64) {
 	old := slowTest
 	slowTest = secs
@@ -1966,7 +1965,6 @@ func TestEnteredFileNamedAsAMark(t *testing.T) {
 // or prepares (ready, without which check panics, or fails).
 func TestSubtestsDecideWhole(t *testing.T) {
 	endToEnd(t)
-	setSlowTest(t, 0.25) // reset and prepare sleep
 	const reset = `package calc
 
 import (

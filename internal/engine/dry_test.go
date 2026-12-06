@@ -60,7 +60,6 @@ func TestParseDry(t *testing.T) {
 		"T TestA",
 		"I 0 4 1",
 		"D 1500000000 TestA",
-		"D 250000000 TestA/sub",
 		"D 2000000 TestB",
 		"E",
 	)
@@ -82,9 +81,6 @@ func TestParseDry(t *testing.T) {
 	dr, err := e.parseDry(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !slices.Equal(dr.order, []string{"TestA", "TestB", "TestC"}) {
-		t.Errorf("order %v", dr.order)
 	}
 	for name, want := range map[string][3][]string{
 		"":      {{"k0"}, {}, {}},
@@ -110,8 +106,8 @@ func TestParseDry(t *testing.T) {
 	}
 
 	// How long the tests ran, in seconds: the host's, not the output's.
-	if fmt.Sprint(dr.durations, dr.subDurs) != "map[TestA:1.5 TestB:0.002] map[TestA/sub:0.25]" {
-		t.Errorf("durations %v %v", dr.durations, dr.subDurs)
+	if fmt.Sprint(dr.durations) != "map[TestA:1.5 TestB:0.002]" {
+		t.Errorf("durations %v", dr.durations)
 	}
 
 	if dr.partial || dr.again {
@@ -289,7 +285,6 @@ func TestKeepCoverage(t *testing.T) {
 // TestMergeDry: what a binary's dry run records for its tests and for the
 // binary.
 func TestMergeDry(t *testing.T) {
-	setSlowTest(t, 1)
 	dt := func(keys ...string) *dryTest {
 		d := newDryTest()
 		for _, k := range keys {
@@ -311,9 +306,7 @@ func TestMergeDry(t *testing.T) {
 				"x.org/y2": {},
 			}}
 		e.mergeDry("m/p", names, &dryResult{
-			tests:     map[string]*dryTest{"TestA": dt("k1"), "TestB": dt("k2"), "TestB/x": dt("k2"), "TestB/y": dt(), "": dt("init")},
-			order:     []string{"TestA", "TestB/x", "TestB/y", "TestB"},
-			subDurs:   map[string]float64{"TestB/x": 1.2, "TestB/y": 0.7},
+			tests:     map[string]*dryTest{"TestA": dt("k1"), "TestB": dt("k2"), "": dt("init")},
 			durations: map[string]float64{"TestA": 0.5, "TestB": 2},
 			wall:      wall,
 			counts:    map[string]int64{"k1": 5, "k2": 7},
@@ -323,10 +316,10 @@ func TestMergeDry(t *testing.T) {
 	}
 	e := merge([]string{"TestA", "TestB"}, 3)
 	a, b := e.next.Tests["m/p#TestA"], e.next.Tests["m/p#TestB"]
-	if got := fmt.Sprintf("%s %s %s:%d %s %v %v %v %v %v", a.Pkg, a.Name, a.File, a.Line, a.Hash, a.Duration, a.Reached, a.Infected, a.Scopes, a.Subs); got != "m/p TestA p/a_test.go:3 ha 0.5 [k1] [k1] [s/k1] []" {
+	if got := fmt.Sprintf("%s %s %s:%d %s %v %v %v %v", a.Pkg, a.Name, a.File, a.Line, a.Hash, a.Duration, a.Reached, a.Infected, a.Scopes); got != "m/p TestA p/a_test.go:3 ha 0.5 [k1] [k1] [s/k1]" {
 		t.Errorf("TestA: %s", got)
 	}
-	if len(b.Subs) != 2 || b.Subs[0].Name != "x" || b.Subs[1].Duration != 0.7 || b.Duration != 2 {
+	if b.Duration != 2 || !slices.Equal(b.Reached, []string{"k2"}) {
 		t.Errorf("TestB: %+v", b)
 	}
 	if e.next.Tests["m/p#TestC"] != nil {

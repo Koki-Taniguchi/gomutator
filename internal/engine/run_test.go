@@ -576,15 +576,14 @@ func TestUnsavedCacheRun(t *testing.T) {
 // fail alone over what one left out prepares), and the whole test stops at
 // its first failure anyway.
 func TestSlowTestRunsWhole(t *testing.T) {
-	setSlowTest(t, 1)
 	p := calc()
 	p.src["calc_test.go"] += "\nfunc TestSlow(t *testing.T) {}\n"
 	p.durations["TestSlow"] = 2
 	p.subs = map[string][]fakeSub{"TestSlow": {
-		{name: "add", calls: []string{"Add"}, dur: 0.4},
-		{name: "pos", calls: []string{"Pos"}, dur: 0.3},
-		{name: "pos2", calls: []string{"Pos"}, dur: 0.3},
-		{name: "rest", dur: 0.9},
+		{name: "add", calls: []string{"Add"}},
+		{name: "pos", calls: []string{"Pos"}},
+		{name: "pos2", calls: []string{"Pos"}},
+		{name: "rest"},
 	}}
 	f := newFake(t, map[string]*fakePkg{"calc": p})
 	f.fails = func(m instrument.Mutant, run []string) []string {

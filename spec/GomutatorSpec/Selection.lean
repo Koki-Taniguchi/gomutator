@@ -18,7 +18,7 @@ Three separate premises bridge the full-suite baseline to an optimized run:
 2. **Engine responsibility — candidate coverage**: every test in the target
    suite that infects the mutant under the dry run is included in the planned
    runs (`hcov`), and the plan only runs tests from the target suite (`hsub`).
-   This covers both narrowed plans (`Verdict.plan` over infecting tests) and
+   This covers both plans of the infecting tests alone (`Verdict.plan`) and
    conservative whole-binary fallbacks.
 3. **Launch-condition equivalence (`ProcOk`)**: running a process on a test list
    `r` passes iff every test in `r` passes individually. Even a single
@@ -81,8 +81,8 @@ theorem selection_preserves_verdict
 
 /-- Corollary for `Verdict.plan` over the infecting tests: narrowing to the
 infecting tests and scheduling them with `plan` (previous killer, sibling
-killers, fast batch, slow tests shortest first) preserves survival vs detection
-compared to running the full suite `[ts]`. -/
+killers, the others in batches that hold each once) preserves survival vs
+detection compared to running the full suite `[ts]`. -/
 theorem optimized_plan_preserves_verdict
     {S : Sem} {same : S.V → S.V → Bool} [DecidableEq (Test S)]
     (hsame : ∀ x y, same x y = true → x = y)
@@ -91,11 +91,12 @@ theorem optimized_plan_preserves_verdict
     {proc : List (Test S) → Outcome}
     (hp : ProcOk (testOutcome p n a) proc)
     (killer : Option (Test S)) (siblings : List (Test S))
-    (fast : Test S → Bool) (shorter : Test S → Test S → Bool) :
-    runPlan proc (plan killer siblings fast shorter (ts.filter (fun t => infects same a n t.input p))) = .survived ↔
+    (batches : List (Test S) → List (List (Test S)))
+    (hb : ∀ l, (batches l).flatten.Perm l) :
+    runPlan proc (plan killer siblings batches (ts.filter (fun t => infects same a n t.input p))) = .survived ↔
       runPlan proc [ts] = .survived := by
   let cands := ts.filter (fun t => infects same a n t.input p)
-  have hperm := plan_perm killer siblings fast shorter cands
+  have hperm := plan_perm killer siblings batches hb cands
   apply selection_preserves_verdict hsame p n a ts base hp
   · intro t ht hinf
     exact hperm.mem_iff.mpr (List.mem_filter.mpr ⟨ht, hinf⟩)

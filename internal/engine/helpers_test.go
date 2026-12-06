@@ -25,34 +25,6 @@ func TestDryName(t *testing.T) {
 	}
 }
 
-// TestSubtests: a test's first-level subtests in the order they ran, and
-// what it reached outside them; none when it has fewer than two.
-func TestSubtests(t *testing.T) {
-	reached := func(keys ...string) *dryTest {
-		dt := newDryTest()
-		for _, k := range keys {
-			dt.reached[k] = struct{}{}
-		}
-		return dt
-	}
-	dr := &dryResult{
-		order: []string{"TestA", "TestA/", "TestA/two", "TestA/one", "TestA/two/deep", "TestAB/x", "TestB/x"},
-		tests: map[string]*dryTest{
-			"TestA": reached("k1"), "TestA/": reached("k3", "k2"), "TestA/two": reached("k4"), "TestA/one": reached(),
-			"TestA/two/deep": reached("k5"), "TestAB/x": reached(), "TestB/x": reached(),
-		},
-		subDurs: map[string]float64{"TestA/one": 0.5, "TestA/two": 1, "TestA/two/deep": 0.25, "TestAB/x": 1, "TestB/x": 1},
-	}
-	subs, body := subtests("TestA", dr)
-	if len(subs) != 2 || subs[0].Name != "two" || subs[1].Name != "one" || subs[0].Duration != 1 ||
-		!slices.Equal(subs[0].Reached, []string{"k4"}) || !slices.Equal(body, []string{"k2", "k3"}) {
-		t.Errorf("subtests %+v, body %v", subs, body)
-	}
-	if subs, _ := subtests("TestB", dr); subs != nil {
-		t.Errorf("one subtest: %+v", subs)
-	}
-}
-
 // TestReusable: when a verdict of an earlier run still holds.
 func TestReusable(t *testing.T) {
 	e := &engine{next: &Snapshot{Tests: map[string]*TestState{"t1": {Fingerprint: "f1"}, "t2": {Fingerprint: "f2"}}}}

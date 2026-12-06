@@ -16,9 +16,9 @@ import (
 	"github.com/Koki-Taniguchi/gomutator/internal/instrument"
 )
 
-// TestPlanRunsEachTestOnce: the plan runs every covering test exactly once,
-// the previous killer first and each slow test alone, shortest first
-// (spec/GomutatorSpec/Verdict.lean: plan_perm).
+// TestPlanRunsEachTestOnce: the plan runs every covering test exactly once
+// (spec/GomutatorSpec/Verdict.lean: plan_perm), the previous killer first,
+// and the slow tests that run alone shortest first.
 func TestPlanRunsEachTestOnce(t *testing.T) {
 	f := func(seed uint64) bool {
 		r := rand.New(rand.NewPCG(seed, 0))

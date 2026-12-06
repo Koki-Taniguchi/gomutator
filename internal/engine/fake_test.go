@@ -143,11 +143,10 @@ type fakePkg struct {
 	subs      map[string][]fakeSub // subtests by test
 }
 
-// fakeSub is a subtest: the functions it calls, its dry-run seconds.
+// fakeSub is a subtest: the functions it calls.
 type fakeSub struct {
 	name  string
 	calls []string
-	dur   float64
 }
 
 const fakeModPath = "example.com/m"
@@ -849,21 +848,13 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	calls(p.init)
 	for _, t := range run {
 		// As the runtime credits them: the test with everything its
-		// subtests did, "t/" with its own code, each subtest.
+		// subtests did.
 		all := slices.Clone(p.calls[t])
 		for _, sub := range p.subs[t] {
 			all = append(all, sub.calls...)
 		}
 		fmt.Fprintf(&b, "T %s\n", t)
 		calls(all)
-		if subs := p.subs[t]; len(subs) > 0 {
-			fmt.Fprintf(&b, "T %s/\n", t)
-			calls(p.calls[t])
-			for _, sub := range subs {
-				fmt.Fprintf(&b, "T %s/%s\n", t, sub.name)
-				calls(sub.calls)
-			}
-		}
 	}
 	if slices.ContainsFunc(f.dryKids, func(t string) bool { return t == "" || slices.Contains(run, t) }) {
 		b.WriteString("K\n")
@@ -871,9 +862,6 @@ func (f *fakeModule) dry(e *engine, rel string, run []string, out string) error 
 	// How long they ran, as the host times them.
 	for _, t := range run {
 		fmt.Fprintf(&b, "D %d %s\n", time.Duration(p.durations[t]*float64(time.Second)), t)
-		for _, sub := range p.subs[t] {
-			fmt.Fprintf(&b, "D %d %s/%s\n", time.Duration(sub.dur*float64(time.Second)), t, sub.name)
-		}
 	}
 	// As the runtime does: a site's evaluations counted at its first mutant.
 	for i, fs := range files {

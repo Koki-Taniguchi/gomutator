@@ -659,9 +659,9 @@ func matchPkg(pattern, ip, mod string) bool {
 	return ok || pattern == ip
 }
 
-// slowTest is the dry-run duration from which a test runs in a process of
-// its own, after the cheaper tests had their chance to kill the mutant. A
-// variable so that tests of the engine need not be that slow.
+// slowTest is the dry-run time from which a run tells how much slower the
+// tests are under mutation (observe). A variable so that tests of the
+// engine need not be that slow.
 var slowTest = 1.0
 
 type testRun struct {
