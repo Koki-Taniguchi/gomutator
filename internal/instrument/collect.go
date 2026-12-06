@@ -1442,8 +1442,8 @@ func (c *collector) emptyArg(e ast.Expr, param types.Type) bool {
 		return isNil
 	case *ast.CompositeLit:
 		return len(e.Elts) == 0
-	case *ast.CallExpr: // a conversion
-		return len(e.Args) == 1 && c.info.Types[e.Fun].IsType() && c.emptyArg(e.Args[0], param)
+	case *ast.CallExpr: // a conversion, which has one argument
+		return c.info.Types[e.Fun].IsType() && c.emptyArg(e.Args[0], param)
 	}
 	return false
 }
@@ -1508,15 +1508,19 @@ func (c *collector) callSite(x *ast.CallExpr) (*site, []variant) {
 		}
 		name := f.Sel.Name
 		full := pn.Imported().Path() + "." + name
+		to, swap := callSwaps[full]
+		if !swap && !callDrops[full] {
+			return nil, nil
+		}
 		// strings.TrimPrefix(s, ""), TrimSuffix(s, "") and s are the same,
 		// and so with the empty slice of bytes; no element is one of none,
 		// IndexAny(s, "") (Equivalent.lean: trim_empty_affix,
 		// trim_empty_cutset, index_any_empty). TestCallTablesSameProgram
-		// asks Go, for every function of the tables.
-		sig, _ := c.info.TypeOf(f).(*types.Signature)
-		empty := len(x.Args) == 2 && sig != nil && sig.Params().Len() == 2 && c.emptyArg(x.Args[1], sig.Params().At(1).Type())
+		// asks Go, for every function of the tables: each is a declared
+		// function, and has two parameters where it is given two arguments.
+		empty := len(x.Args) == 2 && c.emptyArg(x.Args[1], c.info.TypeOf(f).(*types.Signature).Params().At(1).Type())
 		same := empty && (strings.HasPrefix(name, "Has") || strings.HasPrefix(name, "Trim") || strings.HasSuffix(name, "IndexAny"))
-		if to, ok := callSwaps[full]; ok && !same {
+		if swap && !same {
 			vs = append(vs, variant{mutator: "MethodExpression", display: id.Name + "." + to + targs + "(" + args() + ")", repl: c.calleeRepl(x, f.Sel, to), fun: id.Name + "." + to + ctargs, weak: true})
 			// slices.Min of an empty slice panics, with its own name.
 			mayPanic = full == "slices.Min" || full == "slices.Max"

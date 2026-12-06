@@ -180,20 +180,30 @@ func TestCallTablesSameProgram(t *testing.T) {
 			written[m.Func] = append(written[m.Func], m.Replacement)
 		}
 	}
+	// A mutant is written where Go tells the two programs apart, and only
+	// there.
 	left, made := 0, 0
 	for i, c := range calls {
 		swapSame, dropSame, _ := strings.Cut(same[i], " ")
-		for _, repl := range written["F"+strconv.Itoa(i)] {
-			isDrop := repl == "p0"
+		got := written["F"+strconv.Itoa(i)]
+		for _, m := range []struct {
+			to                string
+			in, written, same bool
+		}{
+			{c.to, c.swap, slices.ContainsFunc(got, func(repl string) bool { return repl != "p0" }), swapSame == "true"},
+			{"p0", c.drop, slices.Contains(got, "p0"), dropSame == "true"},
+		} {
 			switch {
-			case isDrop && dropSame == "true", !isDrop && swapSame == "true":
-				t.Errorf("%s -> %s is the same program", c.orig, repl)
-			default:
+			case !m.in:
+			case m.written && m.same:
+				t.Errorf("%s -> %s is the same program", c.orig, m.to)
+			case !m.written && !m.same:
+				t.Errorf("%s -> %s is another program, and no mutant is written", c.orig, m.to)
+			case m.written:
 				made++
+			default:
+				left++
 			}
-		}
-		if (c.swap && swapSame == "true" || c.drop && dropSame == "true") && len(written["F"+strconv.Itoa(i)]) == 0 {
-			left++
 		}
 	}
 	if left == 0 || made == 0 {
@@ -258,17 +268,20 @@ func All(xs []int, s string, ok bool) (int, error) {
 // arguments written out; none where it is the same call (an empty prefix or
 // suffix).
 func TestCallSwaps(t *testing.T) {
-	res := instrumentSrc(t, "package p\n\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n\n"+
+	res := instrumentSrc(t, "package p\n\nimport (\n\t\"bytes\"\n\t\"slices\"\n\t\"strings\"\n)\n\n"+
 		"func Typed(xs []int) int { return slices.Min[[]int](xs) }\n\n"+
 		"func Empty(s string) (string, bool, string) { return strings.TrimPrefix(s, \"\"), strings.HasSuffix(s, \"\"), strings.Trim(s, \"\") }\n\n"+
-		"func NilFunc(s string) string { return strings.TrimFunc(s, nil) }\n", nil)
+		"func NilFunc(s string) string { return strings.TrimFunc(s, nil) }\n\n"+
+		// Not known to be empty: what a call gives, a field.
+		"func Given(b []byte, v struct{ pre []byte }) (bool, bool, bool) {\n\treturn bytes.HasPrefix(b, of(\"\")), bytes.HasPrefix(b, none()), bytes.HasPrefix(b, v.pre)\n}\n\n"+
+		"func of(string) []byte { return nil }\n\nfunc none() []byte { return nil }\n", nil)
 	var calls []string
 	for _, m := range res.Mutants {
 		if m.Mutator == "MethodExpression" {
 			calls = append(calls, m.Func+"|"+m.Replacement)
 		}
 	}
-	if fmt.Sprint(calls) != "[Typed|slices.Max[[]int](xs) NilFunc|s]" {
+	if fmt.Sprint(calls) != `[Typed|slices.Max[[]int](xs) NilFunc|s Given|bytes.HasSuffix(b, of("")) Given|bytes.HasSuffix(b, none()) Given|bytes.HasSuffix(b, v.pre)]` {
 		t.Errorf("calls %v", calls)
 	}
 	got := mutantsOf(instrumentSrc(t, `package p
