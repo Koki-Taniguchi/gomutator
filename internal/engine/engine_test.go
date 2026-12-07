@@ -544,6 +544,21 @@ func endToEnd(t *testing.T) {
 		t.Skip("end to end")
 	}
 	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", testGoFlags())
+}
+
+// startGoFlags is GOFLAGS as the tests started. Where gomutator runs on
+// itself (make mutate), that is the GOFLAGS of its runs, which name its
+// overlay: an engine a test runs would take the overlay for the user's and
+// stop. The module of a test has the GOFLAGS the test sets, and no other.
+var startGoFlags = os.Getenv("GOFLAGS")
+
+// testGoFlags returns GOFLAGS as the test set it, "" where it did not.
+func testGoFlags() string {
+	if v := os.Getenv("GOFLAGS"); v != startGoFlags {
+		return v
+	}
+	return ""
 }
 
 // setSlowTest sets the duration from which a run is slow, for the test.

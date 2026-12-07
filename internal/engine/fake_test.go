@@ -300,6 +300,9 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 			if _, ok := env[name]; !ok && name != "GOWORK" {
 				env[name] = os.Getenv(name)
 			}
+			if name == "GOFLAGS" {
+				env[name] = testGoFlags()
+			}
 		}
 		if env["GOWORK"] == "" { // as go finds it: the first go.work from the module up
 			for d := f.root; ; d = filepath.Dir(d) {
