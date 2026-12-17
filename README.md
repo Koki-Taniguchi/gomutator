@@ -21,7 +21,7 @@ the design of [mizchi/mutator](https://github.com/mizchi/mutator) (Vitest).
   infected* or *not reached*, which tells what the tests lack: an assertion,
   an input or a test case.
 
-Requires Go 1.27.4 or later, and the same Go version for building gomutator and
+Requires Go 1.27.5 or later, and the same Go version for building gomutator and
 the module under test (it reads the compiler's export data).
 
 ## Install
