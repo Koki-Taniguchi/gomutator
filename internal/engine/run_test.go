@@ -168,6 +168,82 @@ func TestAcceptedRun(t *testing.T) {
 	}
 }
 
+// TestAcceptanceRecheck: a cached kill does not call for removing an
+// acceptance. A fresh kill under --only does. A rejected site counts only
+// when selected, even when it was already disabled on an earlier run.
+func TestAcceptanceRecheck(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.fails = killAdd
+	cold := f.mustRun(nil)
+	add := find(t, cold, "Add", "ArithmeticOperator", "a - b").Key
+	pos := find(t, cold, "Pos", "EqualityOperator", "a >= 0").Key
+	f.write(AcceptedFile, fmt.Sprintf(`{%q:"add", %q:"pos", "missing":"gone"}`, add, pos))
+	res := f.mustRun(nil)
+	if len(res.Acceptance.Killed) != 0 || !slices.Equal(res.Acceptance.Stale, []string{"missing"}) {
+		t.Errorf("accepted after cached kill: %+v", res.Acceptance)
+	}
+	f.compileError = "Pos EqualityOperator a >= 0"
+	res = f.mustRun(func(c *Config) { c.NoCache = true })
+	if !slices.Equal(res.Acceptance.CompileError, []string{pos}) || status(res, "Pos", "EqualityOperator", "a >= 0") != rejectedStatus {
+		t.Errorf("accepted site no longer compiles: %+v", res.Acceptance)
+	}
+	res = f.mustRun(func(c *Config) { c.Only = []string{add[:8]} })
+	if !slices.Equal(res.Acceptance.Killed, []string{add}) || len(res.Acceptance.CompileError) != 0 || len(res.Acceptance.Stale) != 0 ||
+		status(res, "Add", "ArithmeticOperator", "a - b") != Killed+"/" {
+		t.Errorf("--only Add: %+v", res.Acceptance)
+	}
+	f.fails = nil
+	res = f.mustRun(func(c *Config) { c.Only = []string{add} })
+	if len(res.Acceptance.Killed) != 0 || status(res, "Add", "ArithmeticOperator", "a - b") != Survived+"/" {
+		t.Errorf("previous kill survived the recheck: %+v", res.Acceptance)
+	}
+	f.changes = &gitdiff.Changes{Ranges: map[string][][2]int{"calc/calc.go": {{3, 3}}}}
+	for _, tc := range []struct {
+		name string
+		mod  func(*Config)
+	}{
+		{"since", func(c *Config) { c.Since = "main" }},
+		{"shard", func(c *Config) { c.Shard, c.Shards = 1, 2 }},
+		{"exclude", func(c *Config) { c.ExcludeMutators = []string{"EqualityOperator"} }},
+		{"arid", func(c *Config) { c.AridCallees = []string{"example.com/m/calc.Pos"} }},
+		{"serial-on", func(c *Config) { c.SerialOn = []string{"./calc"} }},
+		{"tags", func(c *Config) { c.Tags = "custom" }},
+	} {
+		r := f.mustRun(tc.mod)
+		if len(r.Acceptance.Stale) != 0 || len(r.Warnings) != 0 || len(r.Acceptance.Killed) != 0 ||
+			(tc.name == "since" && len(r.Acceptance.CompileError) != 0) {
+			t.Errorf("%s: %+v, warnings %q", tc.name, r.Acceptance, r.Warnings)
+		}
+	}
+	t.Setenv("GOFLAGS", "-tags=custom")
+	if r := f.mustRun(nil); len(r.Acceptance.Stale) != 0 {
+		t.Errorf("GOFLAGS tags: %+v", r.Acceptance)
+	}
+}
+
+func TestAcceptedOtherPackage(t *testing.T) {
+	other := &fakePkg{
+		src:   map[string]string{"other.go": "package other\nfunc Neg(x int) int { return -x }\n", "other_test.go": "package other\nimport \"testing\"\nfunc TestNeg(t *testing.T) {}\n"},
+		calls: map[string][]string{"TestNeg": {"Neg"}},
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
+	f.compileError = "Neg UnaryOperator x"
+	all := f.mustRun(nil)
+	neg := find(t, all, "Neg", "UnaryOperator", "x").Key
+	add := find(t, all, "Add", "ArithmeticOperator", "a - b").Key
+	f.write(AcceptedFile, fmt.Sprintf(`{%q:"add", %q:"neg"}`, add, neg))
+	part := f.mustRun(func(c *Config) { c.Patterns = []string{"./calc"} })
+	if len(part.Acceptance.Stale) != 0 || len(part.Acceptance.CompileError) != 0 || len(part.Warnings) != 0 {
+		t.Errorf("other package reported in ./calc: %+v %q", part.Acceptance, part.Warnings)
+	}
+	again := f.mustRun(nil)
+	if !slices.Equal(again.Acceptance.CompileError, []string{neg}) || status(again, "Neg", "UnaryOperator", "x") != rejectedStatus || len(f.ran("build")) != 0 {
+		t.Errorf("after ./calc: %+v, builds %v", again.Acceptance, f.ran("build"))
+	}
+}
+
+const rejectedStatus = CompileError + "/cannot use x (untyped string constant) as int value"
+
 // TestCompileErrorRun: a site the compiler rejects is left out, its mutants
 // reported as compile errors, and the binary built again without it.
 func TestCompileErrorRun(t *testing.T) {
@@ -175,7 +251,7 @@ func TestCompileErrorRun(t *testing.T) {
 	f.fails = killAdd
 	f.compileError = "Add ArithmeticOperator a - b"
 	res := f.mustRun(nil)
-	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != rejectedStatus {
 		t.Errorf("the rejected site: %s", s)
 	}
 	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != Survived+"/" {
@@ -184,14 +260,28 @@ func TestCompileErrorRun(t *testing.T) {
 	if got := f.ran("build"); len(got) != 2 {
 		t.Errorf("builds %v", got)
 	}
+	warm := f.mustRun(nil)
+	if s := status(warm, "Add", "ArithmeticOperator", "a - b"); s != rejectedStatus || len(f.runs) != 0 {
+		t.Errorf("cached diagnostic: %q, runs %v", s, f.runs)
+	}
 	// The next run that builds knows: no failed build first.
 	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
 	again := f.mustRun(nil)
 	if got := f.ran("build"); len(got) != 1 {
 		t.Errorf("builds after the site was left out: %v", got)
 	}
-	if s := status(again, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+	if s := status(again, "Add", "ArithmeticOperator", "a - b"); s != rejectedStatus {
 		t.Errorf("the rejected site, next run: %s", s)
+	}
+	// A pre-diagnostic snapshot could have disabled a working site on
+	// an optimization message. The first run on it must try that site.
+	f.e.next.CompileErrors = nil
+	if err := f.e.next.save(filepath.Join(f.root, ".gomutator", "snapshot.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.compileError = ""
+	if s := status(f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
+		t.Errorf("old snapshot kept an unverified compile error: %s", s)
 	}
 }
 
@@ -773,7 +863,7 @@ func TestBuildFlags(t *testing.T) {
 	f := newFake(t, map[string]*fakePkg{"calc": calc()})
 	f.compileError = "Add ArithmeticOperator a - b"
 	f.mustRun(func(c *Config) { c.Tags = "integration" })
-	want := "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e -tags integration example.com/m/calc"
+	want := "build -c -json -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e -tags integration example.com/m/calc"
 	if got := f.flagged("build "); len(got) != 2 || got[0] != want || got[1] != want {
 		t.Errorf("builds:\n%s\nwant twice:\n%s", strings.Join(got, "\n"), want)
 	}
@@ -873,7 +963,7 @@ func TestLateCompileError(t *testing.T) {
 	f.write("calc/calc_test.go", calc().src["calc_test.go"]+"\nfunc TestMore(t *testing.T) {}\n")
 	f.compileError = "Pos EqualityOperator a >= 0"
 	res := f.mustRun(nil)
-	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != CompileError+"/" {
+	if s := status(res, "Pos", "EqualityOperator", "a >= 0"); s != rejectedStatus {
 		t.Errorf("the rejected site: %s", s)
 	}
 	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != Killed+"/" {
@@ -1735,7 +1825,7 @@ func TestOnlyBuildsWhatTheDryRunDidNot(t *testing.T) {
 	if got := f.ran("run "); fmt.Sprint(got) != "[run calc Pos EqualityOperator a >= 0 ]" {
 		t.Errorf("ran %v", got)
 	}
-	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != rejectedStatus {
 		t.Errorf("the rejected site: %s", s)
 	}
 	f.buildFails = "# example.com/m/calc\nbroken\n"
@@ -1790,8 +1880,8 @@ func TestRebuildWhatFailed(t *testing.T) {
 	f.compileError = "Add ArithmeticOperator a - b"
 	f.write(".gomutator/bin/tmp/0/"+binaryName("example.com/m/calc"), "stale")
 	res := f.mustRun(nil)
-	if got := f.flagged("build "); len(got) != 2 || got[0] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc" ||
-		got[1] != "build -c -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc example.com/m/other" {
+	if got := f.flagged("build "); len(got) != 2 || got[0] != "build -c -json -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc" ||
+		got[1] != "build -c -json -vet=off -overlay=ROOT/.gomutator/overlay.json -o ROOT/.gomutator/bin/tmp/0/ -gcflags=example.com/m/...=-e example.com/m/calc example.com/m/other" {
 		t.Errorf("builds:\n%s", strings.Join(got, "\n"))
 	}
 	n := 0
@@ -1812,7 +1902,7 @@ func TestRebuildWhatFailed(t *testing.T) {
 	f = newFake(t, map[string]*fakePkg{"calc": calc(), "other": other})
 	f.compileError = "Neg UnaryOperator x"
 	res = f.mustRun(nil)
-	if s := status(res, "Neg", "UnaryOperator", "x"); s != CompileError+"/" || fmt.Sprint(f.ran("build")) != "[build example.com/m/calc example.com/m/other build example.com/m/other]" {
+	if s := status(res, "Neg", "UnaryOperator", "x"); s != rejectedStatus || fmt.Sprint(f.ran("build")) != "[build example.com/m/calc example.com/m/other build example.com/m/other]" {
 		t.Errorf("the rejected site: %s, %v", s, f.ran("build"))
 	}
 }
@@ -2144,7 +2234,7 @@ func TestInstrumentOnlyWhatChanged(t *testing.T) {
 	if !strings.Contains(f.log.String(), "gomutator: instrumenting 2 of 2 packages\n") || fmt.Sprint(f.ran("build")) != "[build example.com/m/other]" {
 		t.Errorf("calc's overlay gone: builds %v\n%s", f.ran("build"), f.log)
 	}
-	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != CompileError+"/" {
+	if s := status(res, "Add", "ArithmeticOperator", "a - b"); s != rejectedStatus {
 		t.Errorf("the site that did not compile: %s", s)
 	}
 }

@@ -33,7 +33,7 @@ import (
 )
 
 // Version is the tool version.
-const Version = "0.1.1"
+const Version = "0.1.2"
 
 // cacheRev is in the environment key (envHash): a snapshot made with another
 // starts over. Bump it with every change to the instrumentation, the runtime,
@@ -133,9 +133,18 @@ type Result struct {
 	Decided int    // mutants decided from coverage without running
 	// Processes is how many times a test binary was started: dry runs,
 	// mutant runs and their checks.
-	Processes int
-	Timing    Timing
-	Warnings  []string
+	Processes  int
+	Timing     Timing
+	Warnings   []string
+	Acceptance Acceptance
+}
+
+// Acceptance lists ids in AcceptedFile worth reviewing, sorted by id.
+// A normal run skips accepted mutants, so only a recheck can report a kill.
+type Acceptance struct {
+	Killed       []string `json:"killed"`
+	CompileError []string `json:"compileError"`
+	Stale        []string `json:"stale"`
 }
 
 // MutantResult is a mutant with its verdict.
@@ -231,7 +240,6 @@ type engine struct {
 	next           *Snapshot
 	pkgs           map[string]*pkgData // main-module packages by import path
 	order          []string            // sorted import paths of pkgs
-	disabled       map[string]bool     // mutant keys that failed to compile
 	accepted       map[string]string   // mutant key -> why it is accepted as equivalent
 	overlay        map[string]string
 	result         *Result
@@ -312,7 +320,7 @@ func newEngine(cfg Config) *engine {
 		name, _, _ := strings.Cut(kv, "=")
 		return IsReservedWorkerEnv(name)
 	})
-	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{}, disabled: map[string]bool{},
+	e := &engine{cfg: cfg, log: cfg.Log, env: env, overlay: map[string]string{},
 		bins: map[string]string{}, hits: map[string]int64{}, affected: map[string]bool{}, serialAll: map[string]bool{},
 		noFailfast: map[string]bool{},
 		runBin:     runProcess, diff: gitdiff.Diff, importer: gcImporter}
@@ -1001,6 +1009,20 @@ func envHash(fields []string, short bool, goMod, goWork []byte) string {
 func cachedSnapshot(loaded *Snapshot, env string) *Snapshot {
 	if loaded.Env != env {
 		return newSnapshot()
+	}
+	// Older versions could disable a site in a successful package on
+	// the strength of an optimization message. Rebuild those snapshots
+	// once. A snapshot without rejected sites is still safe to reuse.
+	if len(loaded.CompileErrors) == 0 {
+		for _, p := range loaded.Packages {
+			for _, f := range p.Files {
+				for i := range f.Mutants {
+					if f.Mutants[i].CompileError {
+						return newSnapshot()
+					}
+				}
+			}
+		}
 	}
 	return loaded
 }

@@ -89,6 +89,9 @@ func (e *engine) carryOver() {
 		e.next.Packages[ip] = ps
 		for _, f := range ps.Files {
 			for _, m := range f.Mutants {
+				if m.CompileError {
+					e.next.CompileErrors[m.Key] = e.snap.CompileErrors[m.Key]
+				}
 				if st := e.snap.Mutants[m.Key]; st != nil && e.next.Mutants[m.Key] == nil {
 					e.next.Mutants[m.Key] = st
 				}
@@ -1632,17 +1635,45 @@ func (e *engine) restoreFromSnapshot() {
 	e.indexScopes()
 }
 
+// AcceptedFile stores only ids and reasons. With a partial selection there
+// is no way to distinguish a missing id from one in an unselected package.
+func (e *engine) checksAllAccepted() bool {
+	if !slices.Equal(e.cfg.Patterns, []string{"./..."}) || e.cfg.Shards > 1 ||
+		e.cfg.Tags != "" || strings.Contains(e.goFlags, "-tags") ||
+		len(e.cfg.SerialOn) > 0 || len(e.cfg.AridCallees) > 0 || len(e.cfg.ExcludeMutators) > 0 {
+		return false
+	}
+	// A test variant can prevent instrumentation of a declaration or
+	// a whole package. Consult the snapshot on the fast path too.
+	for ip, d := range e.pkgs {
+		if d.list.DepOnly || len(d.list.GoFiles)+len(d.list.CgoFiles) == 0 {
+			continue
+		}
+		p := e.next.Packages[ip]
+		if !d.target || p == nil || len(p.HiddenUsed) > 0 || len(p.Differs) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) {
 	cov := e.coverageIndex()
-	present := map[string]bool{}
+	a := &e.result.Acceptance
+	var missing map[string]string
+	if len(e.accepted) > 0 {
+		*a = Acceptance{Killed: []string{}, CompileError: []string{}, Stale: []string{}}
+		if changes == nil && only == nil && e.checksAllAccepted() {
+			missing = maps.Clone(e.accepted)
+		}
+	}
 	for _, m := range e.allMutants() {
-		present[m.Key] = true
 		mr := &MutantResult{Mutant: m, InScope: e.inScope(&m, changes, only), CoveredBy: cov.reached[m.Key]}
 		st := e.next.Mutants[m.Key]
 		reason, accepted := e.accepted[m.Key]
 		switch {
 		case m.CompileError:
-			mr.Status = CompileError
+			mr.Status, mr.Reason = CompileError, e.next.CompileErrors[m.Key]
 		case accepted && !only[m.Key]:
 			mr.Status, mr.Reason = Ignored, "accepted: "+reason
 		case !mr.InScope || st == nil:
@@ -1651,6 +1682,17 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 			mr.Status, mr.Reason, mr.Duration = st.Status, st.Reason, st.Duration
 			if st.Killer != "" {
 				mr.KilledBy = []string{st.Killer}
+			}
+		}
+		if accepted {
+			delete(missing, m.Key)
+			if mr.InScope {
+				switch mr.Status {
+				case CompileError:
+					a.CompileError = append(a.CompileError, m.Key)
+				case Killed:
+					a.Killed = append(a.Killed, m.Key)
+				}
 			}
 		}
 		if mr.InScope && mr.Status != Ignored {
@@ -1666,15 +1708,14 @@ func (e *engine) collectResults(changes *gitdiff.Changes, only map[string]bool) 
 		}
 		e.result.Mutants = append(e.result.Mutants, mr)
 	}
-	var gone []string
-	for k := range e.accepted {
-		if !present[k] {
-			gone = append(gone, k)
-		}
+	sort.Strings(a.CompileError)
+	sort.Strings(a.Killed)
+	for k := range missing {
+		a.Stale = append(a.Stale, k)
 	}
-	sort.Strings(gone)
-	for _, k := range gone {
-		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: accepted mutant %s is gone (its code changed; accept the new one again if it is still equivalent): %s", AcceptedFile, k, e.accepted[k]))
+	sort.Strings(a.Stale)
+	for _, k := range a.Stale {
+		e.result.Warnings = append(e.result.Warnings, fmt.Sprintf("%s: accepted mutant %s is gone from this build (check build settings and --mutate-noise before removing it): %s", AcceptedFile, k, missing[k]))
 	}
 	sort.SliceStable(e.result.Mutants, func(a, b int) bool {
 		x, y := e.result.Mutants[a], e.result.Mutants[b]

@@ -726,22 +726,46 @@ func TestFloatSitesRun(t *testing.T) {
 // ErrorReturn writes. Once the package changes, the site is tried again.
 func TestCompileErrorLeftOut(t *testing.T) {
 	endToEnd(t)
+	// A successful package also prints positions under -m. Its inlining
+	// decisions must not be mistaken for errors when calc fails to build.
+	t.Setenv("GOFLAGS", "-gcflags=example.com/m/...=-m=2")
+	t.Setenv("GODEBUG", "gotestjsonbuildtext=1")
 	// A local nil: return err -> return nil fails to compile (int is not
 	// error), while other sites in the function compile and run.
 	dir := module(t, map[string]string{
+		"other/other.go": "package other\nfunc Add(a, b int) int { return a + b }\n",
+		"other/other_test.go": `package other
+import ("os"; "testing")
+func TestAdd(t *testing.T) {
+	if os.Getenv("GODEBUG") != "gotestjsonbuildtext=1" { t.Fatal("GODEBUG changed") }
+	if Add(2, 3) != 5 { t.Fatal() }
+}
+`,
 		"calc/calc.go":      "package calc\n\nfunc Check(a, b int, err error) (int, error) {\n\tnil := 0\n\t_ = nil\n\tif a > b {\n\t\treturn a, err\n\t}\n\treturn b, err\n}\n",
 		"calc/calc_test.go": "package calc\n\nimport (\n\t\"errors\"\n\t\"testing\"\n)\n\nfunc TestCheck(t *testing.T) {\n\te := errors.New(\"bad\")\n\tif n, err := Check(3, 2, e); n != 3 || err != e {\n\t\tt.Fatal(n, err)\n\t}\n\tif n, err := Check(2, 3, e); n != 3 || err != e {\n\t\tt.Fatal(n, err)\n\t}\n}\n",
 	})
 	res := run(t, dir, nil)
-	if m := find(t, res, "Check", "ErrorReturn", "return a, nil"); m.Status != CompileError {
-		t.Errorf("return a, nil: %s, want CompileError", m.Status)
+	if m := find(t, res, "Add", "ArithmeticOperator", "a - b"); m.Status != Killed {
+		t.Errorf("successful package under -m: %s (%q)", m.Status, m.Reason)
+	}
+	rejected := find(t, res, "Check", "ErrorReturn", "return a, nil")
+	if rejected.Status != CompileError || !strings.Contains(rejected.Reason, "cannot use nil") || strings.Contains(rejected.Reason, ".go:") {
+		t.Errorf("return a, nil: %s (%q), want the compiler's diagnostic", rejected.Status, rejected.Reason)
 	}
 	if m := find(t, res, "Check", "EqualityOperator", "a <= b"); m.Status != Killed {
 		t.Errorf("a <= b: %s, want Killed", m.Status)
 	}
+	writeModule(t, dir, map[string]string{AcceptedFile: `{"` + rejected.Key + `":"previously equivalent"}`})
+	cached := run(t, dir, nil)
+	if m := find(t, cached, "Check", "ErrorReturn", "return a, nil"); m.Status != CompileError || m.Reason != rejected.Reason ||
+		cached.Processes != 0 || !slices.Equal(cached.Acceptance.CompileError, []string{rejected.Key}) {
+		t.Errorf("cached: %s (%q), %d processes, %+v", m.Status, m.Reason, cached.Processes, cached.Acceptance)
+	}
 	edit(t, filepath.Join(dir, "calc", "calc.go"), "nil := 0\n\t_ = nil", "n := 0\n\t_ = n")
-	if m := find(t, run(t, dir, nil), "Check", "ErrorReturn", "return a, nil"); m.Status != Killed {
-		t.Errorf("return a, nil once it compiles: %s, want Killed", m.Status)
+	recheck := run(t, dir, func(c *Config) { c.Only = []string{rejected.Key} })
+	if m := find(t, recheck, "Check", "ErrorReturn", "return a, nil"); m.Status != Killed || m.Reason != "" ||
+		!slices.Equal(recheck.Acceptance.Killed, []string{rejected.Key}) || len(recheck.Acceptance.CompileError) != 0 {
+		t.Errorf("return a, nil once it compiles: %s (%q), %+v", m.Status, m.Reason, recheck.Acceptance)
 	}
 }
 

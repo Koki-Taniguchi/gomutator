@@ -26,12 +26,16 @@ import (
 	"github.com/Koki-Taniguchi/gomutator/internal/rtsrc"
 )
 
-func (e *engine) instOptions() *instrument.Options {
+func (e *engine) instOptions() instrument.Options {
 	excl := map[string]bool{}
 	for _, m := range e.cfg.ExcludeMutators {
 		excl[m] = true
 	}
-	return &instrument.Options{RTImport: e.rtImport, Module: e.modPath, AridCallees: e.cfg.AridCallees, Disabled: e.disabled, ExcludeMutators: excl, MutateNoise: e.cfg.MutateNoise}
+	disabled := make(map[string]bool, len(e.next.CompileErrors))
+	for k := range e.next.CompileErrors {
+		disabled[k] = true
+	}
+	return instrument.Options{RTImport: e.rtImport, Module: e.modPath, AridCallees: e.cfg.AridCallees, Disabled: disabled, ExcludeMutators: excl, MutateNoise: e.cfg.MutateNoise}
 }
 
 // instrument instruments the target packages whose inputs changed, reusing the
@@ -119,7 +123,7 @@ func (e *engine) instrument(ctx context.Context) error {
 			for _, f := range old.Files {
 				for _, m := range f.Mutants {
 					if m.CompileError {
-						e.disabled[m.Key] = true
+						e.next.CompileErrors[m.Key] = e.snap.CompileErrors[m.Key]
 					}
 				}
 			}
@@ -138,7 +142,7 @@ func (e *engine) instrument(ctx context.Context) error {
 				// Its test variants are gone, and with them what they changed.
 				for _, f := range old.Files {
 					for _, m := range f.Mutants {
-						delete(e.disabled, m.Key)
+						delete(e.next.CompileErrors, m.Key)
 					}
 				}
 			}
@@ -360,7 +364,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 		if old := e.snap.Packages[d.list.ImportPath]; !slices.Equal(differs, old.Differs) {
 			for _, f := range old.Files {
 				for _, m := range f.Mutants {
-					delete(e.disabled, m.Key)
+					delete(e.next.CompileErrors, m.Key)
 				}
 			}
 			e.logf("instrumenting %s: other declarations of it mean another thing with its test files", d.list.ImportPath)
@@ -369,6 +373,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 		}
 		d.testInitHash, d.differs = init, differs
 	}
+	opts := e.instOptions()
 	for _, d := range need {
 		var files []*ast.File
 		var srcs []*instrument.SourceFile
@@ -458,7 +463,7 @@ func (e *engine) instrumentPkgs(ctx context.Context, need, order []*pkgData) err
 				tpkg.Differs[n] = true
 			}
 		}
-		if err := e.instrumentPkg(d, tpkg); err != nil {
+		if err := e.instrumentPkg(d, tpkg, opts); err != nil {
 			return err
 		}
 	}
@@ -756,11 +761,10 @@ func hasMainFunc(f *ast.File) bool {
 }
 
 // instrumentPkg instruments a type-checked package and writes its overlay files.
-func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package) error {
-	opts := e.instOptions()
+func (e *engine) instrumentPkg(d *pkgData, tpkg *instrument.Package, opts instrument.Options) error {
 	opts.ProbesOnly = d.probeOnly
 	opts.Sys = d.sys
-	results, decls, sys := instrument.Instrument(tpkg, opts)
+	results, decls, sys := instrument.Instrument(tpkg, &opts)
 	d.files, d.initHash = nil, instrument.InitOrderHash(tpkg)
 	for _, r := range results {
 		out := overlayFile(r.Rel)

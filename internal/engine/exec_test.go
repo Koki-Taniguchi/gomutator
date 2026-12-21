@@ -97,6 +97,7 @@ func TestCollectResults(t *testing.T) {
 	next.Mutants["decided"] = &MutantState{Status: Survived, Reason: ReasonNotInfected}
 	run := func(only map[string]bool, ranSet map[string]bool) *Result {
 		e := &engine{result: &Result{}, next: next, order: []string{"m/p"},
+			cfg:        Config{Patterns: []string{"./..."}},
 			pkgs:       map[string]*pkgData{"m/p": {list: &listPkg{TestGoFiles: []string{"p_test.go"}}, files: files}, "m/q": {list: &listPkg{}}},
 			accepted:   map[string]string{"acc": "same", "accOnly": "same", "gone2": "two", "gone1": "one"},
 			ranSet:     ranSet,
@@ -127,8 +128,8 @@ func TestCollectResults(t *testing.T) {
 	if r.Ran != 2 || r.Decided != 1 || r.Reused != 1 {
 		t.Errorf("ran %d, decided %d, reused %d", r.Ran, r.Decided, r.Reused)
 	}
-	if len(r.Warnings) != 2 || !strings.Contains(r.Warnings[0], "accepted mutant gone1 is gone") || !strings.HasSuffix(r.Warnings[0], ": one") || !strings.HasPrefix(r.Warnings[1], AcceptedFile+": accepted mutant gone2") {
-		t.Errorf("warnings %q", r.Warnings)
+	if len(r.Warnings) != 0 || len(r.Acceptance.Stale) != 0 {
+		t.Errorf("--only reported missing ids: %q %v", r.Warnings, r.Acceptance)
 	}
 	if len(r.Tests) != 1 || r.Tests["m/p#TestA"] == nil {
 		t.Errorf("tests %v", r.Tests)
@@ -139,6 +140,10 @@ func TestCollectResults(t *testing.T) {
 
 	// Nothing ran (every verdict from the cache): the verdicts in scope are reused.
 	r = run(nil, nil)
+	if len(r.Warnings) != 2 || !strings.Contains(r.Warnings[0], "accepted mutant gone1 is gone") || !strings.HasSuffix(r.Warnings[0], ": one") || !strings.HasPrefix(r.Warnings[1], AcceptedFile+": accepted mutant gone2") ||
+		!slices.Equal(r.Acceptance.Stale, []string{"gone1", "gone2"}) {
+		t.Errorf("warnings %q, acceptance %v", r.Warnings, r.Acceptance)
+	}
 	if r.Ran != 0 || r.Decided != 1 || r.Reused != 5 {
 		t.Errorf("from the cache: ran %d, decided %d, reused %d", r.Ran, r.Decided, r.Reused)
 	}
@@ -148,7 +153,8 @@ func TestCollectResults(t *testing.T) {
 // is kept, and nothing this run decided is replaced.
 func TestCarryOver(t *testing.T) {
 	snap := newSnapshot()
-	other := &PkgState{Files: []*FileState{{Rel: "o/o.go", Mutants: []instrument.Mutant{{Key: "o1"}, {Key: "o2"}, {Key: "o3"}}}}}
+	other := &PkgState{Files: []*FileState{{Rel: "o/o.go", Mutants: []instrument.Mutant{{Key: "o1"}, {Key: "o2"}, {Key: "o3", CompileError: true}}}}}
+	snap.CompileErrors["o3"] = "undefined: x"
 	snap.Packages = map[string]*PkgState{"m/p": {}, "m/o": other, "m/done": {}}
 	snap.Mutants = map[string]*MutantState{"o1": {Status: Killed}, "o2": {Status: Survived}, "p1": {Status: Killed}}
 	snap.Tests = map[string]*TestState{"m/p#TestP": {Pkg: "m/p"}, "m/o#TestO": {Pkg: "m/o"}, "m/o#TestNow": {Pkg: "m/o"}}
@@ -158,6 +164,9 @@ func TestCarryOver(t *testing.T) {
 	next.Packages["m/done"], next.Tests["m/o#TestNow"], next.Binaries["m/now"], next.Mutants["o2"] = donePkg, nowTest, nowBin, nowMutant
 	e := &engine{snap: snap, next: next, pkgs: map[string]*pkgData{"m/p": {}}}
 	e.carryOver()
+	if next.CompileErrors["o3"] != "undefined: x" {
+		t.Errorf("lost the other package's diagnostic: %v", next.CompileErrors)
+	}
 	if fmt.Sprint(slices.Sorted(maps.Keys(next.Packages))) != "[m/done m/o]" || next.Packages["m/o"] != other || next.Packages["m/done"] != donePkg {
 		t.Errorf("packages %v", next.Packages)
 	}

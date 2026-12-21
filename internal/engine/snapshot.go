@@ -22,6 +22,10 @@ type Snapshot struct {
 	Tests    map[string]*TestState   `json:"tests"`
 	Binaries map[string]*BinaryState `json:"binaries"`
 	Mutants  map[string]*MutantState `json:"mutants"`
+	// CompileErrors maps disabled mutant keys to the first diagnostic
+	// at their site. An absent entry in an older snapshot is handled by
+	// cachedSnapshot.
+	CompileErrors map[string]string `json:"compileErrors,omitempty"`
 }
 
 // FileHash caches a file's content hash by size, modification time and
@@ -168,12 +172,13 @@ type MutantState struct {
 
 func newSnapshot() *Snapshot {
 	return &Snapshot{
-		Version:  snapshotVersion,
-		Hashes:   map[string]FileHash{},
-		Packages: map[string]*PkgState{},
-		Tests:    map[string]*TestState{},
-		Binaries: map[string]*BinaryState{},
-		Mutants:  map[string]*MutantState{},
+		Version:       snapshotVersion,
+		Hashes:        map[string]FileHash{},
+		Packages:      map[string]*PkgState{},
+		Tests:         map[string]*TestState{},
+		Binaries:      map[string]*BinaryState{},
+		Mutants:       map[string]*MutantState{},
+		CompileErrors: map[string]string{},
 	}
 }
 

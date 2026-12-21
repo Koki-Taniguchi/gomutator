@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -136,6 +137,8 @@ func Text(out io.Writer, r *engine.Result) error {
 	for _, warn := range r.Warnings {
 		fmt.Fprintf(w, "  warning: %s\n", warn)
 	}
+	acceptedList(w, r, r.Acceptance.CompileError, "compileError", "the mutation site no longer compiles")
+	acceptedList(w, r, r.Acceptance.Killed, "killed", "tests now detect the mutant")
 	for _, gap := range []string{NotDetected, NotInfected, NotReached} {
 		var ms []*engine.MutantResult
 		for _, m := range r.Mutants {
@@ -153,6 +156,32 @@ func Text(out io.Writer, r *engine.Result) error {
 	}
 	_, err := io.WriteString(out, w.String())
 	return err
+}
+
+// acceptedList shows the locations in source order. The agent report
+// carries all the ids, including those beyond the text limit.
+func acceptedList(w *strings.Builder, r *engine.Result, ids []string, field, why string) {
+	if len(ids) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nreview %s (%d) - %s:\n", engine.AcceptedFile, len(ids), why)
+	const limit = 20
+	shown := 0
+	for _, m := range r.Mutants {
+		if _, ok := slices.BinarySearch(ids, m.Key); !ok {
+			continue
+		}
+		if shown == limit {
+			fmt.Fprintf(w, "  %d more (see acceptance.%s in --reporter agent)\n", len(ids)-limit, field)
+			break
+		}
+		fmt.Fprintf(w, "  %s:%d:%d  %s  [%s]", m.File, m.Line, m.Col, m.Mutator, m.Key)
+		if m.Reason != "" {
+			fmt.Fprintf(w, "  %s", m.Reason)
+		}
+		fmt.Fprintln(w)
+		shown++
+	}
 }
 
 func short(s string) string {
@@ -254,7 +283,7 @@ func MTE(dir string, r *engine.Result) (string, error) {
 		case Gap(m) == NotInfected:
 			mm.StatusReason = "not infected: no test reaches it with a value it changes"
 		default:
-			mm.StatusReason = m.Reason // accepted, and why; a timeout's limit
+			mm.StatusReason = m.Reason // compiler diagnostic, acceptance reason, timeout limit, ...
 		}
 		f.Mutants = append(f.Mutants, mm)
 	}
@@ -302,11 +331,12 @@ type AgentGap struct {
 // and the tests that reach it. Re-check one with --only <id>.
 func Agent(w io.Writer, r *engine.Result) error {
 	out := struct {
-		Summary   Counts     `json:"summary"`
-		Processes int        `json:"processes"`          // test processes started
-		Warnings  []string   `json:"warnings,omitempty"` // packages left out, accepted mutants gone, ...
-		Gaps      []AgentGap `json:"gaps"`
-	}{Summary: Count(r), Processes: r.Processes, Warnings: r.Warnings, Gaps: []AgentGap{}}
+		Summary    Counts            `json:"summary"`
+		Processes  int               `json:"processes"`          // test processes started
+		Warnings   []string          `json:"warnings,omitempty"` // packages left out, accepted mutants gone, ...
+		Acceptance engine.Acceptance `json:"acceptance,omitzero"`
+		Gaps       []AgentGap        `json:"gaps"`
+	}{Summary: Count(r), Processes: r.Processes, Warnings: r.Warnings, Acceptance: r.Acceptance, Gaps: []AgentGap{}}
 	sources := map[string][]string{}
 	for _, m := range r.Mutants {
 		gap := Gap(m)

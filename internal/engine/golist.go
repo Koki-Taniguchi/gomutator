@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -89,6 +90,16 @@ func (e *engine) execGo(ctx context.Context, args ...string) (stdout, stderr []b
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = e.root
 	cmd.Env = withPWD(e.env, e.root)
+	// go test -c needs JSON build events even if the caller prefers
+	// build errors on stderr. Keep the tests' own environment intact.
+	if len(args) > 0 && args[0] == "test" && slices.Contains(args, "-c") {
+		for i, kv := range cmd.Env {
+			name, value, _ := strings.Cut(kv, "=")
+			if envNameEqual(name, "GODEBUG", runtime.GOOS == "windows") && strings.Contains(value, "gotestjsonbuildtext=1") {
+				cmd.Env[i] += ",gotestjsonbuildtext=0"
+			}
+		}
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()

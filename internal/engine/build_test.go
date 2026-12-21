@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,11 +40,12 @@ func TestBatches(t *testing.T) {
 
 func TestCompileErrors(t *testing.T) {
 	base := t.TempDir()
-	root := filepath.Join(base, "m")
+	root := filepath.Join(base, "module with spaces")
 	cache := filepath.Join(root, ".gomutator")
 	e := &engine{root: root, cache: cache}
 	got := e.compileErrors(fmt.Sprintf(`# example.com/m/p [example.com/m/p.test]
 p/p.go:3:14: undefined: x
+	continued on another line
 	%s:12:2: cannot use y (variable of type int) as string value
 %s:7:1: missing return
 ./s.go:1:9: syntax error
@@ -51,8 +53,38 @@ p/p.go:3:14: undefined: x
 note: module requires Go 1.27
 p/p_test.go:x:1: no position
 `, filepath.Join(cache, "overlay", "q", "q.go"), filepath.Join(root, "r", "r.go"), filepath.Join(base, "elsewhere", "x.go")))
-	if fmt.Sprint(got) != "[{p/p.go 3 14} {q/q.go 12 2} {r/r.go 7 1} {s.go 1 9} {../elsewhere/x.go 2 3}]" {
+	want := []errorAt{
+		{"p/p.go", 3, 14, "undefined: x"},
+		{"q/q.go", 12, 2, "cannot use y (variable of type int) as string value"},
+		{"r/r.go", 7, 1, "missing return"},
+		{"s.go", 1, 9, "syntax error"},
+		{"../elsewhere/x.go", 2, 3, "not in the module"},
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("errors %v", got)
+	}
+	e.cache = root + "-cache"
+	got = e.compileErrors(".-cache/overlay/p/p.go:2:3: missing return\n.-cache/other/p.go:4:5: undefined: y\n")
+	if !slices.Equal(got, []errorAt{{"p/p.go", 2, 3, "missing return"}, {".-cache/other/p.go", 4, 5, "undefined: y"}}) {
+		t.Errorf("shortened sibling cache: %v", got)
+	}
+}
+
+func TestFailedBuildOutput(t *testing.T) {
+	got, err := failedBuildOutput([]byte(`
+{"Action":"build-output","ImportPath":"p [p.test]","Output":"p.go:3:"}
+{"Action":"build-output","ImportPath":"p","Output":"p.go:4:6: can inline F\n"}
+{"Action":"build-output","ImportPath":"q","Output":"q.go:1:1: another error\n"}
+{"Action":"build-output","ImportPath":"p [p.test]","Output":"2: bad value\n"}
+{"Action":"build-fail","ImportPath":"p [p.test]"}
+{"Action":"fail","Package":"p","Output":"FAIL\n"}
+{"Action":"build-fail","ImportPath":"q"}
+`))
+	if err != nil || got != "p.go:3:2: bad value\nq.go:1:1: another error\n" {
+		t.Errorf("failed output %q, %v", got, err)
+	}
+	if _, err := failedBuildOutput([]byte("truncated")); err == nil {
+		t.Error("accepted invalid build events")
 	}
 }
 
@@ -79,7 +111,7 @@ func TestOverlayFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "m")
 	modCache := filepath.Join(root, ".gomutator")
 	e := &engine{root: root, cache: modCache}
-	if got := fmt.Sprint(e.compileErrors(filepath.Join(modCache, "overlay", ".up", "libs", "math", "math.go") + ":3:4: undefined: x\n")); got != "[{../libs/math/math.go 3 4}]" {
+	if got := fmt.Sprint(e.compileErrors(filepath.Join(modCache, "overlay", ".up", "libs", "math", "math.go") + ":3:4: undefined: x\n")); got != "[{../libs/math/math.go 3 4 undefined: x}]" {
 		t.Errorf("errors %s", got)
 	}
 	cache := t.TempDir()

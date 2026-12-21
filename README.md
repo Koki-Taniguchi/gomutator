@@ -100,11 +100,16 @@ assertions.
 
 With `--reporter json`, the results go to `mutation.json` as a
 [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements)
-report (schema v2), the report format of StrykerJS; a mutant outside
-`--since`/`--only` has the status `Pending`. With `--reporter agent`, stdout
-gets JSON made for a coding agent: for every undetected mutant in scope, which
-gap it is, the source of the function around it and the tests that reach it,
-along with the summary and the number of test processes started. After
+report (schema v2), the report format of StrykerJS. Mutants outside
+`--since` or `--only` appear as `Pending` unless they are already known to
+be `Ignored` or `CompileError`. For a `CompileError`,
+`statusReason` gives the first line of the Go compiler's diagnostic for the
+site. All mutants at that site share the diagnostic. An older snapshot
+with compile errors but no diagnostics is rebuilt automatically.
+
+With `--reporter agent`, stdout gets JSON with a summary and the number of
+test processes started. For every undetected mutant in scope it shows the
+gap, the source of the enclosing function and the tests that reach it. After
 writing a test, `--only <id>` checks that mutant again (one that no test
 reaches stays not reached, though `--only` runs it).
 
@@ -181,13 +186,24 @@ text report) to the reason:
 {"3b8e90fa25604366": "capacity hint: the result is the same"}
 ```
 
-Accepted mutants are not run, are reported as `Ignored`, and count neither for
-the score nor for `--fail-on-survived`/`--min-score`. An id whose mutant is
-gone (its code changed, the code it replaces too: the id hashes its tokens)
-is reported, so that the new mutant is looked at again. A newer gomutator
-can change ids without a change to the code (how a mutant is written, which
-mutants there are): accept the reported ones again after an upgrade.
-`--only` runs an accepted mutant anyway.
+An accepted mutant normally gets `Ignored`. It is skipped and counts toward
+neither the score nor the gates. Use `--only <id>` to run it again and see
+its actual verdict.
+
+The text report flags entries to review in `gomutator.accepted.json`.
+The agent report lists their ids under `acceptance`. Neither edits the file.
+
+- `compileError` lists accepted mutants in scope whose site no longer
+  compiles. They keep the `CompileError` verdict and stay outside the score.
+- `killed` lists accepted mutants that tests detected on a recheck with
+  `--only`.
+- `stale` lists ids missing from a full `./...` run for the current build.
+  A code change or a gomutator upgrade can change an id. Check the new
+  mutant before accepting it again. A run limited to particular packages,
+  lines, ids, shards, build tags or mutators skips this check, as does a
+  run with `--serial-on` or `--arid-callee`. The check also skips builds
+  where cgo or type checking prevented full instrumentation. Use the same
+  build settings and `--mutate-noise` setting as when accepting the mutant.
 
 ## How it works
 

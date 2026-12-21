@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"math"
 	mrand "math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,6 +146,78 @@ func TestAgent(t *testing.T) {
 	}
 	if out.Processes != 7 || out.Summary.NotReached != 2 {
 		t.Errorf("processes %d, summary %+v", out.Processes, out.Summary)
+	}
+	if strings.Contains(b.String(), `"acceptance"`) {
+		t.Errorf("unexpected acceptance section without accepted mutants: %s", b.String())
+	}
+}
+
+func TestAcceptedReports(t *testing.T) {
+	r := result(t)
+	r.Acceptance = engine.Acceptance{Killed: []string{"k1"}, Stale: []string{"gone"}}
+	const diagnostic = "cannot use nil (variable of type int) as error value"
+	for i := range 22 {
+		id := fmt.Sprintf("ce%02d", i)
+		r.Acceptance.CompileError = append(r.Acceptance.CompileError, id)
+		r.Mutants = append(r.Mutants, &engine.MutantResult{Key: id, File: "a.go", Line: i + 6, Col: 3,
+			Mutator: "ErrorReturn", Status: engine.CompileError, Reason: diagnostic, InScope: true})
+	}
+	for i := range 21 {
+		m := *r.Mutants[0]
+		m.Key, m.Line = fmt.Sprintf("z%02d", i), i+28
+		r.Acceptance.Killed = append(r.Acceptance.Killed, m.Key)
+		r.Mutants = append(r.Mutants, &m)
+	}
+	var b bytes.Buffer
+	if err := Text(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\nreview gomutator.accepted.json (22) - the mutation site no longer compiles:\n",
+		"[ce00]  " + diagnostic + "\n", "[ce19]  " + diagnostic + "\n  2 more (see acceptance.compileError in --reporter agent)\n",
+		"\nreview gomutator.accepted.json (22) - tests now detect the mutant:\n  a.go:4:9  EqualityOperator  [k1]\n",
+		"[z18]\n  2 more (see acceptance.killed in --reporter agent)\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %q in %s", want, b.String())
+		}
+	}
+	if strings.Contains(b.String(), "[ce20]") || strings.Contains(b.String(), "[z19]") || strings.Count(b.String(), " more (see ") != 2 {
+		t.Errorf("text exceeded the limit: %s", b.String())
+	}
+	b.Reset()
+	if err := Agent(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Acceptance map[string][]string
+		Summary    Counts
+		Gaps       []AgentGap
+	}
+	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out.Acceptance["killed"], r.Acceptance.Killed) || !slices.Equal(out.Acceptance["stale"], []string{"gone"}) ||
+		!slices.Equal(out.Acceptance["compileError"], r.Acceptance.CompileError) {
+		t.Errorf("agent acceptance: %v", out.Acceptance)
+	}
+	if out.Summary.Score != 88 || out.Summary.CompileError != 22 || len(out.Gaps) != 3 {
+		t.Errorf("unexpected summary or gaps: %+v", out)
+	}
+	path, err := MTE(t.TempDir(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep mteReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if m := rep.Files["a.go"].Mutants[5]; m.Status != engine.CompileError || m.StatusReason != diagnostic || bytes.Contains(raw, []byte(`"acceptance"`)) {
+		t.Errorf("mutation.json: %s", raw)
 	}
 }
 

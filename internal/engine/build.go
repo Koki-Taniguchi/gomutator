@@ -3,8 +3,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -31,7 +33,7 @@ func binaryName(ip string) string {
 	return elem + ".test"
 }
 
-var errLine = regexp.MustCompile(`^(\S+?\.go):(\d+):(\d+): (.*)$`)
+var errLine = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+): (.*)$`)
 
 // build builds the test binaries of pkgs (import paths, sorted) with the
 // overlay. A site that does not compile is left out and its mutants are
@@ -48,7 +50,7 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 		} else {
 			e.logf("building %d test binaries", len(todo))
 		}
-		var output bytes.Buffer
+		var output, other bytes.Buffer
 		for i, batch := range batches(todo) {
 			dir := filepath.Join(e.cache, "bin", "tmp", strconv.Itoa(i))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -59,16 +61,22 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 					return nil, err
 				}
 			}
-			args := []string{"test", "-c", "-vet=off", "-overlay=" + filepath.Join(e.cache, "overlay.json"), "-o", dir + string(filepath.Separator)}
+			args := []string{"test", "-c", "-json", "-vet=off", "-overlay=" + filepath.Join(e.cache, "overlay.json"), "-o", dir + string(filepath.Separator)}
 			args = append(args, e.allErrors()...)
 			if e.cfg.Tags != "" {
 				args = append(args, "-tags", e.cfg.Tags)
 			}
-			stdout, stderr, _ := e.goRun(ctx, append(args, batch...)...) // what did not build is told by the binaries missing
-			output.Write(stdout)
-			output.Write(stderr)
+			stdout, stderr, err := e.goRun(ctx, append(args, batch...)...)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			if err != nil {
+				failed, err := failedBuildOutput(stdout)
+				if err != nil {
+					return nil, fmt.Errorf("go test -c output: %w\n%s", err, stderr)
+				}
+				output.WriteString(failed)
+				other.Write(stderr) // early go command errors, never site diagnostics
 			}
 			// Each binary moves to a directory of its own package, so that a
 			// later build of a package with the same binary name (another
@@ -98,15 +106,47 @@ func (e *engine) build(ctx context.Context, pkgs []string) (map[string]string, e
 		if len(failed) == 0 {
 			break
 		}
-		if attempt >= 8 {
-			return nil, fmt.Errorf("cannot build test binaries:\n%s", output.String())
+		if attempt >= 8 || output.Len() == 0 {
+			return nil, fmt.Errorf("cannot build test binaries:\n%s%s", output.String(), other.String())
 		}
 		if err := e.disableFailingSites(ctx, output.String()); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w%s", err, other.String())
 		}
 		todo = failed
 	}
 	return bins, nil
+}
+
+// failedBuildOutput joins the output events of each failed build action
+// (go help buildjson). Successful packages can print lines with compiler
+// positions too, e.g. inlining decisions under -gcflags=-m. The full id
+// distinguishes a package from the same package built for a test.
+func failedBuildOutput(stdout []byte) (string, error) {
+	byID := map[string]*strings.Builder{}
+	var failed strings.Builder
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		var event struct{ Action, ImportPath, Output string }
+		if err := dec.Decode(&event); err == io.EOF {
+			break
+		} else if err != nil {
+			return "", err
+		}
+		id := event.ImportPath
+		switch event.Action {
+		case "build-output":
+			if byID[id] == nil {
+				byID[id] = new(strings.Builder)
+			}
+			byID[id].WriteString(event.Output)
+		case "build-fail":
+			if b := byID[id]; b != nil {
+				failed.WriteString(b.String())
+				delete(byID, id)
+			}
+		}
+	}
+	return failed.String(), nil
 }
 
 // batches splits pkgs into the fewest go test -c runs, in order, such that
@@ -152,7 +192,11 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 		// The sites in the output are those not disabled.
 		keys := fs.result.SitesAt(at.line, at.col)
 		for _, k := range keys {
-			e.disabled[k] = true
+			// One error can cause several more at the same site. Keep
+			// the first diagnostic, without the overlay's file position.
+			if _, seen := e.next.CompileErrors[k]; !seen {
+				e.next.CompileErrors[k] = at.message
+			}
 		}
 		if len(keys) > 0 {
 			found = true
@@ -162,10 +206,14 @@ func (e *engine) disableFailingSites(ctx context.Context, output string) error {
 	if !found {
 		return fmt.Errorf("cannot build test binaries:\n%s", output)
 	}
-	for _, d := range touched {
-		if err := e.instrumentPkgs(ctx, []*pkgData{d}, nil); err != nil {
-			return err
-		}
+	var rebuild []*pkgData
+	for _, ip := range slices.Sorted(maps.Keys(touched)) {
+		rebuild = append(rebuild, touched[ip])
+	}
+	if err := e.instrumentPkgs(ctx, rebuild, nil); err != nil {
+		return err
+	}
+	for _, d := range rebuild {
 		e.setPkgState(d)
 	}
 	e.indexScopes()
@@ -194,17 +242,25 @@ func (e *engine) allErrors() []string {
 	return flags
 }
 
-// errorAt is where a compiler error is: a file relative to the module root,
-// a line and a column.
+// errorAt holds the first line of a compiler diagnostic and its position.
 type errorAt struct {
 	rel       string
 	line, col int
+	message   string
 }
 
 // compileErrors returns where the errors in the output of go test -c are.
 // The compiler names a file relative to the module root, or absolute, and an
 // overlaid file by its replacement in the cache's overlay directory.
 func (e *engine) compileErrors(output string) []errorAt {
+	overlay := filepath.Join(e.cache, "overlay") + string(filepath.Separator)
+	// cmd/go shortens the working directory to "." even when the
+	// prefix ends mid-component (cmd/go/internal/work.replacePrefix).
+	// With root /p and cache /p-cache it prints .-cache/overlay/...
+	var shortOverlay string
+	if suffix, ok := strings.CutPrefix(overlay, e.root); ok && !strings.HasPrefix(suffix, string(filepath.Separator)) {
+		shortOverlay = "." + suffix
+	}
 	var out []errorAt
 	for line := range strings.SplitSeq(output, "\n") {
 		m := errLine.FindStringSubmatch(strings.TrimSpace(line))
@@ -213,15 +269,19 @@ func (e *engine) compileErrors(output string) []errorAt {
 		}
 		file := filepath.Clean(m[1])
 		if !filepath.IsAbs(file) {
-			file = filepath.Join(e.root, file)
+			if shortOverlay != "" && strings.HasPrefix(file, shortOverlay) {
+				file = overlay + strings.TrimPrefix(file, shortOverlay)
+			} else {
+				file = filepath.Join(e.root, file)
+			}
 		}
 		rel := e.rel(file)
-		if r, ok := strings.CutPrefix(file, filepath.Join(e.cache, "overlay")+string(filepath.Separator)); ok {
+		if r, ok := strings.CutPrefix(file, overlay); ok {
 			rel = relOfOverlay(r)
 		}
 		ln, _ := strconv.Atoi(m[2])
 		col, _ := strconv.Atoi(m[3])
-		out = append(out, errorAt{rel, ln, col})
+		out = append(out, errorAt{rel, ln, col, m[4]})
 	}
 	return out
 }

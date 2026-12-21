@@ -336,7 +336,12 @@ func (f *fakeModule) goRun(_ context.Context, args ...string) (stdout, stderr []
 			f.record("tags test " + args[i+1])
 		}
 		if out := f.build(args[1:]); out != "" {
-			return nil, []byte(out), errors.New("exit status 1")
+			err := errors.New("exit status 1")
+			if f.buildFails != "" {
+				return nil, []byte(out), err
+			}
+			event, _ := json.Marshal(map[string]string{"Action": "build-output", "ImportPath": fakeModPath, "Output": out})
+			return fmt.Appendf(nil, "%s\n{\"Action\":\"build-fail\",\"ImportPath\":%q}\n", event, fakeModPath), nil, err
 		}
 		return nil, nil, nil
 	}
@@ -472,7 +477,7 @@ func (f *fakeModule) rejected() (out, rel string) {
 	f.mu.Unlock()
 	for _, fs := range e.fileByRel {
 		for _, m := range fs.Mutants {
-			if m.Func+" "+m.Mutator+" "+m.Replacement != f.compileError || e.disabled[m.Key] {
+			if m.Func+" "+m.Mutator+" "+m.Replacement != f.compileError || m.CompileError {
 				continue
 			}
 			out := e.overlay[filepath.Join(f.root, filepath.FromSlash(fs.Rel))]
@@ -486,7 +491,8 @@ func (f *fakeModule) rejected() (out, rel string) {
 			}
 			line := strings.Count(string(b[:i]), "\n") + 1
 			col := i - strings.LastIndexByte(string(b[:i]), '\n')
-			return fmt.Sprintf("# %s\n%s:%d:%d: cannot use x (untyped string constant) as int value\n", fakeModPath, out, line, col), fs.Rel
+			pos := fmt.Sprintf("%s:%d:%d: ", out, line, col)
+			return "# " + fakeModPath + "\n" + pos + "cannot use x (untyped string constant) as int value\n" + pos + "another error\n", fs.Rel
 		}
 	}
 	return "", ""

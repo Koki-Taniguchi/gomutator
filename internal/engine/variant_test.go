@@ -57,6 +57,7 @@ func TestF(t *testing.T) {
 			return m.Func == fn && m.CompileError
 		})
 	}
+	var accepted string
 	checkStage := func(step, testSrc string, wantGArith, wantDiffWarn bool) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "p/v_test.go"), []byte(testSrc), 0o644); err != nil {
@@ -83,6 +84,18 @@ func TestF(t *testing.T) {
 			if gotWarn != wantDiffWarn {
 				t.Errorf("%s/%s: diff warning=%v, want %v (warnings=%q)", step, pair.name, gotWarn, wantDiffWarn, pair.res.Warnings)
 			}
+			if len(pair.res.Acceptance.Stale) != 0 {
+				t.Errorf("%s/%s: a declaration skipped in a test variant was marked stale: %v", step, pair.name, pair.res.Acceptance.Stale)
+			}
+		}
+		if wantGArith && accepted == "" {
+			for _, m := range c.Mutants {
+				if m.Func == "G" && m.Mutator == "ArithmeticOperator" {
+					accepted = m.Key
+					writeModule(t, dir, map[string]string{AcceptedFile: `{"` + accepted + `":"same"}`})
+					break
+				}
+			}
 		}
 	}
 
@@ -91,6 +104,9 @@ func TestF(t *testing.T) {
 	checkStage("shadow_removed", "package p\n\nfunc (T) Other() int { return 1 }\n", true, false)
 	checkStage("field_shadowed", "package p\n\nfunc (T) Field() int { return 1 }\n", true, true)
 	checkStage("float_restored", "package p\n\nfunc (T) V() float64 { return 1 }\n", false, true)
+	if r := run(t, dir, func(c *Config) { c.CacheDir = cacheDir }); accepted == "" || r.Processes != 0 || len(r.Acceptance.Stale) != 0 {
+		t.Errorf("cached test variant: accepted %q, %d processes, stale %v", accepted, r.Processes, r.Acceptance.Stale)
+	}
 }
 
 // TestCrossPackageTestVariantDiffers covers Review 25 #1: when package p's
