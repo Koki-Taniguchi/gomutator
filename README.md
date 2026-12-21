@@ -26,6 +26,16 @@ the module under test (it reads the compiler's export data).
 
 ## Install
 
+Homebrew builds gomutator with its own Go package. At runtime, gomutator
+uses the `go` command on your `PATH`. Both Go versions must match.
+
+```sh
+brew install Koki-Taniguchi/tap/gomutator
+```
+
+To build gomutator with your project's Go toolchain, run this command
+with that version of Go.
+
 ```sh
 go install github.com/Koki-Taniguchi/gomutator/cmd/gomutator@latest
 ```
