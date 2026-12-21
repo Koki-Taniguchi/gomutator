@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -149,6 +150,77 @@ func TestCollectResults(t *testing.T) {
 	}
 }
 
+// A missing id only means the code is gone if the entire module was
+// instrumented. Dependencies and packages with only tests don't count.
+func TestStaleAcceptanceScope(t *testing.T) {
+	src := &listPkg{GoFiles: []string{"p.go"}}
+	for _, c := range []struct {
+		name   string
+		list   *listPkg
+		target bool
+		state  *PkgState
+		stale  bool
+	}{
+		{"whole package", src, true, &PkgState{}, true},
+		{"tests only", &listPkg{TestGoFiles: []string{"p_test.go"}}, false, nil, true},
+		{"not a target", src, false, &PkgState{}, false},
+		{"cgo", &listPkg{GoFiles: src.GoFiles, CgoFiles: []string{"c.go"}}, false, nil, false},
+		{"cgo only", &listPkg{CgoFiles: []string{"c.go"}}, false, nil, false},
+		{"no snapshot", src, true, nil, false},
+		{"hidden builtin", src, true, &PkgState{HiddenUsed: []string{"len"}}, false},
+		{"test variant", src, true, &PkgState{Differs: []string{"func:F"}}, false},
+	} {
+		e := &engine{
+			cfg:  Config{Patterns: []string{"./..."}, Shard: 1, Shards: 1},
+			next: newSnapshot(), result: &Result{}, accepted: map[string]string{"missing": "same"},
+			pkgs: map[string]*pkgData{
+				"m/dep": {list: &listPkg{DepOnly: true, GoFiles: src.GoFiles}},
+				"m/p":   {list: c.list, target: c.target},
+			},
+		}
+		if c.state != nil {
+			e.next.Packages["m/p"] = c.state
+		}
+		e.collectResults(nil, nil)
+		var want []string
+		if c.stale {
+			want = []string{"missing"}
+		}
+		if !slices.Equal(e.result.Acceptance.Stale, want) || len(e.result.Warnings) != len(want) {
+			t.Errorf("%s: stale %v, warnings %v, want %v", c.name, e.result.Acceptance.Stale, e.result.Warnings, want)
+		}
+	}
+}
+
+// The agent report omits acceptance when there are no entries. Otherwise
+// it promises arrays, sorted by id even if the files list them in reverse.
+func TestAcceptanceLists(t *testing.T) {
+	f := &FileState{Mutants: []instrument.Mutant{
+		{Key: "d", CompileError: true}, {Key: "c"}, {Key: "b", CompileError: true}, {Key: "a"},
+	}}
+	e := &engine{next: newSnapshot(), order: []string{"p"}, cfg: Config{Patterns: []string{"./..."}},
+		pkgs: map[string]*pkgData{"p": {list: &listPkg{}, files: []*FileState{f}}}}
+	for _, k := range []string{"c", "a"} {
+		e.next.Mutants[k] = &MutantState{Status: Killed}
+	}
+	check := func(only map[string]bool, want Acceptance) {
+		t.Helper()
+		e.result = &Result{}
+		e.collectResults(nil, only)
+		if got := e.result.Acceptance; !reflect.DeepEqual(got, want) {
+			t.Errorf("acceptance: %#v, want %#v", got, want)
+		}
+	}
+	check(nil, Acceptance{})
+	e.accepted = map[string]string{"d": "same", "c": "same", "b": "same", "a": "same"}
+	check(nil, Acceptance{Killed: []string{}, CompileError: []string{"b", "d"}, Stale: []string{}})
+	check(map[string]bool{"a": true, "c": true}, Acceptance{Killed: []string{"a", "c"}, CompileError: []string{}, Stale: []string{}})
+	for _, k := range []string{"z", "y", "x", "w", "v", "u"} {
+		e.accepted[k] = "gone"
+	}
+	check(nil, Acceptance{Killed: []string{}, CompileError: []string{"b", "d"}, Stale: []string{"u", "v", "w", "x", "y", "z"}})
+}
+
 // TestCarryOver: what the snapshot knows of packages this run was not given
 // is kept, and nothing this run decided is replaced.
 func TestCarryOver(t *testing.T) {
@@ -164,8 +236,8 @@ func TestCarryOver(t *testing.T) {
 	next.Packages["m/done"], next.Tests["m/o#TestNow"], next.Binaries["m/now"], next.Mutants["o2"] = donePkg, nowTest, nowBin, nowMutant
 	e := &engine{snap: snap, next: next, pkgs: map[string]*pkgData{"m/p": {}}}
 	e.carryOver()
-	if next.CompileErrors["o3"] != "undefined: x" {
-		t.Errorf("lost the other package's diagnostic: %v", next.CompileErrors)
+	if !maps.Equal(next.CompileErrors, snap.CompileErrors) {
+		t.Errorf("other package's diagnostics: %v, want %v", next.CompileErrors, snap.CompileErrors)
 	}
 	if fmt.Sprint(slices.Sorted(maps.Keys(next.Packages))) != "[m/done m/o]" || next.Packages["m/o"] != other || next.Packages["m/done"] != donePkg {
 		t.Errorf("packages %v", next.Packages)

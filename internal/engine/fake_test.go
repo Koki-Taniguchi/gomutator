@@ -136,6 +136,7 @@ type fakeModule struct {
 
 type fakePkg struct {
 	src       map[string]string    // file name -> source, test files too
+	variants  bool                 // list test variants too; external tests import testing
 	calls     map[string][]string  // test -> functions it calls
 	init      []string             // functions the package initialization calls
 	links     []string             // other packages (directories) its test binary links
@@ -411,6 +412,17 @@ func (f *fakeModule) list(args []string) []byte {
 		}
 		emit(lp)
 		if given[dir] && slices.Contains(args, "-test") {
+			if p.variants && len(lp.TestGoFiles) > 0 {
+				v := *lp
+				v.ForTest, v.ImportPath = lp.ImportPath, lp.ImportPath+" ["+lp.ImportPath+".test]"
+				v.GoFiles = slices.Concat(lp.GoFiles, lp.TestGoFiles)
+				emit(&v)
+			}
+			if p.variants && len(lp.XTestGoFiles) > 0 {
+				emit(&listPkg{ImportPath: lp.ImportPath + "_test [" + lp.ImportPath + ".test]", ForTest: lp.ImportPath,
+					Name: lp.Name + "_test", Dir: lp.Dir, Module: main, GoFiles: lp.XTestGoFiles,
+					Deps: slices.Concat(rtsrc.HostImports, []string{"testing"})})
+			}
 			deps := []string{lp.ImportPath, "testing"}
 			for _, l := range p.links {
 				deps = append(deps, fakeModPath+"/"+l)

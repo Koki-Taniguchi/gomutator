@@ -26,6 +26,32 @@ func shellBinary(t *testing.T, body string) string {
 	return bin
 }
 
+// Observe what the go command receives without building a test binary.
+// Only go test -c needs to override the caller's choice of build output.
+func TestExecGoBuildEnv(t *testing.T) {
+	bin := shellBinary(t, `printf '%s\n%s' "$GODEBUG" "$OTHER"`)
+	dir := filepath.Dir(bin)
+	if err := os.Rename(bin, filepath.Join(dir, "go")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	const debug = "panicnil=1,gotestjsonbuildtext=1"
+	e := &engine{root: dir, env: []string{"GODEBUG=" + debug, "OTHER=" + debug}}
+	check := func(want string, args ...string) {
+		t.Helper()
+		out, stderr, err := e.execGo(t.Context(), args...)
+		if err != nil || string(out) != want+"\n"+debug {
+			t.Errorf("go %v: environment %q, want %q, %q (err %v, stderr %s)", args, out, want, debug, err, stderr)
+		}
+	}
+	check(debug+",gotestjsonbuildtext=0", "test", "-c", "-json")
+	check(debug, "test", "-json")
+	check(debug, "tool", "compile", "-c", "1")
+	check(debug)
+	e.env[0] = "GODEBUG=panicnil=1"
+	check("panicnil=1", "test", "-c", "-json")
+}
+
 // TestRunProcess: what runProcess makes of a test binary's run: its exit
 // code, the results in its output (on stdout and stderr), its directory and
 // environment.

@@ -1,7 +1,11 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -49,6 +53,8 @@ p/p.go:3:14: undefined: x
 	%s:12:2: cannot use y (variable of type int) as string value
 %s:7:1: missing return
 ./s.go:1:9: syntax error
+./.gomutator/overlay/lib/l.go:10:8: bad operand
+.up/p.go:1:2: outside the overlay
 %s:2:3: not in the module
 note: module requires Go 1.27
 p/p_test.go:x:1: no position
@@ -58,14 +64,26 @@ p/p_test.go:x:1: no position
 		{"q/q.go", 12, 2, "cannot use y (variable of type int) as string value"},
 		{"r/r.go", 7, 1, "missing return"},
 		{"s.go", 1, 9, "syntax error"},
+		{"lib/l.go", 10, 8, "bad operand"},
+		{".up/p.go", 1, 2, "outside the overlay"},
 		{"../elsewhere/x.go", 2, 3, "not in the module"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("errors %v", got)
 	}
 	e.cache = root + "-cache"
-	got = e.compileErrors(".-cache/overlay/p/p.go:2:3: missing return\n.-cache/other/p.go:4:5: undefined: y\n")
-	if !slices.Equal(got, []errorAt{{"p/p.go", 2, 3, "missing return"}, {".-cache/other/p.go", 4, 5, "undefined: y"}}) {
+	// Only the overlay encodes ".." as ".up". A source directory
+	// with that name must keep it, even next to a shortened path.
+	got = e.compileErrors(`.-cache/overlay/p/p.go:2:3: missing return
+.-cache/other/p.go:4:5: undefined: y
+.up/p.go:1:2: outside the overlay
+`)
+	want = []errorAt{
+		{"p/p.go", 2, 3, "missing return"},
+		{".-cache/other/p.go", 4, 5, "undefined: y"},
+		{".up/p.go", 1, 2, "outside the overlay"},
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("shortened sibling cache: %v", got)
 	}
 }
@@ -79,12 +97,97 @@ func TestFailedBuildOutput(t *testing.T) {
 {"Action":"build-fail","ImportPath":"p [p.test]"}
 {"Action":"fail","Package":"p","Output":"FAIL\n"}
 {"Action":"build-fail","ImportPath":"q"}
+{"Action":"build-fail","ImportPath":"q"}
 `))
 	if err != nil || got != "p.go:3:2: bad value\nq.go:1:1: another error\n" {
 		t.Errorf("failed output %q, %v", got, err)
 	}
 	if _, err := failedBuildOutput([]byte("truncated")); err == nil {
 		t.Error("accepted invalid build events")
+	}
+}
+
+// A compiler's JSON stream and an early go command error on stderr
+// are separate. An incomplete stream matters only if the build failed.
+func TestBuildOutput(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.mustRun(nil)
+	pkgs := []string{fakeModPath + "/calc"}
+	e := f.e
+	e.goRun = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		_, stderr, err := f.goRun(ctx, args...)
+		return []byte("{"), stderr, err
+	}
+	if _, err := e.build(t.Context(), pkgs); err != nil {
+		t.Errorf("successful build: %v", err)
+	}
+	f.buildFails = "go: build interrupted"
+	_, err := e.build(t.Context(), pkgs)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), f.buildFails) {
+		t.Errorf("incomplete output: %v", err)
+	}
+	e.goRun = func(context.Context, ...string) ([]byte, []byte, error) {
+		return []byte(`{"Action":"build-output","ImportPath":"p","Output":"link failed\n"}
+{"Action":"build-fail","ImportPath":"p"}`), []byte("go: stopped"), errors.New("exit status 1")
+	}
+	if _, err := e.build(t.Context(), pkgs); err == nil || !strings.Contains(err.Error(), "link failed\ngo: stopped") {
+		t.Errorf("failure outside a mutation site: %v", err)
+	}
+
+	// Even a position inside a real site on stderr is not a build event.
+	e.goRun = f.goRun
+	f.compileError = "Add ArithmeticOperator a - b"
+	f.buildFails, _ = f.rejected()
+	before := len(f.ran("build"))
+	_, err = e.build(t.Context(), pkgs)
+	if f.buildFails == "" || err == nil || !strings.Contains(err.Error(), f.buildFails) ||
+		len(f.ran("build")) != before+1 || len(e.next.CompileErrors) != 0 {
+		t.Errorf("stderr alone: %v, builds %v, disabled %v", err, f.ran("build"), e.next.CompileErrors)
+	}
+}
+
+// Each failed attempt uncovers a different bad site. The initial build
+// gets eight retries. The last diagnostic must survive the cutoff.
+func TestBuildRetryLimit(t *testing.T) {
+	p := calc()
+	for i := range 10 {
+		p.src["calc.go"] += fmt.Sprintf("func F%d(a, b int) int { return a + b }\n", i)
+	}
+	f := newFake(t, map[string]*fakePkg{"calc": p})
+	f.mustRun(nil)
+	builds := 0
+	f.e.goRun = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		if args[0] == "test" {
+			f.compileError = fmt.Sprintf("F%d ArithmeticOperator a - b", builds)
+			builds++
+		}
+		out, stderr, err := f.goRun(ctx, args...)
+		msg := strings.Replace(string(out), "cannot use x", fmt.Sprintf("cannot use x in F%d", builds-1), 1)
+		return []byte(msg), stderr, err
+	}
+	_, err := f.e.build(t.Context(), []string{fakeModPath + "/calc"})
+	if builds != 9 || err == nil || !strings.Contains(err.Error(), "cannot use x in F8") {
+		t.Errorf("%d builds, error %v", builds, err)
+	}
+}
+
+// A diagnostic can identify a site even when the replacement overlay
+// cannot be written. Report the write error instead of retrying a stale build.
+func TestReinstrumentWriteError(t *testing.T) {
+	f := newFake(t, map[string]*fakePkg{"calc": calc()})
+	f.mustRun(nil)
+	f.compileError = "Add ArithmeticOperator a - b"
+	out, _ := f.rejected()
+	file := f.e.overlay[filepath.Join(f.root, "calc", "calc.go")]
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var pe *os.PathError
+	if err := f.e.disableFailingSites(t.Context(), out); !errors.As(err, &pe) || pe.Path != file {
+		t.Errorf("replacing %s: %v", file, err)
 	}
 }
 

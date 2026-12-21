@@ -8,6 +8,52 @@ import (
 	"testing"
 )
 
+// When the declarations a variant changes are no longer the same, the
+// package gets a fresh overlay. Retry even the sites previously rejected.
+func TestRetrySitesAfterVariantChange(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		p := calc()
+		p.variants = true
+		p.src["calc.go"] += `
+type Inner struct{}
+func (Inner) V() int { return 1 }
+type T struct{ Inner }
+func G() any { return T{}.V() + 1 }
+`
+		p.src["calc_test.go"] = "package calc_test\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}\n"
+		delete(p.calls, "TestPos")
+		p.src["shadow_test.go"] = "package calc\nfunc (T) V() float64 { return 1 }\n"
+		f := newFake(t, map[string]*fakePkg{"calc": p})
+		f.compileError = "Add ArithmeticOperator a - b"
+		cold := f.mustRun(nil)
+		if status(cold, "Add", "ArithmeticOperator", "a - b") != rejectedStatus || status(cold, "G", "ArithmeticOperator", "T{}.V() - 1") != "" {
+			t.Fatal("expected a rejected Add site and an excluded G")
+		}
+		// Editing the method body alone leaves the same declarations
+		// shadowed. The cached rejection must still apply.
+		f.compileError = ""
+		f.write("calc/shadow_test.go", "package calc\nfunc (T) V() float64 { return 2 }\n")
+		if got := status(f.mustRun(nil), "Add", "ArithmeticOperator", "a - b"); got != rejectedStatus {
+			t.Fatalf("body-only edit lost the diagnostic: %q", got)
+		}
+		if remove {
+			delete(p.src, "shadow_test.go")
+			if err := os.Remove(filepath.Join(f.root, "calc", "shadow_test.go")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.write("calc/shadow_test.go", "package calc\nfunc (T) Other() float64 { return 1 }\n")
+		}
+		f.fails = killAdd
+		warm := f.mustRun(nil)
+		if status(warm, "Add", "ArithmeticOperator", "a - b") != Killed+"/" || len(f.e.next.CompileErrors) != 0 {
+			t.Errorf("remove=%v: Add was not retried, diagnostics %v", remove, f.e.next.CompileErrors)
+		}
+		find(t, warm, "G", "ArithmeticOperator", "T{}.V() - 1")
+		sameVerdicts(t, warm, f.mustRun(func(c *Config) { c.NoCache = true }))
+	}
+}
+
 // TestTestVariantDiffers covers Review 24 #2: when an internal test file
 // changes how declarations of the package's non-test files type-check (a
 // method shadowing a promoted method or field, a variable whose inferred type
