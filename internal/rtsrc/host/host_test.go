@@ -517,14 +517,50 @@ func TestExitingAfterAnExample(t *testing.T) {
 	}
 }
 
+var nilNameCalled bool
+
+type nilNameT struct{}
+
+func (*nilNameT) Name() string {
+	nilNameCalled = true
+	return "TestNil"
+}
+
+type panicNameT struct{}
+
+func (panicNameT) Name() string { panic("boom") }
+
 // TestEnterNil: a helper the tests call with a nil *testing.T enters
-// nothing (its Name would panic).
+// nothing, without invoking Name on a nil pointer (which would cause a
+// hardware access violation on Windows instead of returning cleanly).
 func TestEnterNil(t *testing.T) {
 	dry(t, "")
 	var none *fakeT
 	Enter(none)
+	Enter(nil)
 	if len(running) != 0 {
 		t.Errorf("running %v", running)
+	}
+	nilNameCalled = false
+	var trap *nilNameT
+	if name, ok := testName(trap); ok || name != "" || nilNameCalled {
+		t.Errorf("testName(nil *nilNameT) = (%q, %v), called=%v", name, ok, nilNameCalled)
+	}
+	if name, ok := testName(nil); ok || name != "" {
+		t.Errorf("testName(nil) = (%q, %v)", name, ok)
+	}
+	if name, ok := testName(panicNameT{}); ok || name != "" {
+		t.Errorf("testName(panicNameT{}) = (%q, %v)", name, ok)
+	}
+
+	start(t, "GOMUTATOR_ENTERED="+filepath.Join(t.TempDir(), "entered"))
+	var noneW *watchedT
+	Enter(noneW)
+	if n := watchingCount.Load(); n != 0 {
+		t.Errorf("watchingCount = %d after Enter(nil *watchedT)", n)
+	}
+	if p := Panicking(noneW); p != nil {
+		t.Errorf("Panicking(nil *watchedT) = %v", p)
 	}
 }
 

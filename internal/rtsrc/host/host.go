@@ -719,8 +719,17 @@ func Exiting(code int) int {
 }
 
 // testName returns n.Name(); ok is false for a nil *testing.T (a helper the
-// tests call with nil), whose Name panics.
+// tests call with nil), whose Name would dereference nil. Check for a nil
+// pointer before calling Name so Windows does not dispatch an access violation
+// onto a small goroutine stack (Go 1.27.5 throws on exceptions dispatched
+// below stack.lo).
 func testName(n interface{ Name() string }) (name string, ok bool) {
+	if n == nil {
+		return "", false
+	}
+	if v := reflect.ValueOf(n); v.Kind() == reflect.Pointer && v.IsNil() {
+		return "", false
+	}
 	defer func() {
 		if recover() != nil {
 			ok = false
