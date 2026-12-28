@@ -24,6 +24,7 @@ type runSeen struct {
 type verdictSeen struct {
 	Status string `json:"status"`
 	Killer *int   `json:"killer"`
+	Reused bool   `json:"reused"`
 }
 
 // TestCacheSteps replays runs of gomutator over one mutant, each with the
@@ -69,6 +70,9 @@ func replayRuns(runs []runSeen) (out []*verdictSeen, err error) {
 		seen, err := verdictOf(state)
 		if err != nil {
 			return nil, err
+		}
+		if seen != nil {
+			seen.Reused = action == reused
 		}
 		out = append(out, seen)
 	}
