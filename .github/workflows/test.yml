@@ -82,7 +82,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: spec
           build-args: --wfail
+      - name: the Go code answers as the spec does
+        run: make conform

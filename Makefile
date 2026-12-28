@@ -7,11 +7,16 @@ lint: ## Run golangci-lint with its default linters
 	golangci-lint run ./...
 
 .PHONY: check
-check: lint ## What CI checks besides the tests: gofmt, go vet for the three systems, no cgo, the Lean spec
+check: lint ## What CI checks besides the tests: gofmt, go vet for the three systems, no cgo, the Lean spec and the Go code against it
 	test -z "$$(gofmt -l cmd internal)"
 	go vet ./... && GOOS=linux go vet ./... && GOOS=windows go vet ./... && GOOS=darwin go vet ./...
 	CGO_ENABLED=0 go build ./...
 	cd spec && lake build --wfail
+	$(MAKE) conform
+
+.PHONY: conform
+conform: ## Compare the Go code with the Lean spec, run after run (spec/_leanstep)
+	go run github.com/Koki-Taniguchi/leanstep/cmd/leanstep@v0.1.0
 
 .PHONY: fmt
 fmt: ## Format code with gofmt

@@ -157,47 +157,48 @@ theorem step_inconsistent :
     fun _ _ => true⟩, noCov, noCov, ?_⟩
   simp [step, Consistent, reusable, noCov]
 
-/-- The fix: out of scope, keep only verdicts that came from running. -/
+/-- The fix, in the order of `classify` in verdict.go: out of scope is decided
+before the coverage, and keeps only verdicts that came from running. -/
 def stepFixed (w : World M T) (m : M) (inScope : Bool) (old : Option (MState T))
     (run : MState T) : Option (MState T) :=
-  if w.reach m = [] then some noCov
-  else if w.weak m && w.infect m = [] then some notInf
+  if inScope then
+    if w.reach m = [] then some noCov
+    else if w.weak m && w.infect m = [] then some notInf
+    else match old with
+      | some o => if reusable w m o then some o else some run
+      | none => some run
   else match old with
-    | some o =>
-      if reusable w m o then some o
-      else if inScope then some run
-      else if o.status = .killed ∨ o.status = .survived then some o else none
-    | none => if inScope then some run else none
+    | some o => if o.status = .killed ∨ o.status = .survived then some o else none
+    | none => none
 
 theorem stepFixed_consistent (w : World M T) (m : M) (inScope : Bool)
     (old : Option (MState T)) (run : MState T)
     (hrun : run.status = .killed ∨ run.status = .survived) :
     Consistent w m (stepFixed w m inScope old run) := by
+  have hr : ∀ st : MState T, (st.status = .killed ∨ st.status = .survived) →
+      Consistent w m (some st) := by
+    intro st hst
+    rcases hst with hst | hst <;> simp [Consistent, hst]
   unfold stepFixed
   split
-  · next h => simp [Consistent, noCov, h]
   · split
-    · next _ h => simp_all [Consistent, notInf]
-    · next h1 h2 =>
-      have hr : ∀ st : MState T, (st.status = .killed ∨ st.status = .survived) →
-          Consistent w m (some st) := by
-        intro st hst
-        rcases hst with hst | hst <;> simp [Consistent, hst]
-      split
-      · next o =>
-        split
-        · next hre =>
-          apply hr
-          simp only [reusable, Bool.and_eq_true] at hre
-          obtain ⟨_, hre⟩ := hre
-          split at hre <;> simp_all
-        · split
-          · exact hr run hrun
-          · split
-            · next ho => exact hr o ho
-            · trivial
+    · next h => simp [Consistent, noCov, h]
+    · split
+      · next h => simp_all [Consistent, notInf]
       · split
+        · next o =>
+          split
+          · next hre =>
+            apply hr
+            simp only [reusable, Bool.and_eq_true] at hre
+            obtain ⟨_, hre⟩ := hre
+            split at hre <;> simp_all
+          · exact hr run hrun
         · exact hr run hrun
-        · trivial
+  · split
+    · split
+      · next ho => exact hr _ ho
+      · trivial
+    · trivial
 
 end GomutatorSpec
