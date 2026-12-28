@@ -34,10 +34,13 @@ deriving instance Lean.ToJson for Verdict
 structure Answer where
   status : Verdict
   killer : Option Nat
+  /-- The stored verdict was kept without running the mutant. -/
+  reused : Bool
   deriving Lean.ToJson
 
 def main : List String → IO UInt32
   | ["cache"] => LeanStep.serve none fun old (r : Run) =>
     let new := stepFixed r.world () r.inScope old r.result
-    (new, new.map fun s => Answer.mk s.status s.killer)
+    let ran := fun s : MState Nat => s.status = .killed ∨ s.status = .survived
+    (new, new.map fun s => Answer.mk s.status s.killer (r.inScope && ran s && old.any (reusable r.world ())))
   | args => do IO.eprintln s!"unknown model {args}"; return 1
