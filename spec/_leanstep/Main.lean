@@ -38,6 +38,8 @@ structure Answer where
   reused : Bool
   deriving Lean.ToJson
 
+def skipped := LeanStep.notCompared "the order before the fix, kept to show what it broke" @step
+
 def main : List String → IO UInt32
   | ["cache"] => LeanStep.serve none fun old (r : Run) =>
     let new := stepFixed r.world () r.inScope old r.result
